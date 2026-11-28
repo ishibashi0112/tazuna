@@ -458,6 +458,26 @@ npm の tazuna は 2026-11-01 時点で空き。
   ⑥`git.requireVerified` (.tazuna/config.json。既定 false): lookupPendingCommit が unverifiedReason (none / stale / 通っていない /
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
+- 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2 以降 (適用の関所・テストの紐付けの検査・途中からの導入の
+  手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
+  (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
+  core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
+  コードブロックの中は読まない)、前提 = 目的 (§1-1)・やらないこと (§1-2)・その行。指紋 (premiseFingerprint) は空白・空行・表の
+  書式に依存しない。同じ ID が 2 つ・ひな型のまま (山かっこの中に日本語)・中身が空は承認しない (error)、確かめ方の無い行は警告。
+  **R / S の行が 1 つも無い設計書は枠組みの外** (今までどおり状態行だけで決まる。既存の設計書の挙動は変えない)。
+  承認は `tazuna flow next [<設計書>]` (watch の `n`) が前提を見せて y を待ち、状態ディレクトリの flow.json (infra/flow.ts。
+  非信頼入力として形を確かめ、キーは Object.create(null)) に 指紋・人 (git の user.name か OS のユーザー名)・行の中身を残す。
+  端末でなければ承認しない (verify と同じ)。changes.md は状態ディレクトリを書けない (0.22.1) ので AI が承認を書くことはない。
+  承認し直すときは前回からの変更 (diffPremise) を見せる。docs.ts の isPendingDesign: ID のある設計書は承認済み (指紋が一致) でなければ
+  ready でも design モードのまま (承認の後に変われば戻る)。`--mode full` の明示は通す (トレーラーに unapproved と残る)。
+  コミットには ID のある設計書ごとに `Tazuna-Flow: <設計書名> premise=<指紋 12 桁|unapproved|changed>` (ID のある設計書が無ければ
+  書かない = 従来のコミットと同じ)。`tazuna flow` / `flow status` は各設計書の状態と次にすることを出す。
+  手順文 v15 は docs 連携の節にだけ ID の扱い (design で ID を振る・振り直さない・廃止・承認まで実装しない・CHANGES の概要の
+  「ID: 」の行・テスト / verify.md / 手動確認の名前の先頭・理由のコメント・前提の変更は表だけの changes.md) を足した
+  (docs 連携の無い本文は版数の行だけ)。AI 役での v14 / v15 比較は設計書 §17 の 2026-11-28 (design で 5 件とも R / S を確かめ方つきで書き、
+  必須の確認事項は増えず、実装で「ID: 」の行・verify.md の見出し・理由のコメントに ID が付いた)。変える場合も同じ方法
+  (/mnt/project-files/procedure-v15-eval/ のスクリプト) で比べる。テストは tests/flow.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -730,6 +750,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   v0.29.0: 2026-11-21 手順文 v14 (DB に書き込む変更では、頼まれていなくても verify.md を出して完了の条件にする)。
   v0.30.0: 2026-11-28 tazuna verify (PC ごとの設定のビルド・テストを走らせて記録し、人が確かめる所に印を付けて承認を聞き、
   コミットに Tazuna-Verified: / Tazuna-Approved: を書く。watch の v。git.requireVerified)。
+  v0.31.0: 2026-11-28 開発の流れの段階 1 (設計書の業務ルール R-n・操作の場面 S-n と確かめ方、`tazuna flow next` で前提を承認するまで
+  実装に進まない、手順文 v15・ひな型 v5、コミットに Tazuna-Flow:)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

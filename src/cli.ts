@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "verify", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
+const SUBCOMMANDS = ["pack", "build", "verify", "flow", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
 
 function version(): string {
@@ -23,7 +23,8 @@ Usage:
   ${T} [path]         changes.md を適用 (省略時: Downloads から自動検出)
   ${T} watch          Downloads を見張り、届いた changes.md を確認なしで適用
                         (Ctrl+C で終了)。画面で p を打って Enter でパック、c で前回の
-                        パックで貼るものをもう一度コピー、b でビルド、v で検証、h で一覧
+                        パックで貼るものをもう一度コピー、b でビルド、v で検証、n で前提の
+                        承認、h で一覧
   ${T} undo [ID]      履歴を巻き戻す (ID 省略時: 直近)
   ${T} show [ID]      履歴の差分を表示 (VS Code / ブラウザ)。--edit で手修正 (VS Code)
   ${T} list           履歴の一覧を表示
@@ -36,6 +37,9 @@ Usage:
                         テストの定義の変更と外へ出る / 消す操作は、見て OK するまで走らせない。
                         通った後、テストを弱める変更・DB への書き込みなど人が見る所を出して
                         承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ
+  ${T} flow           設計書ごとの段 (前提 / 実装) と前提の承認の状態。flow next で、設計書の
+                        目的・業務ルール (R-n)・場面 (S-n) の一覧を見て承認し、実装に進める
+                        (承認の後に一覧が変われば承認し直すまで前提の段。コミットに Tazuna-Flow:)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
 
@@ -109,6 +113,10 @@ export async function main(argv: string[]): Promise<number> {
     case "verify": {
       const { verifyCommand } = await import("./commands/verify.ts");
       return verifyCommand(rest);
+    }
+    case "flow": {
+      const { flowCommand } = await import("./commands/flow.ts");
+      return flowCommand(rest);
     }
     default:
       process.stderr.write(`${TOOL_NAME}: "${sub}" は未実装です\n`);

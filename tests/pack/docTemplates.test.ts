@@ -18,8 +18,8 @@ function headings(text: string, level: "##" | "###"): string[] {
 }
 
 suite("docTemplates: 章立て", () => {
-  test("ひな型の版は 4(テスト節の追加)", () => {
-    assert.strictEqual(DOC_TEMPLATES_VERSION, 4);
+  test("ひな型の版は 5(業務ルール・場面の ID と確かめ方)", () => {
+    assert.strictEqual(DOC_TEMPLATES_VERSION, 5);
   });
 
   test("仕様書: 「10. テスト」を追加し、未実装・更新履歴を 11 / 12 に繰り下げる", () => {
@@ -37,16 +37,18 @@ suite("docTemplates: 章立て", () => {
       "11. 未実装・既知の制限",
       "12. 更新履歴",
     ]);
-    assert.deepStrictEqual(headings(DOC_TEMPLATES.spec, "###").slice(0, 3), [
+    assert.deepStrictEqual(headings(DOC_TEMPLATES.spec, "###").slice(0, 4), [
       "3-1. 画面構成",
       "3-2. 操作一覧",
       "3-3. 入力項目",
+      "3-4. 操作の場面",
     ]);
     const testChapter = DOC_TEMPLATES.spec.slice(
       DOC_TEMPLATES.spec.indexOf("## 10. テスト"),
       DOC_TEMPLATES.spec.indexOf("## 11. "),
     );
-    assert.ok(testChapter.includes("| 機能 | 層 | テストファイル | 手動確認が要る項目 |"));
+    assert.ok(testChapter.includes("| ID | 層 | テスト(ファイルとテスト名) | DB の確認・手動確認 |"));
+    assert.ok(testChapter.includes("テスト名は ID で始める"));
     assert.ok(testChapter.includes("e2e/<層>/<名前>.spec.ts"));
     assert.ok(testChapter.includes("「該当なし」"));
   });
@@ -55,7 +57,7 @@ suite("docTemplates: 章立て", () => {
     const design = DOC_TEMPLATES.design;
     assert.ok(
       design.includes(
-        "| バッチ | 内容 | 完了条件: 自動テスト(ファイル名) | 完了条件: 手動確認(項目) | 着手前に回答が要る確認事項 | 状態 |",
+        "| バッチ | 内容 | 対象の ID | 完了条件: 自動テスト(ファイル名) | 完了条件: 手動確認(項目) | 着手前に回答が要る確認事項 | 状態 |",
       ),
     );
     assert.ok(design.includes("## 9. 実装バッチ計画"));
@@ -71,6 +73,25 @@ suite("docTemplates: 章立て", () => {
     ]) {
       assert.ok(design.includes(`\n${heading}\n`), `設計書に ${heading} がない`);
     }
+  });
+
+  test("設計書・仕様書 (v5): 業務ルール・場面の表は ID と確かめ方を持ち、章の番号は振り直さない", () => {
+    const design = DOC_TEMPLATES.design;
+    assert.deepStrictEqual(headings(design, "###").slice(0, 7), [
+      "0-1. 受領資料と反映状況",
+      "1-1. 目的",
+      "1-2. やらないこと(責務の境界)",
+      "1-3. 改修の場合: 現状と変更点",
+      "1-4. 業務ルール",
+      "1-5. 操作の場面",
+      "3-1. ER(本機能が扱う範囲)",
+    ]);
+    assert.ok(design.includes("| ID | ルール(〜のとき、〜する) | 確かめ方 |"));
+    assert.ok(design.includes("| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |"));
+    assert.ok(design.includes("tazuna flow next"));
+    const spec = DOC_TEMPLATES.spec;
+    assert.ok(spec.includes("| ID | ルール(〜のとき、〜する) | 根拠 |"));
+    assert.ok(spec.includes("| ID | 場面 | 前提 | 操作 | 期待する結果 |"));
   });
 
   test("引継ぎ書: §7 動作確認の記録を自動テストと手動確認に分ける", () => {
