@@ -12,10 +12,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { invalidPathReason } from "../core/applier.ts";
-import { buildBatchCommitMessage, buildCommitMessage, type CommitEntry } from "../core/commit-message.ts";
+import { buildBatchCommitMessage, buildCommitMessage, withTrailer, type CommitEntry } from "../core/commit-message.ts";
 import { parseChangesRecovering } from "../core/parser.ts";
 import { changedPaths, commitPaths, gitHeadCommit, type GitCommitResult } from "../infra/git.ts";
 import { findUncommittedApplies, historyRoot, markCommitted } from "../infra/history.ts";
+import { unverifiedReason, verifiedTrailerFor } from "./verify-record.ts";
 
 export interface PendingCommit {
   /** まとめてコミットする適用の履歴 ID (古い順) */
@@ -30,16 +31,26 @@ export interface PendingCommit {
   subjects: string[];
   /** 含めなかった回 (書いたファイルがどれも HEAD と同じ = git で元に戻した。古い順) */
   dropped: string[];
+  /** 検証の記録 (Tazuna-Verified:) の説明。このリポジトリで tazuna verify を使っていなければ null */
+  verified: string | null;
+}
+
+/** git.requireVerified で止めたとき */
+export interface UnverifiedCommit {
+  label: string;
+  reason: string;
 }
 
 export type PendingLookup =
   | { kind: "none" }
   | { kind: "pending"; pending: PendingCommit }
+  /** git.requireVerified: 検証したときと同じ中身で、通っていて、人の確認が承認済みのときだけコミットする */
+  | { kind: "unverified"; unverified: UnverifiedCommit }
   /** 前回の適用はあるが、コミットしない (理由つき) */
   | { kind: "skip"; id: string; reason: string };
 
 /** 保存済みの changes.md の概要 (読めなければ空。件名は既定の文になる) */
-function savedSummary(root: string, id: string): string {
+export function savedSummary(root: string, id: string): string {
   try {
     const text = readFileSync(join(historyRoot(root), id, "changes.md"), "utf8").replace(/^\uFEFF/, "");
     return parseChangesRecovering(text).changeSet.header;
@@ -58,7 +69,10 @@ const labelOf = (ids: readonly string[]): string =>
  * @param requireSameHead 次の適用の前の自動コミットでは true: 直近の適用のときから HEAD が動いていれば、
  *   利用者が自分でコミットした (または ブランチを切り替えた) とみなしてコミットしない。tazuna commit は false
  */
-export function lookupPendingCommit(root: string, options: { requireSameHead: boolean }): PendingLookup {
+export function lookupPendingCommit(
+  root: string,
+  options: { requireSameHead: boolean; requireVerified?: boolean },
+): PendingLookup {
   const found = findUncommittedApplies(root);
   const newest = found[found.length - 1];
   if (newest === undefined) return { kind: "none" };
@@ -113,9 +127,20 @@ export function lookupPendingCommit(root: string, options: { requireSameHead: bo
     historyId: a.id,
     fileCount: a.paths.length,
   }));
-  const { subject, message } = buildBatchCommitMessage(entries);
+  let built = buildBatchCommitMessage(entries);
+  // tazuna verify の記録 (検証したときとファイルの中身が同じか) を末尾に足す
+  const verified = verifiedTrailerFor(root, paths);
+  if (options.requireVerified === true) {
+    const reason = unverifiedReason(verified);
+    if (reason !== null) return { kind: "unverified", unverified: { label: labelOf(ids), reason } };
+  }
+  for (const line of verified?.lines ?? []) built = withTrailer(built, line);
+  const { subject, message } = built;
   const subjects = entries.map((e) => buildCommitMessage(e.header, e.historyId, e.fileCount).subject);
-  return { kind: "pending", pending: { ids, label: labelOf(ids), paths, subject, message, subjects, dropped } };
+  return {
+    kind: "pending",
+    pending: { ids, label: labelOf(ids), paths, subject, message, subjects, dropped, verified: verified?.description ?? null },
+  };
 }
 
 /** コミットし、できたら manifest に記録する */

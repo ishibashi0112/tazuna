@@ -8,6 +8,7 @@
  * 1 つの changes.md が 2 か所に当たらないように。infra/watch-lock.ts)。
  * 画面で p (パック)・c (前回のパックで貼るものをもう一度コピー)・b (ビルド)・h (一覧) を打って Enter で操作できる
  * (0.27.0。パック・ビルド用の端末を別に開かなくて済むように。core/watch-keys.ts・commands/watch-pack.ts)。
+ * v で tazuna verify と同じ検証 (0.30.0。commands/verify.ts)。走らせる前の確認は、次に打った y Enter で答える。
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, relative } from "node:path";
@@ -62,6 +63,10 @@ export interface WatchOptions {
   buildAvailable?: boolean;
   /** c でクリップボードに書く (既定は writeClipboardSync)。テスト用 (実行機のクリップボードを汚さないように) */
   writeClipboard?: (text: string) => ClipboardResult;
+  /** v で行う検証 (既定は tazuna verify と同じ runVerify)。テスト用 */
+  verify?: (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => Promise<{ kind: string; pendingReview?: number }>;
+  /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
+  verifyAvailable?: boolean;
 }
 
 const DEFAULT_INTERVAL_MS = 1000;
@@ -105,6 +110,8 @@ export function describeWatchResult(
     rootOption: string | null;
     /** 画面で b (ビルド) を打てるとき true (次にすることの案内に添える) */
     buildKey?: boolean;
+    /** 画面で v (検証) を打てるとき true (b より先に案内する) */
+    verifyKey?: boolean;
   },
 ): WatchReport {
   const later: string[] =
@@ -117,9 +124,11 @@ export function describeWatchResult(
         title: `✓ 適用 ${result.files} ファイル`,
         headline: `✓ 適用しました (${result.files} ファイル)`,
         details: [
-          file.buildKey === true
-            ? `差分を VS Code のソース管理か ${TOOL_NAME} show で確認してから、b を打って Enter でビルドしてください`
-            : `差分を VS Code のソース管理か ${TOOL_NAME} show で確認してからビルドしてください`,
+          file.verifyKey === true
+            ? `差分を VS Code のソース管理か ${TOOL_NAME} show で確認してから、v を打って Enter で検証してください (b はビルドだけ)`
+            : file.buildKey === true
+              ? `差分を VS Code のソース管理か ${TOOL_NAME} show で確認してから、b を打って Enter でビルドしてください`
+              : `差分を VS Code のソース管理か ${TOOL_NAME} show で確認してからビルドしてください`,
         ],
       };
     case "already-applied":
@@ -161,7 +170,7 @@ export function describeWatchResult(
         title: "✗ コミットできず止めました",
         headline: "✗ 前回の適用をコミットできなかったため、この changes.md は当てていません (理由は上)",
         details: [
-          `git の問題を直してから ${TOOL_NAME} ${quoted(file.path)}${rootSuffix(file.rootOption)} で当ててください`,
+          `上の理由 (git の問題・検証していない (git.requireVerified) など) を解決してから ${TOOL_NAME} ${quoted(file.path)}${rootSuffix(file.rootOption)} で当ててください`,
           `changes.md は ${file.path} に残しています`,
         ],
       };
@@ -254,8 +263,8 @@ export function describeTakeover(
   };
 }
 
-/** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド) を案内するか。純粋関数 */
-export function describeWatchKeys(options: { build: boolean }): string[] {
+/** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド)、verify: v (検証) を案内するか。純粋関数 */
+export function describeWatchKeys(options: { build: boolean; verify?: boolean }): string[] {
   return [
     "画面で 1 文字打って Enter:",
     `  p  パックを作る (この端末で ${PACK_COMMAND} と打つのと同じ。貼るものをクリップボードへ)`,
@@ -263,16 +272,20 @@ export function describeWatchKeys(options: { build: boolean }): string[] {
     ...(options.build
       ? [`  b  ビルドする (${BUILD_COMMAND} と同じ。失敗したらエラーと周辺のコードをクリップボードへ)`]
       : []),
+    ...(options.verify === true
+      ? [`  v  検証する (${TOOL_NAME} verify と同じ。ビルド・テストを順に走らせて記録し、結果をクリップボードへ)`]
+      : []),
     "  h  この一覧を出す",
   ];
 }
 
 /** 結果の後の 1 行の案内 (待っていることと、打てるコマンド)。keys: コマンドを受け付けるか。純粋関数 */
-export function describeWatchGuide(options: { keys: boolean; build: boolean }): string {
+export function describeWatchGuide(options: { keys: boolean; build: boolean; verify?: boolean }): string {
   if (!options.keys) return "引き続き待っています (Ctrl+C で終了)";
   return (
     "引き続き待っています ― 打って Enter: p パックを作る / c 貼るものをもう一度コピー / " +
     (options.build ? "b ビルド / " : "") +
+    (options.verify === true ? "v 検証 / " : "") +
     "h 一覧 (Ctrl+C で終了)"
   );
 }
@@ -386,7 +399,15 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   type QueuedCommand = { kind: "command"; command: WatchCommand } | { kind: "note"; line: string; withKeys: boolean };
   const commands: QueuedCommand[] = [];
   let listener: WatchInputListener | null = null;
+  // v の検証の「走らせますか?」の答え (次に打った 1 行。y だけが「はい」)
+  let pendingAnswer: ((yes: boolean) => void) | null = null;
   const onInput = (input: WatchInput): void => {
+    if (pendingAnswer !== null) {
+      const answer = pendingAnswer;
+      pendingAnswer = null;
+      answer(input.kind === "unknown" && /^(y|yes)$/i.test(input.text));
+      return;
+    }
     if (input.kind === "empty") return;
     if (input.kind === "command") {
       if (commands.some((c) => c.kind === "command" && c.command === input.command)) return;
@@ -408,7 +429,18 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
   };
   const buildAvailable = options.buildAvailable ?? (keysEnabled && (await findBuildTarget()));
-  const waitingLine = describeWatchGuide({ keys: keysEnabled, build: buildAvailable });
+  // v を案内するのは、tazuna verify と同じ探し方で手順があるとき (設定が無くても、ビルドの対象があればビルドだけ)
+  const findVerifySteps = async (): Promise<boolean> => {
+    try {
+      const { loadVerifySteps } = await import("./verify.ts");
+      return loadVerifySteps(root, values.root).kind === "steps";
+    } catch {
+      return false;
+    }
+  };
+  const verifyAvailable = options.verifyAvailable ?? (keysEnabled && (await findVerifySteps()));
+  const keyOptions = { build: buildAvailable, verify: verifyAvailable };
+  const waitingLine = describeWatchGuide({ keys: keysEnabled, ...keyOptions });
   const hhmm = (): string => clock(new Date()).slice(0, 5);
 
   // p / b: この端末で tazuna pack / tazuna build と打つのと同じ (--root 付きで始めた watch は、そのルートのもの)
@@ -479,16 +511,82 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     title(`${report.title} (${hhmm()})`);
   };
 
+  // v: 検証。走らせる前の確認は、次に打った 1 行で答えてもらう (y Enter で走らせる)
+  const askInWatch = (question: string, purpose: "run" | "approve" = "run"): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (!keysEnabled) {
+        out(
+          purpose === "run"
+            ? "走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません"
+            : "人の確認が必要な所がありますが、この watch は画面の入力を受け付けていないため要確認のまま記録します",
+        );
+        resolve(false);
+        return;
+      }
+      out("");
+      outEmphasis(
+        purpose === "run"
+          ? `${question} → y を打って Enter で走らせます (それ以外は止めます)`
+          : `${question} → y を打って Enter で承認します (それ以外は要確認のまま記録します)`,
+      );
+      title(purpose === "run" ? "確認待ち (y Enter で検証)" : "承認待ち (y Enter で承認)");
+      if (values.bell) ringBell();
+      const onStop = (): void => {
+        if (pendingAnswer === finish) {
+          pendingAnswer = null;
+          resolve(false);
+        }
+      };
+      const finish = (yes: boolean): void => {
+        stop.signal.removeEventListener("abort", onStop);
+        resolve(yes);
+      };
+      pendingAnswer = finish;
+      stop.signal.addEventListener("abort", onStop, { once: true });
+    });
+  const runVerifyNow =
+    options.verify ??
+    (async (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => {
+      const { runVerify } = await import("./verify.ts");
+      return runVerify(root, values.root, { confirm: hooks.confirm, clip: true, writeClipboard, signal: hooks.signal });
+    });
+  const verifyNow = async (): Promise<void> => {
+    out("");
+    out(`━━ ${clock(new Date())} 検証します (${rootOption === null ? `${TOOL_NAME} verify` : `${TOOL_NAME} verify --root ${quoted(root)}`})`);
+    title("検証中");
+    let kind: string;
+    let pendingReview = 0;
+    try {
+      const result = await runVerifyNow({ confirm: askInWatch, signal: stop.signal });
+      kind = result.kind;
+      pendingReview = result.pendingReview ?? 0;
+    } catch (e) {
+      err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
+      kind = "error";
+    }
+    const titles: Record<string, string> = {
+      passed: "✓ 検証 OK",
+      failed: "✗ 検証 NG (文面を貼る)",
+      interrupted: "– 検証を中断",
+      declined: "– 検証せず (定義の変更)",
+      "no-steps": "– 検証の手順なし",
+      "dry-run": "dry-run",
+    };
+    const pendingNote = kind === "passed" && pendingReview > 0 ? ` 要確認 ${pendingReview}` : "";
+    title(`${titles[kind] ?? "✗ 検証できず"}${pendingNote} (${hhmm()})`);
+    if (values.bell) ringBell();
+  };
+
   const runCommand = async (queued: QueuedCommand): Promise<void> => {
     if (queued.kind === "note") {
       out(`(${clock(new Date())}) ${queued.line}`);
-      if (queued.withKeys) for (const line of describeWatchKeys({ build: buildAvailable })) out(`  ${line}`);
+      if (queued.withKeys) for (const line of describeWatchKeys(keyOptions)) out(`  ${line}`);
       return;
     }
     switch (queued.command) {
       case "help":
         out("");
-        for (const line of describeWatchKeys({ build: buildAvailable })) out(line);
+        for (const line of describeWatchKeys(keyOptions)) out(line);
         out("  Ctrl+C  終了");
         return;
       case "pack":
@@ -499,6 +597,9 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
         break;
       case "build":
         await buildNow();
+        break;
+      case "verify":
+        await verifyNow();
         break;
     }
     out("");
@@ -550,7 +651,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
     if (options.input !== undefined) {
       out("");
-      for (const line of describeWatchKeys({ build: buildAvailable })) out(line);
+      for (const line of describeWatchKeys(keyOptions)) out(line);
       listener = listenWatchInput(options.input, onInput);
     }
     title("待機中");
@@ -617,6 +718,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
           tidy: tidy ? { dir: tidyRel, afterSec: Math.ceil(tidyDelay / 1000) } : null,
           rootOption,
           buildKey: keysEnabled && buildAvailable,
+          verifyKey: keysEnabled && verifyAvailable,
         });
         out("");
         outEmphasis(report.headline);

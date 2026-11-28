@@ -154,3 +154,11 @@ export function withSubject(message: CommitMessage, subject: string): CommitMess
   const rest = newline === -1 ? "\n" : message.message.slice(newline);
   return { subject: cleaned, message: `${cleaned}${rest}` };
 }
+
+/** メッセージの末尾のトレーラー (Tazuna-History: など) の後に 1 行足す (tazuna verify の Tazuna-Verified:) */
+export function withTrailer(message: CommitMessage, line: string): CommitMessage {
+  const cleaned = line.replace(/[\r\n]+/g, " ").replace(UNSAFE_CHARS, "").trim();
+  if (cleaned === "") return message;
+  const body = message.message.endsWith("\n") ? message.message : `${message.message}\n`;
+  return { subject: message.subject, message: `${body}${cleaned}\n` };
+}

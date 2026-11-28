@@ -23,15 +23,21 @@ export async function commitCommand(argv: string[]): Promise<number> {
     allowPositionals: false,
   });
   const root = findProjectRoot(process.cwd(), values.root);
-  loadConfig(root); // 設定エラーの早期検出のみ
+  const config = loadConfig(root);
 
-  const lookup = lookupPendingCommit(root, { requireSameHead: false });
+  const lookup = lookupPendingCommit(root, { requireSameHead: false, requireVerified: config.git.requireVerified });
   if (lookup.kind === "none") {
     out("コミットしていない適用はありません (直近の適用はコミット済みか、巻き戻し済みです)");
     return 0;
   }
   if (lookup.kind === "skip") {
     err(`${TOOL_NAME}: ${lookup.reason}`);
+    return 1;
+  }
+  if (lookup.kind === "unverified") {
+    err(`${TOOL_NAME}: ${lookup.unverified.label} は、検証していないためコミットしません (設定の git.requireVerified):`);
+    err(`  ${lookup.unverified.reason}`);
+    err(`  ${TOOL_NAME} verify で検証してから、もう一度 ${TOOL_NAME} commit を実行してください`);
     return 1;
   }
   let pending = lookup.pending;
@@ -55,6 +61,7 @@ export async function commitCommand(argv: string[]): Promise<number> {
     for (const line of pending.message.trimEnd().split("\n")) out(`  ${line}`);
     out("");
     for (const p of pending.paths) out(`  ${p}`);
+    if (pending.verified !== null) out(pending.verified);
     return 0;
   }
   const result = commitPending(root, pending, new Date());
@@ -62,6 +69,7 @@ export async function commitCommand(argv: string[]): Promise<number> {
     case "committed":
       out(`コミットしました: ${shortSha(result.sha)} ${pending.subject} (${pending.label}・${result.files.length} ファイル)`);
       for (const p of result.files) out(`  ${p}`);
+      if (pending.verified !== null) out(pending.verified);
       out("push はしていません。共有するときはご自身で push してください");
       return 0;
     case "nothing":

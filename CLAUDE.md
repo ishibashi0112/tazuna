@@ -416,6 +416,48 @@ npm の tazuna は 2026-11-01 時点で空き。
   パスと名前の一致で絞る (onlyNamed。manifest に `.` を書くと未追跡のファイルまで git add した。0.23.0 から)。manifest のパスは
   posix.normalize で git の返す形にそろえ (`./a.txt`)、大文字小文字は core.ignorecase のときだけ同一視する。
   pruneHistory はまだコミットしていない回を消さない。countLineChanges は diffLines が打ち切ったとき null (行数を出さない)
+- `tazuna verify` (v0.30.0 / 2026-11-28、利用者の「人がコードを全部読まずに品質を上司に示したい」から。設計は
+  Claude Docs の「検証レポートの設計」の段 1。ashiato verify の組み込みは未着手 (ashiato verify は人が画面を操作する対話型で、
+  watch の入力との取り合いと結果の読み方を決めてから):
+  PC ごとの設定 (globalConfigPath の `verify`。infra/config.ts の readGlobalVerify) に書いた手順 (core/verify-config.ts。
+  `builtin: "msbuild"` か command + args。projects の root で切り替え) を順に走らせ、`.tazuna/reports/<日時>.json` と `.md` に記録する
+  (infra/verify.ts)。**手順はリポジトリの設定・状態ディレクトリの config.json からは読まない** (changes.md で書き換えられる場所に
+  走らせるコマンドを置かない。プロジェクトの設定に verify があれば案内だけ出す)。設定が無ければ .sln / .vbproj / .csproj が
+  見つかる所でビルドだけ。command はコマンド名か絶対パス (相対・UNC・.ps1 / .js / .py などを拒否)。Windows の .cmd / .bat は
+  npm / npx (node の隣の npm-cli.js) と cmd-shim の入口 (中の JS を同じ node で) だけ起動し、ほかは拒否 (シェルを通さない。
+  infra/verify-process.ts の resolveStepCommand。拡張子は PATHEXT にあるものだけを拡張子とみなす)。標準入力は ignore、出力は行ごとに
+  UTF-8 → Shift_JIS で読み term.ts で表示。時間の上限 (既定 1800 秒) と Ctrl+C は子プロセスごと止める (Windows は taskkill /T、
+  5 秒後に /F)。失敗したら後の手順は not-run。
+  ①**走らせる前の確認** (core/verify-gate.ts の isDefinitionFile。ファイル名だけで決める: MSBuild の定義・package.json・テストの設定・
+  スクリプト・CI・`node_modules/` の中 (.gitignore で git の差分に出ないため、適用が書いたときだけ見つかる)) + 手順の引数・コマンドが
+  指すルートの中のファイル。比べる元は HEAD (git status + cat-file blob) と、前回の検証の記録より後の適用が書いたもの (履歴の before。
+  commitEachApply で定義の変更が先にコミットされても見落とさない)。差分 (renderUnifiedDiff) を見せて y で OK、OK は
+  approvals.json に パス + sha256 + 人 (git の user.name か OS のユーザー名) で残し、同じ中身は聞き直さない。標準入力が端末でなければ
+  確かめるものがあるとき走らせない。watch の `v` は次の入力行で答える (y / yes だけ OK)
+  ②**結果** (core/verify-results.ts。core から pack/xmlReader.ts を import する唯一の所。純粋): JUnit XML・TRX・Playwright の JSON・CTRF・
+  e2e の report.json。結果のファイルは root の中の通常のファイル・64MB 以下・手順の開始 - 2 秒より新しいものだけ。exit 0 でも
+  失敗があれば failed、0 件は注記
+  ③**AI に渡す文面**: 失敗の文面 (buildStepFailureText) は**全体を** maskCredentials (strict) で伏せる (コマンドラインに秘密が
+  入り得るため。記録の command も伏せる)。msbuild の失敗は build と同じ composeBuildErrorReport。通ったときも短い報告をコピー
+  ④**コミットへの記録**: 走らせる前に HEAD との差分のファイルの sha256 を取り (takeSnapshot。.tazuna/・.petari/ は除く)、
+  lookupPendingCommit が verifiedTrailerFor でコミットするファイルと突き合わせて `Tazuna-Verified:` を足す (matched: 手順ごとの
+  `key=ok|通過/件数|ng(...)|-|stopped` + files=<12 桁> + report=<id>。通らなかった回は先頭に failed / stopped。中身が違えば stale、
+  記録が無ければ none)。**このリポジトリに記録が 1 つも無ければ書かない** (従来のコミットのテストと出力を変えない)。
+  検証の最中にファイルが変わったら changedDuringRun に残す。記録は改ざんを防がない (PC の利用者は書き換えられる。
+  SECURITY-REVIEW §10)。
+  ⑤**人が確かめる印** (core/verify-flags.ts の findReviewFlags。HEAD との差の行だけを見る。字下げ・移動だけの行は数えない):
+  tests (テストのファイルの削除・Assert / expect などの行やテストの宣言の削除・書き換え・skip / only / Ignore の追加・verify.md の
+  期待の削除)・db (足した行の SQL の書き込み。複数語の形は大小を問わず、1 語は大文字だけ (VB の文字列の連結で行が分かれても拾う)・
+  ExecuteNonQuery など)・ops (Process.Start・Shell・削除・通信・レジストリ・接続文字列)・review (tazuna.config.json の
+  `review.paths` / `review.words`。チームで共有する規則なのでリポジトリの設定に置く。変えると定義の変更として走らせる前に見せる)・
+  untested (results のある手順があるのに、コードだけ変えてテストも verify.md も変えていない)。db / ops はテストと文書を見ない。
+  **ops だけは走らせる前に** 定義の変更と一緒に見せて y を待つ (テストから呼ばれると走らせた時点で動くため)。ほかは通った後に
+  見せて承認を聞き、断れば未承認のまま記録する。承認は approvals.json に kind "review" + 印の指紋 (種類・パス・理由・行の中身。
+  行番号は入れない) で残し、同じ中身は聞き直さない。表示・記録の行は maskCredentials で伏せる (レポートを上司に渡すため)。
+  コミットには `Tazuna-Approved: defs=N db=N … report=<id> by=名前` (未承認があれば `pending <未承認の数> report=<id>`)。
+  ⑥`git.requireVerified` (.tazuna/config.json。既定 false): lookupPendingCommit が unverifiedReason (none / stale / 通っていない /
+  未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
+  Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -686,6 +728,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   v0.27.0: 2026-11-21 watch の画面で p Enter でパック、c Enter で前回のパックで貼るものをもう一度コピー、b Enter でビルド。
   v0.28.0: 2026-11-21 手順文 v13 (質問で止めず前提を書く・質問には推奨の答え・目的と完了の条件)。
   v0.29.0: 2026-11-21 手順文 v14 (DB に書き込む変更では、頼まれていなくても verify.md を出して完了の条件にする)。
+  v0.30.0: 2026-11-28 tazuna verify (PC ごとの設定のビルド・テストを走らせて記録し、人が確かめる所に印を付けて承認を聞き、
+  コミットに Tazuna-Verified: / Tazuna-Approved: を書く。watch の v。git.requireVerified)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

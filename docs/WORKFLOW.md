@@ -41,6 +41,8 @@
                                        (watch を使わないときは npx tazuna)
            npx tazuna build           → 失敗ならエラーと周辺のコードがクリップボードに入る
                                          → チャットに貼る (watch の画面なら b を打って Enter)
+           (または) npx tazuna verify → ビルドとテストをまとめて走らせて記録する (3-12。
+                                         watch の画面なら v を打って Enter)
            pnpm test:all              → 失敗ならクリップボードのレポートをチャットに貼る
            手動確認は引継ぎ書の手動項目だけ → 「OK」と AI に伝える
 ```
@@ -68,10 +70,11 @@ watch の画面では、1 文字打って Enter でパックとビルドもで�
 | `p` Enter | パックを作る (その端末で `npx tazuna pack` と打つのと同じ。貼るものはクリップボードに入る) |
 | `c` Enter | 前回のパックで貼るものを、もう一度クリップボードに入れる (パックが約 120K 文字以内ならパック全体、超えるなら本文用テキスト。失敗レポートなど別のものをコピーした後や、新しいチャットに貼り直すとき)。パックの後に changes.md を当てていれば、作り直すよう 1 行添える |
 | `b` Enter | ビルドする (`npx tazuna build` と同じ。.sln / .vbproj / .csproj のプロジェクトだけ。失敗したらエラーと周辺のコードがクリップボードに入る) |
+| `v` Enter | 検証する (`npx tazuna verify` と同じ。PC ごとの設定に書いたビルド・テストを順に走らせて記録する。3-12。0.30.0) |
 | `h` Enter | 一覧を出す |
 
 キーの一覧は watch を始めたときと結果のたびに画面に出ます。全角の `ｐ` (IME がオンのとき) や大文字でも同じです。
-ビルドは `b` を打ったときだけで、適用の後に自動ではしません (差分を確かめてから動かすため)。
+ビルドは `b` (検証は `v`) を打ったときだけで、適用の後に自動ではしません (差分を確かめてから動かすため)。
 パックやビルドの最中に届いた changes.md は、終わってから当てます。誤って watch の画面に複数行を貼り付けても、
 中の文字には反応しません。オプション付きのパック (`--task` や `--design`) は、従来どおり別の端末で打ちます。
 watch はブラウザのダウンロード先とコードが同じ PC にあるときに使えます。リモート
@@ -345,6 +348,7 @@ DB に接続するのは ashiato だけで、実行するのは SELECT だけで
 - コミットできないとき (git の名前が未設定・別の git の操作中など) は、次の changes.md を当てずに止めます。
   git の問題を直してから当て直してください
 - 設定を有効にしなくても、`npx tazuna commit` でコミットできます (次の項)
+- `npx tazuna verify` を使っているリポジトリでは、コミットの末尾に検証の記録 (`Tazuna-Verified:`) も書きます (3-12)
 
 **機能ごとに 1 コミットにしたいとき (設定なし。0.25.0)**: 設定を有効にせずに当て続け、区切り (引継ぎ書の回など) で
 `npx tazuna commit` を打つと、前回のコミットの後に当てた changes.md をまとめて 1 コミットにします。実装・ビルドエラーの
@@ -393,6 +397,101 @@ Code.exe を見つけて VS Code で開きます (0.24.0。それより前の版
 ブラウザで開いていました)。別の場所に入れたときは、`.tazuna/config.json` の `vscodeCommand` に Code.exe の
 絶対パスを書いてください。
 
+### 3-12. ビルドとテストをまとめて走らせて記録する (tazuna verify)
+
+`npx tazuna verify` は、あなたが決めたビルド・テスト (単体テスト・E2E など) を順に走らせ、結果をレポートに残します
+(0.30.0)。watch の画面では `v` を打って Enter です。「AI が書いたコードを、どの検証で確かめたか」を、毎回同じ形で
+残すためのものです。
+
+**1. 走らせるものを PC ごとの設定に書く (初回だけ)**
+
+`%APPDATA%\tazuna\config.json` (エクスプローラーのアドレス欄に `%APPDATA%\tazuna` と打つと開けます。無ければ作る)
+に書きます。リポジトリの `tazuna.config.json`・`.tazuna/config.json` には書けません (AI の changes.md で書き換えられる
+場所に、走らせるコマンドを置かないため)。
+
+```json
+{
+  "verify": {
+    "steps": [
+      { "name": "ビルド", "builtin": "msbuild" },
+      { "name": "単体テスト", "key": "test", "command": "npm", "args": ["test"], "results": "test-results/junit.xml" },
+      { "name": "E2E", "key": "e2e", "command": "npx", "args": ["playwright", "test"], "results": "test-results/results.json", "timeoutSec": 1200 }
+    ]
+  }
+}
+```
+
+- `builtin: "msbuild"` は `npx tazuna build` と同じビルドです (`configuration` で Debug / Release、`msbuild` で MSBuild.exe の場所)
+- `command` はコマンド名か絶対パス。`args` は 1 つずつ配列に書きます (シェルを通さないので、`&&` や `|` は使えません)。
+  `.ps1` などのスクリプトは `powershell.exe` を `command` に、スクリプトを `args` に書きます
+- `results` はテストの結果のファイル (JUnit XML・TRX・Playwright の JSON・CTRF・e2e の report.json) の、リポジトリからの
+  パスです。書いておくと件数 (`12 / 12` など) と失敗したテストの名前をレポートに出します。テストの道具の側で、その場所に
+  結果を書くよう設定してください
+- `key` はコミットの記録に出る短い名前 (英小文字)。`cwd` (実行する場所)・`env` (足す環境変数)・`timeoutSec` (既定 1800 秒) も書けます
+- リポジトリごとに変えるときは `"projects": [ { "root": "C:\\work\\order", "steps": [ ... ] } ]` を足します
+  (ルートが一致したリポジトリではその手順を使う)
+- 設定が無くても、.sln / .vbproj / .csproj のあるプロジェクトではビルドだけを行います
+
+**2. 走らせる**
+
+1. changes.md を当て、git diff (VS Code のソース管理) で確かめる
+2. `npx tazuna verify` (watch の画面なら `v` Enter)
+3. AI の変更にビルド・テストの定義 (.vbproj・package.json・テストの設定・.ps1 など) が含まれていれば、その差分を出して
+   「走らせてよいか」を聞きます。PC の外へ出る・消す操作 (Process.Start・File.Delete・通信など) を足した行も、
+   テストから呼ばれると走らせた時点で動くので、ここで出します。中身を確かめて `y` で走らせます (それ以外は止めます)。
+   同じ中身に一度 OK すれば、次からは聞きません
+4. 手順を順に走らせます。失敗したらそこで止め、**失敗の文面 (コマンド・出力の末尾。認証情報は伏せる) がクリップボードに
+   入る**のでチャットに貼ります (`npx tazuna build` と同じ往復)。すべて通ったときも短い報告が入ります
+5. すべて通ったら、**人が見るべき行だけ**を出します (下の表)。その行を確かめて `y` で承認します。`y` 以外なら
+   「未承認」のまま記録します (後で確かめてから、もう一度 verify を走らせれば承認できます)。同じ中身を一度承認すれば、
+   次からは聞きません
+6. 結果は `.tazuna/reports/<日時>.md` に残ります (どの検証を・何件通って・何秒かかったか、人が確かめた行と承認した人、
+   ビルド・テストの定義の変更と OK した人、検証したファイルの指紋)。上司やレビューの人にはこの .md を見せます
+
+| 印 | 付く行 |
+|---|---|
+| テストを弱める変更 | テストのファイルを消した・期待値の行 (Assert・expect など) を消した / 書き換えた・skip / only / Ignore を足した・verify.md の期待を消した |
+| DB への書き込み | 足した行の INSERT / UPDATE / DELETE / MERGE / CREATE TABLE など・ExecuteNonQuery・SaveChanges など |
+| PC の外へ出る・消す操作 (走らせる前に出す) | Process.Start・Shell・File.Delete などの削除・HttpClient / fetch などの通信・レジストリ・接続文字列 |
+| 重要箇所 | `tazuna.config.json` の `review` に書いたもの (下) |
+| テスト・確認の手順の無い変更 | テストの結果のファイル (`results`) を読む手順があるのに、コードだけを変えてテストも verify.md も変えていない |
+
+印は行の文字だけで付けます (見落とすより付け過ぎる側)。字下げを変えただけ・場所を移しただけの行や、テスト・文書の中の
+SQL には付けません。金額や税の計算のように、チームで必ず見ると決めた所はリポジトリの `tazuna.config.json` に書きます
+(チームで共有する規則なのでリポジトリに置きます。AI がこれを変えると、走らせる前の確認に出ます)。
+
+```json
+{ "review": { "paths": ["src/Billing/**"], "words": ["金額", "単価", "税"] } }
+```
+
+**3. コミットに残す**
+
+`npx tazuna commit` (と 3-10 の設定) は、コミットするファイルが検証したときと同じ中身なら、メッセージの末尾に
+次のような行を書きます。
+
+```
+Tazuna-Verified: build=ok test=12/12 e2e=5/5 files=3f9a0c1d2e4b report=2026-11-28_101530
+```
+
+検証の後にファイルを変えていれば `Tazuna-Verified: stale report=…`、検証していなければ `Tazuna-Verified: none` です
+(`npx tazuna verify` を一度も使っていないリポジトリでは書きません)。git log で「どのコミットを検証済みで入れたか」が分かります。
+
+人が確かめたもの (走らせる前の定義の変更・検証の後の印) があれば、次の行も足します。未承認の印があれば
+`Tazuna-Approved: pending db=1 report=…` です。
+
+```
+Tazuna-Approved: defs=1 db=2 report=2026-11-28_101530 by=山田
+```
+
+**検証していないコミットを止めたいとき**: `.tazuna/config.json` に `"git": { "requireVerified": true }` (既定は false)。
+`npx tazuna commit` と 3-10 の自動コミットは、検証したときと同じ中身で、すべて通り、印がすべて承認済みのときだけ
+コミットします。3-10 の設定と一緒に使うと、検証していない回の次の changes.md は当てずに止めます (検証してから当て直す)。
+
+- 自動で走らせることはしません (適用の後も、コミットの前も)。走らせるのは `verify` を打ったときだけです
+- 走らせるのは AI が書いたテストとコードです (手でテストを走らせるのと同じ)
+- 印は「人が見る所を絞る」ためのもので、印の無い変更が安全だと保証するものではありません。気になる回は従来どおり差分を見てください
+- `npx tazuna verify --dry-run` で、走らせる手順と確かめる定義の変更だけを表示します (走らせない)
+
 ## 4. コマンド早見表
 
 ```text
@@ -405,9 +504,11 @@ npx tazuna pack --no-clip          クリップボードに入れない (既定�
 npx tazuna pack --init-docs        docs/ 連携だけを設定する (init に含まれる)
 npx tazuna pack --init-config      VB.NET 以外向けの tazuna.config.json だけを作る (init に含まれる)
 npx tazuna build                   MSBuild でビルドし、失敗ならエラーと周辺のコードをコピー
+npx tazuna verify                  PC ごとの設定のビルド・テストを順に走らせ、レポートに残す (3-12)
 
 npx tazuna watch                   起動したままにすると、届いた changes.md を確認なしで適用し続ける
-                                   (画面で p Enter: パック / c Enter: 貼るものをもう一度コピー / b Enter: ビルド)
+                                   (画面で p Enter: パック / c Enter: 貼るものをもう一度コピー / b Enter: ビルド /
+                                    v Enter: 検証)
 npx tazuna                         Downloads の changes.md を適用
 npx tazuna undo                    直前の適用を巻き戻す (続けて実行すると 1 つずつ前へ)
 npx tazuna show                    直前の適用の差分を表示 (3-11)
