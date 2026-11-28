@@ -8,9 +8,11 @@
  */
 import { createHash } from "node:crypto";
 import { maskCredentials } from "./mask.ts";
+import { countByKind, describeFlag, describeFlagLine, REVIEW_KINDS, REVIEW_LABELS, type ReviewFlag } from "./verify-flags.ts";
 import { describeCounts, type TestCounts } from "./verify-results.ts";
 
 export const VERIFIED_TRAILER = "Tazuna-Verified";
+export const APPROVED_TRAILER = "Tazuna-Approved";
 export const RECORD_FORMAT = "tazuna-verify-1";
 
 export type StepStatus =
@@ -54,6 +56,23 @@ export interface DefinitionApproval {
   earlier: boolean;
 }
 
+/** 人が確かめる印の承認 */
+export interface FlagApproval {
+  by: string;
+  at: string;
+  /** 前の検証で承認したもの (同じ中身なので聞き直さなかった) */
+  earlier: boolean;
+}
+
+export type ReviewedFlag = ReviewFlag & { approval: FlagApproval | null };
+
+/** 検証の後に人が確かめる所 (core/verify-flags.ts) */
+export interface ReviewRecord {
+  flags: ReviewedFlag[];
+  /** 規則を読めなかった・見なかったファイルなど */
+  notes: string[];
+}
+
 export interface VerifyRecord {
   format: typeof RECORD_FORMAT;
   id: string;
@@ -75,7 +94,12 @@ export interface VerifyRecord {
   definitions: DefinitionApproval[];
   steps: StepRecord[];
   outcome: "passed" | "failed" | "interrupted";
+  /** 人が確かめる所。すべて通ったときだけ見る (通らなければ null) */
+  review: ReviewRecord | null;
 }
+
+/** まだ承認していない印 */
+export const pendingFlags = (record: VerifyRecord): ReviewedFlag[] => (record.review?.flags ?? []).filter((f) => f.approval === null);
 
 export function recordOutcome(steps: readonly StepRecord[]): VerifyRecord["outcome"] {
   if (steps.some((s) => s.status === "interrupted")) return "interrupted";
@@ -187,6 +211,47 @@ export function verifiedTrailer(state: VerifiedState): string {
   }
 }
 
+/** コミットの記録に使う印の種類の短い名前 (定義の変更は defs) */
+const KIND_KEYS: Readonly<Record<ReviewFlag["kind"], string>> = {
+  tests: "tests",
+  db: "db",
+  ops: "ops",
+  review: "review",
+  untested: "untested",
+};
+
+/**
+ * 人の承認の記録 (Tazuna-Approved: ...)。走らせる前に確かめた定義の変更と、検証の後の印。どちらも無ければ null。
+ * 「defs=1 db=1 report=<ID> by=名前」、未承認の印があれば「pending db=1 report=<ID>」(未承認の分だけ数える)
+ */
+export function approvedTrailer(state: VerifiedState): string | null {
+  if (state.kind !== "matched") return null;
+  const { record } = state;
+  const flags = record.review?.flags ?? [];
+  if (record.definitions.length === 0 && flags.length === 0) return null;
+  const pending = flags.filter((f) => f.approval === null);
+  if (pending.length > 0) {
+    const counts = countByKind(pending).map((c) => `${KIND_KEYS[c.kind]}=${c.count}`);
+    return `${APPROVED_TRAILER}: pending ${counts.join(" ")} report=${record.id}`;
+  }
+  const counts = [
+    ...(record.definitions.length > 0 ? [`defs=${record.definitions.length}`] : []),
+    ...countByKind(flags).map((c) => `${KIND_KEYS[c.kind]}=${c.count}`),
+  ];
+  const names = [...new Set([...record.definitions.map((d) => d.by), ...flags.flatMap((f) => (f.approval === null ? [] : [f.approval.by]))])];
+  return `${APPROVED_TRAILER}: ${counts.join(" ")} report=${record.id} by=${names.join(", ")}`;
+}
+
+/** 人の確認の 1 行の要約 (「人の確認: 3 か所 (承認: 山田)」「人の確認: 1 か所が未承認」)。印が無ければ null */
+export function describeReview(record: VerifyRecord): string | null {
+  const flags = record.review?.flags ?? [];
+  if (flags.length === 0) return null;
+  const pending = flags.filter((f) => f.approval === null).length;
+  if (pending > 0) return `人の確認: ${flags.length} か所のうち ${pending} か所が未承認`;
+  const names = [...new Set(flags.flatMap((f) => (f.approval === null ? [] : [f.approval.by])))];
+  return `人の確認: ${flags.length} か所 (承認: ${names.join("、")})`;
+}
+
 /** コミットの前の画面に出す 1 行 (記録の意味) */
 export function describeVerifiedState(state: VerifiedState): string {
   switch (state.kind) {
@@ -197,7 +262,8 @@ export function describeVerifiedState(state: VerifiedState): string {
     case "matched": {
       const result = state.record.outcome === "passed" ? "すべて通過" : state.record.outcome === "failed" ? "失敗" : "中断";
       const extra = state.extra > 0 ? `。検証したときは、このコミットに入らない変更が ${state.extra} ファイルありました` : "";
-      return `検証の記録: ${result} (レポート ${state.record.id}${extra})`;
+      const review = describeReview(state.record);
+      return `検証の記録: ${result} (レポート ${state.record.id}${extra})${review === null ? "" : `。${review}`}`;
     }
   }
 }
@@ -241,6 +307,8 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   if (failedNames.length > 0) out.push("", "失敗したテスト:", ...failedNames);
   out.push("");
 
+  out.push(...reviewSection(record));
+
   out.push("## ビルド・テストの定義の変更", "");
   if (record.definitions.length === 0) {
     out.push("なし (.sln・.vbproj・package.json・テストの設定などの変更はありませんでした)");
@@ -272,6 +340,44 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   return out.join("\n");
 }
 
+/** レポートの「人の確認」の節 */
+function reviewSection(record: VerifyRecord): string[] {
+  const out: string[] = [];
+  if (record.review === null) {
+    out.push("## 人の確認", "");
+    out.push(
+      record.outcome === "passed"
+        ? "見ていません (git のリポジトリではないため、変更の行が分かりません)"
+        : "検証が通っていないため、まだ見ていません",
+      "",
+    );
+    return out;
+  }
+  const { flags, notes } = record.review;
+  const pending = flags.filter((f) => f.approval === null).length;
+  const head = flags.length === 0 ? "なし" : pending > 0 ? `${flags.length} か所 (未承認 ${pending})` : `${flags.length} か所 (すべて承認)`;
+  out.push(`## 人の確認: ${head}`, "");
+  for (const f of flags) {
+    out.push(`### ${describeFlag(f)}`, "");
+    out.push(
+      f.approval === null
+        ? "承認: **未承認**"
+        : `承認: ${f.approval.by} ${localTime(f.approval.at)}${f.approval.earlier ? " (前の検証で承認済み・同じ中身)" : ""}`,
+    );
+    if (f.lines.length > 0) {
+      const body = [...f.lines.map(describeFlagLine), ...(f.more > 0 ? [`… (ほか ${f.more} 行)`] : [])].join("\n");
+      const fence = fenceFor(body);
+      out.push("", `${fence}text`, body, fence);
+    }
+    out.push("");
+  }
+  const none = REVIEW_KINDS.filter((k) => !flags.some((f) => f.kind === k)).map((k) => `${REVIEW_LABELS[k]}なし`);
+  if (none.length > 0) out.push(`自動で済んだ確認: ${none.join(" / ")}`, "");
+  for (const n of notes) out.push(`- ${n}`);
+  if (notes.length > 0) out.push("");
+  return out;
+}
+
 /** すべて通ったときにクリップボードへ入れる短い報告 (AI に「完了の条件を満たした」と伝えるのにも使う) */
 export function buildSuccessText(record: VerifyRecord): string {
   const out = [`tazuna verify: すべての検証が通りました (${localTime(record.finishedAt)})`];
@@ -281,6 +387,8 @@ export function buildSuccessText(record: VerifyRecord): string {
   const target = `変更 ${record.files.length} ファイル${linesLabel(record.lines)}`;
   out.push(record.history === null ? `対象: ${target}` : `対象: ${target}、直近の適用「${record.history.subject}」`);
   if (record.definitions.length > 0) out.push(`ビルド・テストの定義の変更: ${record.definitions.length} ファイル (人が確認済み)`);
+  const review = describeReview(record);
+  if (review !== null) out.push(review);
   return `${out.join("\n")}\n`;
 }
 

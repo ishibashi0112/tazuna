@@ -37,9 +37,20 @@ import {
   RECORD_FORMAT,
   recordOutcome,
   type DefinitionApproval,
+  type ReviewedFlag,
+  type ReviewRecord,
   type StepRecord,
   type VerifyRecord,
 } from "../core/verify-report.ts";
+import {
+  describeFlag,
+  describeFlagLine,
+  findReviewFlags,
+  NO_REVIEW_RULES,
+  parseReviewRules,
+  type ReviewInput,
+  type ReviewRules,
+} from "../core/verify-flags.ts";
 import { describeCounts, parseTestResults } from "../core/verify-results.ts";
 import { writeClipboardSync, type ClipboardResult } from "../infra/clipboard.ts";
 import { loadConfig, readGlobalVerify } from "../infra/config.ts";
@@ -66,7 +77,8 @@ import { locateMsbuild, msbuildArgs, runVswhere } from "../pack/msbuildRunner.ts
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
 import { composeBuildErrorReport } from "./build.ts";
 import { savedSummary } from "./commit-apply.ts";
-import { findTargetQuietly, isFilePath, resolveTargetAndRoot } from "./pack-io.ts";
+import { findTargetQuietly, isFilePath, readSourceTextFile, resolveTargetAndRoot } from "./pack-io.ts";
+import { readConfigFile } from "../pack/slnmixConfig.ts";
 import { pathKey } from "./verify-record.ts";
 
 function toolVersion(): string {
@@ -236,7 +248,8 @@ function collectGate(root: string, snapshot: Snapshot | null, steps: readonly Ve
     const current = fingerprintFile(root, item.path);
     const baseSha = item.base === null ? null : sha256(item.base);
     if (current === baseSha) continue; // 当てた後に元に戻したもの
-    const earlier = approvals.findLast((a) => pathKey(a.path) === pathKey(item.path) && a.sha256 === current) ?? null;
+    const earlier =
+      approvals.findLast((a) => a.kind === undefined && pathKey(a.path) === pathKey(item.path) && a.sha256 === current) ?? null;
     result.push({ ...item, sha256: current, earlier });
   }
   return result.sort((a, b) => (a.path < b.path ? -1 : 1));
@@ -481,11 +494,130 @@ function latestApply(root: string): VerifyRecord["history"] {
   return null;
 }
 
+// ---- 検証の後の人の確認 ----
+
+/** 印を見るファイルの大きさの上限 (差分を取るため) */
+const REVIEW_FILE_MAX_BYTES = 1024 * 1024;
+
+/** リポジトリの設定 (tazuna.config.json) の review。チームで共有する規則なのでリポジトリに置く (変えると定義の変更として走らせる前に見せる) */
+function readReviewRules(root: string): { rules: ReviewRules; note: string | null } {
+  const found = readConfigFile(root, { readTextFile: readSourceTextFile });
+  if (found.kind !== "found") return { rules: NO_REVIEW_RULES, note: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(found.text.replace(/^\uFEFF/, ""));
+  } catch {
+    return { rules: NO_REVIEW_RULES, note: `${found.name} を JSON として読めないため、review の規則は使っていません` };
+  }
+  const raw = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>)["review"] : undefined;
+  const result = parseReviewRules(raw);
+  return { rules: result.rules, note: result.message === null ? null : `${found.name} の ${result.message} (review の規則は使っていません)` };
+}
+
+/** 検証したファイルの変更前 (HEAD) と変更後の中身 */
+function reviewInputs(root: string, snapshot: Snapshot): { inputs: ReviewInput[]; notes: string[] } {
+  const inputs: ReviewInput[] = [];
+  const skipped: string[] = [];
+  for (const f of snapshot.files) {
+    const base = headBlob(root, f.path);
+    let current: Uint8Array | null = null;
+    if (f.sha256 !== null && f.sha256 !== "directory" && !f.sha256.startsWith("link:")) {
+      try {
+        current = readFileSync(join(root, f.path));
+      } catch {
+        current = null;
+      }
+    }
+    if ((base?.length ?? 0) > REVIEW_FILE_MAX_BYTES || (current?.length ?? 0) > REVIEW_FILE_MAX_BYTES) {
+      skipped.push(f.path);
+      continue;
+    }
+    const before = base === null ? null : decodeForDisplay(base);
+    const after = current === null ? null : decodeForDisplay(current);
+    // バイナリ (読めない側がある) は見ない。消したテストのファイルは before だけで分かる
+    if ((base !== null && before === null) || (current !== null && after === null)) continue;
+    inputs.push({ path: f.path, before, after });
+  }
+  return {
+    inputs,
+    notes: skipped.length === 0 ? [] : [`大きいため印を見ていないファイル (1 MiB 超): ${skipped.join("、")}`],
+  };
+}
+
+const maskLine = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
+
+/** 変更に付けた印と、同じ中身の前の承認 */
+function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[]): ReviewRecord {
+  const { rules, note } = readReviewRules(root);
+  const { inputs, notes } = reviewInputs(root, snapshot);
+  if (note !== null) notes.unshift(note);
+  const hasTestSuite = steps.some((s) => s.kind === "command" && s.results !== null);
+  const approvals = readApprovals(root);
+  const flags: ReviewedFlag[] = findReviewFlags(inputs, rules, { hasTestSuite, maskLine }).map((f) => {
+    const earlier = approvals.findLast((a) => a.kind === "review" && a.sha256 === f.sha256) ?? null;
+    return { ...f, approval: earlier === null ? null : { by: earlier.by, at: earlier.at, earlier: true } };
+  });
+  return { flags, notes };
+}
+
+/**
+ * 走らせる前に見せる印 (PC の外へ出る・消す操作)。テストから呼ばれると、走らせた時点でこの PC で動くため
+ * (定義の変更と同じ扱い)。ほかの印 (DB への書き込みはテスト用の DB で確かめるのが検証の目的) は通った後に見せる
+ */
+const isRunGateFlag = (f: ReviewedFlag): boolean => f.kind === "ops";
+
+function printFlag(f: ReviewedFlag): void {
+  out("");
+  out(`● ${describeFlag(f)}`);
+  for (const l of f.lines) out(`    ${describeFlagLine(l)}`);
+  if (f.more > 0) out(`    … (ほか ${f.more} 行。git diff などで確かめてください)`);
+}
+
+const approveAll = (flags: readonly ReviewedFlag[], asked: readonly ReviewedFlag[], by: string, at: string): ReviewedFlag[] =>
+  flags.map((f) => (asked.includes(f) ? { ...f, approval: { by, at, earlier: false } } : f));
+
+/**
+ * 検証が通った後、人が確かめる所を見せて承認を聞く。同じ中身を前に承認したもの・走らせる前に承認したものは聞き直さない。
+ * 承認しなければ「未承認」のまま記録する (コミットには Tazuna-Approved: pending が残る)
+ */
+async function reviewAfterRun(
+  root: string,
+  review: ReviewRecord,
+  confirm: VerifyOptions["confirm"],
+  approvedBy: string,
+): Promise<ReviewRecord> {
+  const { flags, notes } = review;
+  const asking = flags.filter((f) => f.approval === null);
+  if (flags.length === 0) {
+    out("");
+    out("人の確認が必要な変更はありません (テストを弱める変更・DB への書き込み・外へ出る / 消す操作・review の設定の所)");
+    return review;
+  }
+  const done = flags.length - asking.length;
+  out("");
+  outEmphasis(`━━ 人の確認が必要な変更: ${flags.length} か所${done > 0 ? ` (うち ${done} か所は承認済み)` : ""}`);
+  for (const f of asking) printFlag(f);
+  if (asking.length === 0) return review;
+  out("");
+  const ok = await confirm(`上の ${asking.length} か所を確かめましたか? 問題がなければ承認として記録します`, "approve");
+  if (!ok) {
+    out("要確認のまま記録しました (コミットのメッセージには Tazuna-Approved: pending が残ります)。");
+    out(`確かめたら、もう一度 ${TOOL_NAME} verify を走らせて承認できます`);
+    return review;
+  }
+  const at = new Date().toISOString();
+  addApprovals(root, asking.map((f) => ({ kind: "review" as const, path: f.path, sha256: f.sha256, by: approvedBy, at })));
+  return { flags: approveAll(flags, asking, approvedBy, at), notes };
+}
+
 // ---- 全体 ----
 
 export interface VerifyOptions {
-  /** 定義の変更を見せた後の確認。true なら走らせる */
-  confirm: (question: string) => Promise<boolean>;
+  /**
+   * 人の確認。"run" は定義の変更を見せた後 (true なら走らせる)、"approve" は検証の後に印の付いた所を見せた後
+   * (true なら承認として記録する)
+   */
+  confirm: (question: string, purpose: "run" | "approve") => Promise<boolean>;
   /** 結果をクリップボードへ入れるか */
   clip: boolean;
   writeClipboard?: (text: string) => ClipboardResult;
@@ -505,9 +637,11 @@ export interface VerifyResult {
   copied: "failure" | "success" | null;
   /** 失敗した手順の名前 */
   failedStep: string | null;
+  /** 承認していない人の確認の数 */
+  pendingReview: number;
 }
 
-const noRun = (kind: VerifyOutcomeKind): VerifyResult => ({ kind, report: null, copied: null, failedStep: null });
+const noRun = (kind: VerifyOutcomeKind): VerifyResult => ({ kind, report: null, copied: null, failedStep: null, pendingReview: 0 });
 
 export async function runVerify(root: string, rootOption: string | undefined, options: VerifyOptions): Promise<VerifyResult> {
   const lookup = loadVerifySteps(root, rootOption);
@@ -546,9 +680,21 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     out(`ビルド・テストの定義の変更 ${reused.length} ファイルは、前の検証で同じ中身を確かめ済みです: ${reused.map((g) => g.path).join("、")}`);
   }
   for (const item of asking) printGateItem(root, item);
+  // 印 (走らせる前に見せるのは外へ出る・消す操作だけ。ほかは通った後)
+  let review: ReviewRecord | null = snapshot === null ? null : findFlags(root, snapshot, steps);
+  const askingFlags = (review?.flags ?? []).filter((f) => isRunGateFlag(f) && f.approval === null);
+  if (askingFlags.length > 0) {
+    out("");
+    outEmphasis(`━━ PC の外へ出る・消す操作の追加: ${askingFlags.length} か所 (テストから呼ばれると、走らせた時点で動きます)`);
+    for (const f of askingFlags) printFlag(f);
+  }
+  const gateLabel = [
+    ...(asking.length > 0 ? [`定義の変更 ${asking.length} ファイル`] : []),
+    ...(askingFlags.length > 0 ? [`外へ出る・消す操作 ${askingFlags.length} か所`] : []),
+  ].join("・");
   if (options.dryRun === true) {
     out("");
-    out(asking.length === 0 ? "dry-run: 確かめる定義の変更はありません (何も走らせていません)" : `dry-run: 走らせる前に上の ${asking.length} ファイルを確かめてもらいます (何も走らせていません)`);
+    out(gateLabel === "" ? "dry-run: 走らせる前に確かめるものはありません (何も走らせていません)" : `dry-run: 走らせる前に上の ${gateLabel} を確かめてもらいます (何も走らせていません)`);
     return noRun("dry-run");
   }
   const now = new Date();
@@ -559,18 +705,22 @@ export async function runVerify(root: string, rootOption: string | undefined, op
       return "(不明)";
     }
   })();
-  if (asking.length > 0) {
+  if (gateLabel !== "") {
     out("");
-    out("上の変更は、ビルド・テストの定義 (走らせる中身や、通ったかどうかの決め方) を変えます。走らせるとこの PC で動きます。");
-    const ok = await options.confirm(`差分を確かめ、問題がなければ検証を走らせます (${asking.length} ファイル)。走らせますか?`);
+    if (asking.length > 0) {
+      out("上の定義の変更は、ビルド・テストの定義 (走らせる中身や、通ったかどうかの決め方) を変えます。走らせるとこの PC で動きます。");
+    }
+    const ok = await options.confirm(`差分を確かめ、問題がなければ検証を走らせます (${gateLabel})。走らせますか?`, "run");
     if (!ok) {
-      out("走らせていません。定義の変更に心当たりがなければ、AI チャットに理由を聞くか、git で元に戻してください");
+      out("走らせていません。心当たりのない変更なら、AI チャットに理由を聞くか、git で元に戻してください");
       return noRun("declined");
     }
-    addApprovals(
-      root,
-      asking.map((g) => ({ path: g.path, sha256: g.sha256, by: approvedBy, at: now.toISOString() })),
-    );
+    const at = now.toISOString();
+    addApprovals(root, [
+      ...asking.map((g) => ({ path: g.path, sha256: g.sha256, by: approvedBy, at })),
+      ...askingFlags.map((f) => ({ kind: "review" as const, path: f.path, sha256: f.sha256, by: approvedBy, at })),
+    ]);
+    if (review !== null) review = { ...review, flags: approveAll(review.flags, askingFlags, approvedBy, at) };
   }
   const definitions: DefinitionApproval[] = gate.map((g) => ({
     path: g.path,
@@ -605,7 +755,14 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   }
   const finishedAt = new Date();
 
-  // 3. 記録
+  // 3. すべて通ったら、人が確かめる所を見せて承認を聞く
+  const outcome = recordOutcome(records);
+  review =
+    outcome === "passed" && review !== null && options.signal?.aborted !== true
+      ? await reviewAfterRun(root, review, options.confirm, approvedBy)
+      : null;
+
+  // 4. 記録
   const after = takeSnapshot(root);
   const resultsKeys = new Set(
     steps.flatMap((s) => (s.kind === "command" && s.results !== null ? [pathKey(s.results)] : [])),
@@ -632,7 +789,8 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     changedDuringRun,
     definitions,
     steps: records,
-    outcome: recordOutcome(records),
+    outcome,
+    review,
   };
   let reportPath: string | null = null;
   try {
@@ -641,7 +799,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     err(`${TOOL_NAME}: 検証の記録を書けませんでした: ${e instanceof Error ? e.message : String(e)}`);
   }
 
-  // 4. 結果を知らせ、クリップボードへ
+  // 5. 結果を知らせ、クリップボードへ
   const failed = records.find((r) => r.status !== "passed" && r.status !== "not-run") ?? null;
   out("");
   if (record.outcome === "passed") {
@@ -680,7 +838,13 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   if (record.outcome === "passed" && snapshot !== null) {
     out(`  ${TOOL_NAME} commit でコミットすると、この検証の記録 (Tazuna-Verified:) がメッセージに残ります`);
   }
-  return { kind: record.outcome, report: reportPath, copied, failedStep: failed?.name ?? null };
+  return {
+    kind: record.outcome,
+    report: reportPath,
+    copied,
+    failedStep: failed?.name ?? null,
+    pendingReview: (review?.flags ?? []).filter((f) => f.approval === null).length,
+  };
 }
 
 export async function verifyCommand(argv: string[]): Promise<number> {
@@ -701,9 +865,13 @@ export async function verifyCommand(argv: string[]): Promise<number> {
   try {
     const result = await runVerify(root, values.root, {
       // 人の確認は端末からだけ受け付ける (パイプからの y で通さない)
-      confirm: async (question) => {
+      confirm: async (question, purpose) => {
         if (process.stdin.isTTY !== true) {
-          err(`${TOOL_NAME}: 走らせる前の確認が必要ですが、端末から実行されていないため走らせません`);
+          err(
+            purpose === "run"
+              ? `${TOOL_NAME}: 走らせる前の確認が必要ですが、端末から実行されていないため走らせません`
+              : `${TOOL_NAME}: 人の確認が必要な所がありますが、端末から実行されていないため要確認のまま記録します`,
+          );
           return false;
         }
         process.removeListener("SIGINT", onSigint);

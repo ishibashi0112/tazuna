@@ -15,8 +15,10 @@ tazuna では AI はあなたの PC に一切触れません。コードを渡�
    `.tazuna/history/` に自動保存される
 3. **直す** (`tazuna build`): MSBuild でビルドし、失敗したらエラーと今のファイルの周辺行をクリップボードへ入れる
 4. **確かめて残す** (`tazuna verify`): PC ごとの設定に書いたビルド・テスト (単体テスト・E2E など) を順に走らせ、
-   結果をレポート (`.tazuna/reports/`) とコミットの `Tazuna-Verified:` 行に残す。走らせる前に、ビルド・テストの定義の
-   変更を見せて OK をもらう (0.30.0。[docs/WORKFLOW.md](docs/WORKFLOW.md) の 3-12)
+   結果をレポート (`.tazuna/reports/`) とコミットの `Tazuna-Verified:` / `Tazuna-Approved:` 行に残す。走らせる前に
+   ビルド・テストの定義の変更と外へ出る / 消す操作を、通った後にテストを弱める変更・DB への書き込み・チームが決めた
+   重要箇所を抜き出して見せ、人の OK を記録する (全部の差分を読まずに、見る所を絞る。0.30.0。
+   [docs/WORKFLOW.md](docs/WORKFLOW.md) の 3-12)
 
 レガシー VB.NET (`.sln` / `.vbproj`、Shift_JIS) を出発点にしていますが、C# の `.csproj` も同じように
 `.sln` の構成で扱えます (0.17.0。旧スタイル / SDK スタイル、WinForms の Designer.cs の要約)。TypeScript・Python・
@@ -138,7 +140,7 @@ repomix の出力) が実ファイルとずれている**可能性が高いで�
 | `tazuna init` | プロジェクト初回セットアップ (構成の判定・docs/・.gitignore・`.tazuna/config.json`。対話なし・冪等。`--yes` / `--no-repomix` は互換のため受け付けて無視) |
 | `tazuna pack [入力]` | パックと本文用テキストを作り、貼るものをクリップボードへ (旧 slnmix。オプションは `tazuna pack --help`、説明は [docs/PACK.md](docs/PACK.md)) |
 | `tazuna build [入力]` | MSBuild でビルドし、失敗ならエラーと周辺のコードをクリップボードへ (旧 slnmix build) |
-| `tazuna verify` | PC ごとの設定 (`%APPDATA%\tazuna\config.json` の `verify`) のビルド・テストを順に走らせ、`.tazuna/reports/` に記録する。ビルド・テストの定義の変更は走らせる前に差分を見せて確認する。失敗の文面 (伏せたもの) をクリップボードへ。`--dry-run` / `--no-clip` / `--root` |
+| `tazuna verify` | PC ごとの設定 (`%APPDATA%\tazuna\config.json` の `verify`) のビルド・テストを順に走らせ、`.tazuna/reports/` に記録する。ビルド・テストの定義の変更と外へ出る / 消す操作は走らせる前に、テストを弱める変更・DB への書き込み・`review` の重要箇所は通った後に見せて承認を聞く。失敗の文面 (伏せたもの) をクリップボードへ。`--dry-run` / `--no-clip` / `--root` |
 | `tazuna [path]` | changes.md を適用。省略時は Downloads とプロジェクト直下から自動検出 (直近 30 分)。`--clip` でクリップボードから |
 | `tazuna watch` | Downloads とプロジェクト直下を見張り、起動後に届いた changes*.md を確認なしで適用し続ける (Ctrl+C で終了)。結果はタイトルでも知らせる (`--bell` で音も)。当てなかった Downloads の changes.md は `.tazuna/unapplied/` へ移す。別のリポジトリ向けらしいものは当てない。同じダウンロードフォルダを見る watch は 1 つだけ (別の場所で始めると前の watch は終了する)。画面で `p` Enter: パック / `c` Enter: 前回のパックで貼るものをもう一度コピー / `b` Enter: ビルド / `v` Enter: 検証 / `h` Enter: 一覧。`--dry-run` で検証とプレビューだけ |
 | `tazuna undo [ID]` | 履歴を巻き戻す (手修正がある場合は警告)。ID 省略で続けて実行すると 1 つずつ前の適用へ戻る |

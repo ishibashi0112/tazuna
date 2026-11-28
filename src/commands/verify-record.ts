@@ -3,7 +3,14 @@
  * このリポジトリで tazuna verify を一度も使っていなければ何も足さない (使っていない人のコミットに none を並べないため)
  */
 import { posix } from "node:path";
-import { describeVerifiedState, matchVerifyRecord, verifiedTrailer, type VerifiedState } from "../core/verify-report.ts";
+import {
+  approvedTrailer,
+  describeVerifiedState,
+  matchVerifyRecord,
+  pendingFlags,
+  verifiedTrailer,
+  type VerifiedState,
+} from "../core/verify-report.ts";
 import { hasVerifyRecords, latestVerifyRecord, takeSnapshot } from "../infra/verify.ts";
 
 /** パスを比べる形 (git の返す形にそろえ、Windows・macOS は大文字小文字を区別しない) */
@@ -13,8 +20,8 @@ export function pathKey(path: string, platform: NodeJS.Platform = process.platfo
 }
 
 export interface VerifiedTrailer {
-  /** メッセージの末尾に足す行 */
-  line: string;
+  /** メッセージの末尾に足す行 (Tazuna-Verified: と、人の承認があれば Tazuna-Approved:) */
+  lines: string[];
   /** 画面に出す説明 */
   description: string;
   state: VerifiedState;
@@ -26,5 +33,25 @@ export function verifiedTrailerFor(root: string, commitPaths: readonly string[])
   const snapshot = takeSnapshot(root);
   if (snapshot === null) return null;
   const state = matchVerifyRecord(latestVerifyRecord(root), snapshot, commitPaths, (p) => pathKey(p));
-  return { line: verifiedTrailer(state), description: describeVerifiedState(state), state };
+  const approved = approvedTrailer(state);
+  return {
+    lines: approved === null ? [verifiedTrailer(state)] : [verifiedTrailer(state), approved],
+    description: describeVerifiedState(state),
+    state,
+  };
+}
+
+/**
+ * 検証済みとしてコミットしてよいか (git.requireVerified)。検証したときと同じ中身で、すべて通り、人の確認がすべて
+ * 承認済みなら null。そうでなければ理由
+ */
+export function unverifiedReason(trailer: VerifiedTrailer | null): string | null {
+  if (trailer === null) return "このリポジトリにはまだ検証の記録がありません";
+  const { state } = trailer;
+  if (state.kind === "none") return "このコミットのファイルを tazuna verify で検証していません";
+  if (state.kind === "stale") return `検証 (レポート ${state.record.id}) の後にファイルが変わっています`;
+  if (state.record.outcome !== "passed") return `検証 (レポート ${state.record.id}) が通っていません`;
+  const pending = pendingFlags(state.record).length;
+  if (pending > 0) return `人の確認が ${pending} か所、承認されていません (レポート ${state.record.id})`;
+  return null;
 }

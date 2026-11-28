@@ -97,7 +97,18 @@ export function validateRecord(raw: unknown, id: string): VerifyRecord | null {
     if (s["tests"] !== null && !isObject(s["tests"])) return null;
   }
   if (raw["outcome"] !== "passed" && raw["outcome"] !== "failed" && raw["outcome"] !== "interrupted") return null;
-  return raw as unknown as VerifyRecord;
+  const definitions = raw["definitions"];
+  if (!Array.isArray(definitions) || !definitions.every((d) => isObject(d) && typeof d["by"] === "string")) return null;
+  const review = raw["review"] ?? null;
+  if (review !== null) {
+    if (!isObject(review) || !Array.isArray(review["flags"]) || !Array.isArray(review["notes"])) return null;
+    for (const f of review["flags"]) {
+      if (!isObject(f) || typeof f["kind"] !== "string" || typeof f["path"] !== "string" || !Array.isArray(f["lines"])) return null;
+      const a = f["approval"];
+      if (a !== null && !(isObject(a) && typeof a["by"] === "string" && typeof a["at"] === "string")) return null;
+    }
+  }
+  return { ...(raw as unknown as VerifyRecord), review: review as VerifyRecord["review"] };
 }
 
 /** 直近の記録 (読めない・形の違うものは飛ばさず、そこで null。古い記録を新しいものと取り違えないため) */
@@ -114,6 +125,8 @@ export function latestVerifyRecord(root: string): VerifyRecord | null {
 // ---- 定義の変更の承認 ----
 
 export interface StoredApproval {
+  /** 無ければ定義の変更 (走らせる前の確認)。"review" は検証の後の印 (sha256 は印の中身の指紋) */
+  kind?: "review";
   path: string;
   sha256: string | null;
   by: string;
@@ -133,7 +146,8 @@ export function readApprovals(root: string): StoredApproval[] {
         typeof a["path"] === "string" &&
         (a["sha256"] === null || typeof a["sha256"] === "string") &&
         typeof a["by"] === "string" &&
-        typeof a["at"] === "string",
+        typeof a["at"] === "string" &&
+        (a["kind"] === undefined || a["kind"] === "review"),
     );
   } catch {
     return [];

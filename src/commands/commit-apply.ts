@@ -16,7 +16,7 @@ import { buildBatchCommitMessage, buildCommitMessage, withTrailer, type CommitEn
 import { parseChangesRecovering } from "../core/parser.ts";
 import { changedPaths, commitPaths, gitHeadCommit, type GitCommitResult } from "../infra/git.ts";
 import { findUncommittedApplies, historyRoot, markCommitted } from "../infra/history.ts";
-import { verifiedTrailerFor } from "./verify-record.ts";
+import { unverifiedReason, verifiedTrailerFor } from "./verify-record.ts";
 
 export interface PendingCommit {
   /** まとめてコミットする適用の履歴 ID (古い順) */
@@ -35,9 +35,17 @@ export interface PendingCommit {
   verified: string | null;
 }
 
+/** git.requireVerified で止めたとき */
+export interface UnverifiedCommit {
+  label: string;
+  reason: string;
+}
+
 export type PendingLookup =
   | { kind: "none" }
   | { kind: "pending"; pending: PendingCommit }
+  /** git.requireVerified: 検証したときと同じ中身で、通っていて、人の確認が承認済みのときだけコミットする */
+  | { kind: "unverified"; unverified: UnverifiedCommit }
   /** 前回の適用はあるが、コミットしない (理由つき) */
   | { kind: "skip"; id: string; reason: string };
 
@@ -61,7 +69,10 @@ const labelOf = (ids: readonly string[]): string =>
  * @param requireSameHead 次の適用の前の自動コミットでは true: 直近の適用のときから HEAD が動いていれば、
  *   利用者が自分でコミットした (または ブランチを切り替えた) とみなしてコミットしない。tazuna commit は false
  */
-export function lookupPendingCommit(root: string, options: { requireSameHead: boolean }): PendingLookup {
+export function lookupPendingCommit(
+  root: string,
+  options: { requireSameHead: boolean; requireVerified?: boolean },
+): PendingLookup {
   const found = findUncommittedApplies(root);
   const newest = found[found.length - 1];
   if (newest === undefined) return { kind: "none" };
@@ -119,7 +130,11 @@ export function lookupPendingCommit(root: string, options: { requireSameHead: bo
   let built = buildBatchCommitMessage(entries);
   // tazuna verify の記録 (検証したときとファイルの中身が同じか) を末尾に足す
   const verified = verifiedTrailerFor(root, paths);
-  if (verified !== null) built = withTrailer(built, verified.line);
+  if (options.requireVerified === true) {
+    const reason = unverifiedReason(verified);
+    if (reason !== null) return { kind: "unverified", unverified: { label: labelOf(ids), reason } };
+  }
+  for (const line of verified?.lines ?? []) built = withTrailer(built, line);
   const { subject, message } = built;
   const subjects = entries.map((e) => buildCommitMessage(e.header, e.historyId, e.fileCount).subject);
   return {

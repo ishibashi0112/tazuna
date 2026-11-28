@@ -64,7 +64,7 @@ export interface WatchOptions {
   /** c でクリップボードに書く (既定は writeClipboardSync)。テスト用 (実行機のクリップボードを汚さないように) */
   writeClipboard?: (text: string) => ClipboardResult;
   /** v で行う検証 (既定は tazuna verify と同じ runVerify)。テスト用 */
-  verify?: (hooks: { confirm: (question: string) => Promise<boolean>; signal: AbortSignal }) => Promise<{ kind: string }>;
+  verify?: (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => Promise<{ kind: string; pendingReview?: number }>;
   /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
   verifyAvailable?: boolean;
 }
@@ -170,7 +170,7 @@ export function describeWatchResult(
         title: "✗ コミットできず止めました",
         headline: "✗ 前回の適用をコミットできなかったため、この changes.md は当てていません (理由は上)",
         details: [
-          `git の問題を直してから ${TOOL_NAME} ${quoted(file.path)}${rootSuffix(file.rootOption)} で当ててください`,
+          `上の理由 (git の問題・検証していない (git.requireVerified) など) を解決してから ${TOOL_NAME} ${quoted(file.path)}${rootSuffix(file.rootOption)} で当ててください`,
           `changes.md は ${file.path} に残しています`,
         ],
       };
@@ -512,16 +512,24 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   };
 
   // v: 検証。走らせる前の確認は、次に打った 1 行で答えてもらう (y Enter で走らせる)
-  const askInWatch = (question: string): Promise<boolean> =>
+  const askInWatch = (question: string, purpose: "run" | "approve" = "run"): Promise<boolean> =>
     new Promise((resolve) => {
       if (!keysEnabled) {
-        out("走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません");
+        out(
+          purpose === "run"
+            ? "走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません"
+            : "人の確認が必要な所がありますが、この watch は画面の入力を受け付けていないため要確認のまま記録します",
+        );
         resolve(false);
         return;
       }
       out("");
-      outEmphasis(`${question} → y を打って Enter で走らせます (それ以外は止めます)`);
-      title("確認待ち (y Enter で検証)");
+      outEmphasis(
+        purpose === "run"
+          ? `${question} → y を打って Enter で走らせます (それ以外は止めます)`
+          : `${question} → y を打って Enter で承認します (それ以外は要確認のまま記録します)`,
+      );
+      title(purpose === "run" ? "確認待ち (y Enter で検証)" : "承認待ち (y Enter で承認)");
       if (values.bell) ringBell();
       const onStop = (): void => {
         if (pendingAnswer === finish) {
@@ -538,7 +546,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     });
   const runVerifyNow =
     options.verify ??
-    (async (hooks: { confirm: (question: string) => Promise<boolean>; signal: AbortSignal }) => {
+    (async (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => {
       const { runVerify } = await import("./verify.ts");
       return runVerify(root, values.root, { confirm: hooks.confirm, clip: true, writeClipboard, signal: hooks.signal });
     });
@@ -547,8 +555,11 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     out(`━━ ${clock(new Date())} 検証します (${rootOption === null ? `${TOOL_NAME} verify` : `${TOOL_NAME} verify --root ${quoted(root)}`})`);
     title("検証中");
     let kind: string;
+    let pendingReview = 0;
     try {
-      kind = (await runVerifyNow({ confirm: askInWatch, signal: stop.signal })).kind;
+      const result = await runVerifyNow({ confirm: askInWatch, signal: stop.signal });
+      kind = result.kind;
+      pendingReview = result.pendingReview ?? 0;
     } catch (e) {
       err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
       kind = "error";
@@ -561,7 +572,8 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
       "no-steps": "– 検証の手順なし",
       "dry-run": "dry-run",
     };
-    title(`${titles[kind] ?? "✗ 検証できず"} (${hhmm()})`);
+    const pendingNote = kind === "passed" && pendingReview > 0 ? ` 要確認 ${pendingReview}` : "";
+    title(`${titles[kind] ?? "✗ 検証できず"}${pendingNote} (${hhmm()})`);
     if (values.bell) ringBell();
   };
 

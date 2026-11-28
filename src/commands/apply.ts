@@ -453,12 +453,16 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   }
   // 1 回の適用 = 1 コミット (config git.commitEachApply): 当てる直前に前回の適用の分をコミットする
   const commitLookup: PendingLookup | null = config.git.commitEachApply
-    ? lookupPendingCommit(root, { requireSameHead: true })
+    ? lookupPendingCommit(root, { requireSameHead: true, requireVerified: config.git.requireVerified })
     : null;
   const printCommitPlan = (): void => {
     if (commitLookup === null || commitLookup.kind === "none") return;
     if (commitLookup.kind === "skip") {
       out(`コミット: ${commitLookup.reason}`);
+      return;
+    }
+    if (commitLookup.kind === "unverified") {
+      out(`コミット: 前回の適用 (${commitLookup.unverified.label}) は、検証していないためコミットしません (${commitLookup.unverified.reason})`);
       return;
     }
     const p = commitLookup.pending;
@@ -507,6 +511,14 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     }
   }
 
+  if (commitLookup?.kind === "unverified") {
+    // git.requireVerified: 検証していない前回の分をコミットせずに次を当てると、2 回分が 1 つのコミットになる
+    const u = commitLookup.unverified;
+    err(`${TOOL_NAME}: 前回の適用 (${u.label}) を検証していないため、コミットせず、この changes.md も当てていません:`);
+    err(`  ${u.reason}`);
+    err(`  ${TOOL_NAME} verify で検証してから、もう一度当ててください (設定の git.requireVerified)`);
+    return done("commit-failed", 1);
+  }
   if (commitLookup?.kind === "pending") {
     const p = commitLookup.pending;
     const r = commitPending(root, p, new Date());

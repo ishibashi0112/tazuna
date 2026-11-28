@@ -12,7 +12,9 @@ import { describeWatchGuide, describeWatchKeys, describeWatchResult, watchComman
 import { interpretWatchInput } from "../src/core/watch-keys.ts";
 import { invalidCommandReason, parseVerifyConfig, selectSteps, type VerifyStep } from "../src/core/verify-config.ts";
 import { decodeForDisplay, isDefinitionFile, renderUnifiedDiff } from "../src/core/verify-gate.ts";
+import { findReviewFlags, isTestPath, parseReviewRules, type ReviewInput, type ReviewRules } from "../src/core/verify-flags.ts";
 import {
+  approvedTrailer,
   buildReportMarkdown,
   buildStepFailureText,
   buildSuccessText,
@@ -24,7 +26,7 @@ import {
   type VerifyRecord,
 } from "../src/core/verify-report.ts";
 import { describeCounts, parseTestResults } from "../src/core/verify-results.ts";
-import { latestVerifyRecord, readApprovals } from "../src/infra/verify.ts";
+import { latestVerifyRecord, readApprovals, reportsDir as reportsDirOf } from "../src/infra/verify.ts";
 import { LineSplitter, resolveStepCommand, runProcess, type CommandResolveDeps } from "../src/infra/verify-process.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
@@ -297,6 +299,107 @@ describe("resolveStepCommand (Windows の .cmd を node で起動する)", () =>
   });
 });
 
+describe("人が確かめる印 (findReviewFlags)", () => {
+  const maskLine = (t: string): string => t.replace(/Password=[^;"]+/g, "Password=[MASKED]");
+  const flags = (files: ReviewInput[], rules: Partial<ReviewRules> = {}, hasTestSuite = false) =>
+    findReviewFlags(files, { paths: [], words: [], ...rules }, { hasTestSuite, maskLine });
+  const file = (path: string, before: string[] | null, after: string[] | null): ReviewInput => ({ path, before, after });
+
+  it("テストのファイルの名前とフォルダを見分ける (文書は verify.md だけ)", () => {
+    for (const p of ["tests/order.test.ts", "OrderApp.Tests/OrderTests.vb", "src/test/java/OrderTest.java", "test_order.py", "order_test.go", "checks/受注.verify.md", "web/e2e/order.spec.ts"]) {
+      expect(isTestPath(p), p).toBe(true);
+    }
+    for (const p of ["src/Latest.cs", "src/Contest.vb", "docs/spec/受注.md", "src/order.ts", "README.md"]) {
+      expect(isTestPath(p), p).toBe(false);
+    }
+  });
+
+  it("テストを弱める変更: 消したテストのファイル・書き換えた期待値・skip の追加。足した確認と字下げだけの変更は数えない", () => {
+    const found = flags([
+      file("OrderApp.Tests/OldTests.vb", ["<TestMethod>", "Public Sub A()"], null),
+      file(
+        "OrderApp.Tests/OrderTests.vb",
+        ["<TestMethod>", "Public Sub 合計()", "    Assert.AreEqual(100, total)", "    Assert.IsTrue(ok)", "End Sub"],
+        ["<TestMethod>", "Public Sub 合計()", "    Assert.AreEqual(90, total)", "        Assert.IsTrue(ok)", "    Assert.IsNotNull(order)", "End Sub"],
+      ),
+      file("web/tests/order.test.ts", ["it('a', () => {", "  expect(x).toBe(1)", "})"], ["it.skip('a', () => {", "  expect(x).toBe(1)", "})"]),
+      file("checks/受注.verify.md", ["## 1. 登録", "- 受注 +1"], ["## 1. 登録"]),
+    ]);
+    expect(found.map((f) => [f.kind, f.path, f.reason])).toEqual([
+      ["tests", "OrderApp.Tests/OldTests.vb", "テストのファイルを消した"],
+      ["tests", "OrderApp.Tests/OrderTests.vb", "Assert を消した・書き換えた"],
+      ["tests", "checks/受注.verify.md", "確認の手順の期待を消した・書き換えた"],
+      ["tests", "web/tests/order.test.ts", "テストの宣言を消した・書き換えた"],
+      ["tests", "web/tests/order.test.ts", "テストを飛ばす・絞る指定 (skip / only) を足した"],
+    ]);
+    const assertFlag = found.find((f) => f.path === "OrderApp.Tests/OrderTests.vb");
+    expect(assertFlag?.lines).toEqual([{ line: 3, side: "removed", text: "Assert.AreEqual(100, total)" }]);
+  });
+
+  it("DB への書き込みと外へ出る・消す操作は、足した行だけ (テスト・文書・移しただけの行は見ない)", () => {
+    const found = flags([
+      file(
+        "src/Order/OrderDao.vb",
+        ["Sub Save()", "    cmd.CommandText = \"SELECT 1\"", "    UpdateTotals()", "End Sub"],
+        [
+          "Sub Save()",
+          "    cmd.CommandText = \"SELECT 1\"",
+          "    cmd.CommandText = \"UPDATE 在庫 \" & _",
+          "        \"SET 数量 = 数量 - @qty\"",
+          "    cmd.ExecuteNonQuery()",
+          "        UpdateTotals()",
+          "    Process.Start(\"notepad.exe\")",
+          "    File.Delete(path)",
+          "    Dim cs = \"Data Source=db;Password=Hunter2Secret\"",
+          "End Sub",
+        ],
+      ),
+      file("docs/spec.md", [], ["UPDATE 在庫 SET 数量 = 0 で戻す", "File.Delete で消す"]),
+      file("tests/order.test.ts", [], ["db.exec('DELETE FROM orders')"]),
+      file("src/list.ts", [], ["const rest = items.skip(2)", "server.listen(80)", "re.exec(s)"]),
+    ]);
+    expect(found.map((f) => [f.kind, f.path, f.reason, f.lines.map((l) => l.line)])).toEqual([
+      ["db", "src/Order/OrderDao.vb", "SQL", [3]],
+      ["db", "src/Order/OrderDao.vb", "ExecuteNonQuery", [5]],
+      ["ops", "src/Order/OrderDao.vb", "Process.Start", [7]],
+      ["ops", "src/Order/OrderDao.vb", "ファイルの削除", [8]],
+      ["ops", "src/Order/OrderDao.vb", "接続文字列", [9]],
+    ]);
+    // 表示・記録の行は伏せる
+    expect(found[4]?.lines[0]?.text).toBe('Dim cs = "Data Source=db;Password=[MASKED]"');
+  });
+
+  it("review.paths は変えた行をすべて、review.words は語を含む行を出す。テストの無いコードの変更はテストのあるプロジェクトでだけ", () => {
+    const files = [
+      file("src/Billing/Tax.vb", ["Return 0.08"], ["Return 0.1"]),
+      file("src/Order/Form.vb", ["Dim a = 1"], ["Dim 単価 = 1", "Dim b = 2"]),
+    ];
+    const found = flags(files, { paths: ["src/Billing/**"], words: ["単価"] }, true);
+    expect(found.map((f) => [f.kind, f.path, f.reason, f.lines.length])).toEqual([
+      ["review", "src/Billing/Tax.vb", "review.paths の src/Billing/**", 2],
+      ["review", "src/Order/Form.vb", "review.words の「単価」", 1],
+      ["untested", "src/Billing/Tax.vb、src/Order/Form.vb", "コードを変えましたが、テストも確認の手順 (verify.md) も変わっていません", 2],
+    ]);
+    expect(flags(files, {}, false)).toEqual([]);
+    expect(flags([...files, file("tests/tax.test.ts", null, ["it('t', () => {})"])], {}, true)).toEqual([]);
+  });
+
+  it("指紋は印の付いた行の中身で決まる (行番号がずれても同じ。行を変えれば変わる)", () => {
+    const a = flags([file("src/a.ts", [], ["fetch(url)"])])[0];
+    const b = flags([file("src/a.ts", ["// x", "// y"], ["// x", "// y", "fetch(url)"])])[0];
+    const c = flags([file("src/a.ts", [], ["fetch(other)"])])[0];
+    expect(a?.sha256).toBe(b?.sha256);
+    expect(a?.sha256).not.toBe(c?.sha256);
+  });
+
+  it("review の設定を読む (形が違えば理由)", () => {
+    expect(parseReviewRules(undefined)).toEqual({ rules: { paths: [], words: [] }, message: null });
+    expect(parseReviewRules({ paths: ["src\\Billing\\**"], words: [" 金額 ", ""] }).rules).toEqual({ paths: ["src/Billing/**"], words: ["金額"] });
+    expect(parseReviewRules({ path: [] }).message).toContain('知らない項目 "path"');
+    expect(parseReviewRules({ words: "金額" }).message).toContain("review.words");
+  });
+});
+
 describe("LineSplitter / runProcess (出力を行ごとに読む)", () => {
   it("チャンクの途中で切れた行をつなぎ、CRLF を外し、Shift_JIS の行も読む", () => {
     const lines: string[] = [];
@@ -366,6 +469,7 @@ function record(over: Partial<VerifyRecord> = {}): VerifyRecord {
       step({ tests: { format: "junit", total: 128, passed: 128, failed: 0, skipped: 0, flaky: 0, failedNames: [] } }),
     ],
     outcome: "passed",
+    review: { flags: [], notes: [] },
     ...over,
   };
 }
@@ -505,6 +609,7 @@ describe("watch の v (検証)", () => {
         writeClipboard: () => ({ ok: true }),
         verify: async ({ confirm }) => {
           answers.push(await confirm("定義の変更を見ましたか?"));
+          if (answers.length === 1) answers.push(await confirm("印の付いた所を見ましたか?", "approve"));
           return { kind: answers[answers.length - 1] === true ? "passed" : "declined" };
         },
       });
@@ -512,14 +617,16 @@ describe("watch の v (検証)", () => {
       input.write("v\n");
       await waitFor(() => text().includes("定義の変更を見ましたか? → y を打って Enter で走らせます"), "question");
       input.write("y\n");
-      await waitFor(() => answers.length === 1, "answer 1");
+      await waitFor(() => text().includes("印の付いた所を見ましたか? → y を打って Enter で承認します (それ以外は要確認のまま記録します)"), "approve");
+      input.write("yes\n");
+      await waitFor(() => answers.length === 2, "answer 1");
       input.write("v\n");
       await waitFor(() => text().split("定義の変更を見ましたか?").length === 3, "question 2");
       input.write("p\n"); // y 以外は「いいえ」(p のパックは走らせない)
-      await waitFor(() => answers.length === 2, "answer 2");
+      await waitFor(() => answers.length === 3, "answer 2");
       ac.abort();
       expect(await running).toBe(0);
-      expect(answers).toEqual([true, false]);
+      expect(answers).toEqual([true, true, false]);
       expect(text()).not.toContain("パックを作ります");
     });
   });
@@ -634,7 +741,7 @@ describe.skipIf(!hasGit)("runVerify (手順を走らせて記録する)", () => 
     expect(existsSync(join(root, result.report ?? "x"))).toBe(true);
     expect(readFileSync(join(root, result.report ?? "x"), "utf8")).toContain("| 単体テスト |");
 
-    expect(verifiedTrailerFor(root, ["a.txt"])?.line).toMatch(/^Tazuna-Verified: test=3\/3 lint=ok files=[0-9a-f]{12} report=/);
+    expect(verifiedTrailerFor(root, ["a.txt"])?.lines[0]).toMatch(/^Tazuna-Verified: test=3\/3 lint=ok files=[0-9a-f]{12} report=/);
     expect(await commitCommand(["--root", root])).toBe(0);
     const body = git(root, "log", "-1", "--format=%B");
     expect(body).toMatch(/Tazuna-History: \S+\nTazuna-Verified: test=3\/3 lint=ok files=[0-9a-f]{12} report=\S+\n/);
@@ -647,10 +754,10 @@ describe.skipIf(!hasGit)("runVerify (手順を走らせて記録する)", () => 
     writeFileSync(join(root, "a.txt"), "two\n");
     expect((await runVerify(root, root, options())).kind).toBe("passed");
     writeFileSync(join(root, "a.txt"), "three\n");
-    expect(verifiedTrailerFor(root, ["a.txt"])?.line).toMatch(/^Tazuna-Verified: stale report=/);
+    expect(verifiedTrailerFor(root, ["a.txt"])?.lines[0]).toMatch(/^Tazuna-Verified: stale report=/);
     git(root, "commit", "-q", "-am", "by hand");
     writeFileSync(join(root, "a.txt"), "four\n");
-    expect(verifiedTrailerFor(root, ["a.txt"])?.line).toBe("Tazuna-Verified: none");
+    expect(verifiedTrailerFor(root, ["a.txt"])?.lines[0]).toBe("Tazuna-Verified: none");
   });
 
   it("失敗したら後の手順は走らせず、伏せた失敗の文面をコピーする。終了コード 0 でも結果のファイルに失敗があれば失敗", async () => {
@@ -771,5 +878,107 @@ describe.skipIf(!hasGit)("runVerify (手順を走らせて記録する)", () => 
     expect(result).toMatchObject({ kind: "interrupted", copied: null });
     expect(latestVerifyRecord(root)?.steps.map((s) => s.status)).toEqual(["interrupted", "not-run"]);
     expect(o.clipboard).toEqual([]);
+  });
+
+  /** DB に書き込む行を足す changes.md を当てる */
+  async function applyDbWrite(root: string): Promise<void> {
+    const drop = mkdtempSync(join(tmpdir(), "tazuna-verify-drop-"));
+    writeFileSync(
+      join(drop, "c.md"),
+      doc("## CHANGES", "", "在庫を引き当てる", "", "### FILE: src/OrderDao.vb (create)", "<<<<<<< CONTENT", "Sub Save()", '    cmd.CommandText = "UPDATE 在庫 SET 数量 = 0"', "    cmd.ExecuteNonQuery()", "End Sub", ">>>>>>> END", ""),
+    );
+    expect(await applyCommand([join(drop, "c.md"), "--root", root, "--yes"])).toBe(0);
+  }
+
+  const purposeOptions = (answer: boolean) => {
+    const asked: string[] = [];
+    return { asked, o: options({ confirm: async (_q, purpose) => (asked.push(purpose), answer) }) };
+  };
+
+  it("通った後に印の付いた行を見せて承認を聞き、コミットに Tazuna-Approved: を残す。同じ中身は聞き直さない", async () => {
+    const root = setup();
+    writeSteps([nodeStep("lint", "lint", "")]);
+    await applyDbWrite(root);
+    const first = purposeOptions(true);
+    expect((await runVerify(root, root, first.o)).kind).toBe("passed");
+    expect(first.asked).toEqual(["approve"]);
+    expect(text()).toContain("人の確認が必要な変更: 2 か所");
+    expect(text()).toContain("DB への書き込み: src/OrderDao.vb (SQL)");
+    const rec = latestVerifyRecord(root);
+    expect(rec?.review?.flags.map((f) => [f.kind, f.reason, f.approval?.by, f.approval?.earlier])).toEqual([
+      ["db", "SQL", "tester", false],
+      ["db", "ExecuteNonQuery", "tester", false],
+    ]);
+    expect(readApprovals(root).filter((a) => a.kind === "review")).toHaveLength(2);
+    expect(first.o.clipboard[0]).toContain("人の確認: 2 か所 (承認: tester)");
+    const md = readFileSync(join(reportsDirOf(root), `${rec?.id}.md`), "utf8");
+    expect(md).toContain("## 人の確認: 2 か所 (すべて承認)");
+    expect(md).toContain("2 行: cmd.CommandText = \"UPDATE 在庫 SET 数量 = 0\"");
+    expect(md).toContain("自動で済んだ確認: テストを弱める変更なし / PC の外へ出る・消す操作なし");
+
+    // 同じ中身でもう一度: 聞き直さない
+    const second = purposeOptions(true);
+    expect((await runVerify(root, root, second.o)).kind).toBe("passed");
+    expect(second.asked).toEqual([]);
+    expect(latestVerifyRecord(root)?.review?.flags.every((f) => f.approval?.earlier === true)).toBe(true);
+
+    expect(await commitCommand(["--root", root])).toBe(0);
+    const body = git(root, "log", "-1", "--format=%B");
+    expect(body).toMatch(/\nTazuna-Verified: lint=ok files=[0-9a-f]{12} report=\S+\nTazuna-Approved: db=2 report=\S+ by=tester\n/);
+  });
+
+  it("承認しなければ未承認のまま記録する。git.requireVerified なら未承認・未検証ではコミットしない", async () => {
+    const root = setup();
+    writeFileSync(join(root, ".tazuna", "config.json"), JSON.stringify({ clipReportOnFailure: false, git: { requireVerified: true } }));
+    writeSteps([nodeStep("lint", "lint", "")]);
+    await applyDbWrite(root);
+    // 検証していない
+    expect(await commitCommand(["--root", root])).toBe(1);
+    expect(text()).toContain("検証していないためコミットしません");
+
+    const declined = purposeOptions(false);
+    expect((await runVerify(root, root, declined.o)).kind).toBe("passed");
+    expect(text()).toContain("要確認のまま記録しました");
+    expect(verifiedTrailerFor(root, ["src/OrderDao.vb"])?.lines[1]).toMatch(/^Tazuna-Approved: pending db=2 report=/);
+    expect(await commitCommand(["--root", root])).toBe(1);
+    expect(text()).toContain("人の確認が 2 か所、承認されていません");
+
+    const approved = purposeOptions(true);
+    expect((await runVerify(root, root, approved.o)).kind).toBe("passed");
+    expect(approved.asked).toEqual(["approve"]);
+    expect(await commitCommand(["--root", root])).toBe(0);
+    expect(git(root, "log", "-1", "--format=%B")).toContain("Tazuna-Approved: db=2 report=");
+  });
+
+  it("外へ出る・消す操作を足した変更は、走らせる前に見せて y を待つ (断れば走らせない)。走らせる前の承認は後で聞き直さない", async () => {
+    const root = setup();
+    writeSteps([nodeStep("lint", "lint", "require('fs').writeFileSync('ran.txt','x')")]);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "Tool.vb"), 'Sub Run()\n    Process.Start("notepad.exe")\nEnd Sub\n');
+    const declined = purposeOptions(false);
+    expect((await runVerify(root, root, declined.o)).kind).toBe("declined");
+    expect(declined.asked).toEqual(["run"]);
+    expect(text()).toContain("PC の外へ出る・消す操作の追加: 1 か所");
+    expect(existsSync(join(root, "ran.txt"))).toBe(false);
+
+    const accepted = purposeOptions(true);
+    expect((await runVerify(root, root, accepted.o)).kind).toBe("passed");
+    expect(accepted.asked).toEqual(["run"]);
+    expect(existsSync(join(root, "ran.txt"))).toBe(true);
+    const flag = latestVerifyRecord(root)?.review?.flags[0];
+    expect([flag?.kind, flag?.approval?.by, flag?.approval?.earlier]).toEqual(["ops", "tester", false]);
+  });
+
+  it("定義の変更を承認して走らせたら、コミットの承認の記録に defs として残る", async () => {
+    const root = setup();
+    writeSteps([nodeStep("lint", "lint", "")]);
+    const drop = mkdtempSync(join(tmpdir(), "tazuna-verify-drop-"));
+    writeFileSync(join(drop, "c.md"), doc("## CHANGES", "", "test を変える", "", "### FILE: package.json (rewrite)", "<<<<<<< CONTENT", '{ "scripts": { "test": "vitest run" } }', ">>>>>>> END", ""));
+    expect(await applyCommand([join(drop, "c.md"), "--root", root, "--yes"])).toBe(0);
+    const o = purposeOptions(true);
+    expect((await runVerify(root, root, o.o)).kind).toBe("passed");
+    expect(o.asked).toEqual(["run"]);
+    expect(await commitCommand(["--root", root])).toBe(0);
+    expect(git(root, "log", "-1", "--format=%B")).toMatch(/\nTazuna-Approved: defs=1 report=\S+ by=tester\n/);
   });
 });
