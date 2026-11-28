@@ -7,12 +7,12 @@
  * 誤って画面に貼り付けた長い文章の中の 1 文字に反応してしまうため (Vite の開発サーバーと同じ「打って Enter」)。
  */
 
-export type WatchCommand = "pack" | "copy" | "build" | "help";
+export type WatchCommand = "pack" | "copy" | "build" | "verify" | "help";
 
 /** 1 回の入力 (ひとかたまりで届いた行) の解釈 */
 export type WatchInput =
   | { kind: "command"; command: WatchCommand }
-  /** p / c / b / h 以外の 1 行 (キーの一覧を出す) */
+  /** p / c / b / v / h 以外の 1 行 (キーの一覧を出す) */
   | { kind: "unknown"; text: string }
   /** 複数行がまとめて届いた (画面への貼り付け。何もしない) */
   | { kind: "pasted"; lines: number }
@@ -23,6 +23,7 @@ const COMMANDS: Readonly<Record<string, WatchCommand>> = {
   p: "pack",
   c: "copy",
   b: "build",
+  v: "verify",
   h: "help",
   "?": "help",
 };

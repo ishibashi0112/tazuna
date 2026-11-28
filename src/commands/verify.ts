@@ -1,0 +1,724 @@
+/**
+ * tazuna verify — PC ごとの設定に書いた検証 (ビルド・単体テスト・E2E など) を順に走らせ、結果を記録する (v0.30.0)。
+ * watch の画面では v を打って Enter。
+ *
+ * 1. 走らせる前に、ビルド・テストの定義を変える変更 (core/verify-gate.ts) を抜き出して差分を見せ、人が y で OK するまで
+ *    走らせない (同じ中身で前に OK したものは聞き直さない)
+ * 2. 手順を順に走らせる。どれかが失敗したら、後の手順は走らせず、失敗の文面を伏せてクリップボードへ入れる
+ *    (tazuna build と同じ往復)。すべて通ったときも短い報告をクリップボードへ入れる
+ * 3. 走らせる前のファイルの指紋と結果を .tazuna/reports/ に記録し、人が読むレポート (.md) を書く。
+ *    tazuna commit (と git.commitEachApply) は、検証したときと同じ中身ならコミットの末尾に Tazuna-Verified: を書く
+ *
+ * 手順は PC ごとの設定にだけ書ける (core/verify-config.ts)。設定が無ければ、.sln / .vbproj / .csproj が見つかる所では
+ * ビルドだけを行う
+ */
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { TOOL_NAME } from "../brand.ts";
+import { invalidPathReason } from "../core/applier.ts";
+import { buildCommitMessage } from "../core/commit-message.ts";
+import { maskCredentials } from "../core/mask.ts";
+import {
+  DEFAULT_STEP_TIMEOUT_SEC,
+  describeStepCommand,
+  parseVerifyConfig,
+  selectSteps,
+  type VerifyStep,
+} from "../core/verify-config.ts";
+import { decodeForDisplay, isDefinitionFile, renderUnifiedDiff } from "../core/verify-gate.ts";
+import {
+  buildReportMarkdown,
+  buildStepFailureText,
+  buildSuccessText,
+  formatDuration,
+  RECORD_FORMAT,
+  recordOutcome,
+  type DefinitionApproval,
+  type StepRecord,
+  type VerifyRecord,
+} from "../core/verify-report.ts";
+import { describeCounts, parseTestResults } from "../core/verify-results.ts";
+import { writeClipboardSync, type ClipboardResult } from "../infra/clipboard.ts";
+import { loadConfig, readGlobalVerify } from "../infra/config.ts";
+import { isInsideRoot, sha256 } from "../infra/files.ts";
+import { gitUserName, headBlob } from "../infra/git.ts";
+import { historyRoot, listHistoryIds, readManifest } from "../infra/history.ts";
+import { confirm as confirmOnTerminal } from "../infra/prompt.ts";
+import { findProjectRoot } from "../infra/root.ts";
+import { err, out, outEmphasis } from "../infra/term.ts";
+import {
+  addApprovals,
+  createReportId,
+  fingerprintFile,
+  latestVerifyRecord,
+  lineChanges,
+  readApprovals,
+  takeSnapshot,
+  writeVerifyRecord,
+  type Snapshot,
+  type StoredApproval,
+} from "../infra/verify.ts";
+import { resolveStepCommand, runProcess } from "../infra/verify-process.ts";
+import { locateMsbuild, msbuildArgs, runVswhere } from "../pack/msbuildRunner.ts";
+import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
+import { composeBuildErrorReport } from "./build.ts";
+import { savedSummary } from "./commit-apply.ts";
+import { findTargetQuietly, isFilePath, resolveTargetAndRoot } from "./pack-io.ts";
+import { pathKey } from "./verify-record.ts";
+
+function toolVersion(): string {
+  try {
+    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
+    return `${TOOL_NAME} ${(JSON.parse(readFileSync(pkgPath, "utf8")) as { version: string }).version}`;
+  } catch {
+    return TOOL_NAME;
+  }
+}
+
+/** 失敗の文面に載せる出力の末尾の行数 */
+const FAILURE_TAIL_LINES = 80;
+/** 結果のファイルの大きさの上限 */
+const RESULTS_MAX_BYTES = 64 * 1024 * 1024;
+/** 結果のファイルの更新時刻が手順の開始より前でもよい幅 (ファイルの時刻の丸め) */
+const RESULTS_CLOCK_SLACK_MS = 2000;
+
+export type StepsLookup =
+  | { kind: "steps"; steps: VerifyStep[]; source: string }
+  | { kind: "none"; lines: string[] }
+  | { kind: "error"; message: string };
+
+const BUILD_ONLY: VerifyStep = {
+  kind: "msbuild",
+  name: "ビルド",
+  key: "build",
+  timeoutSec: DEFAULT_STEP_TIMEOUT_SEC,
+  configuration: null,
+  msbuild: null,
+};
+
+/** このリポジトリで走らせる手順 */
+export function loadVerifySteps(root: string, rootOption: string | undefined): StepsLookup {
+  let read: ReturnType<typeof readGlobalVerify>;
+  try {
+    read = readGlobalVerify(root);
+  } catch (e) {
+    return { kind: "error", message: e instanceof Error ? e.message : String(e) };
+  }
+  const parsed = parseVerifyConfig(read.raw);
+  if (!parsed.ok) return { kind: "error", message: `${parsed.message} (${read.path})` };
+  let realRoot = root;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    // そのまま比べる
+  }
+  if (parsed.config !== null) {
+    const selected = selectSteps(parsed.config, [root, realRoot], process.platform);
+    if (selected.steps.length > 0) {
+      return {
+        kind: "steps",
+        steps: selected.steps,
+        source: `PC ごとの設定 ${read.path}${selected.project === null ? "" : ` (${selected.project} の手順)`}`,
+      };
+    }
+  }
+  const hasTarget = findTargetQuietly(rootOption === undefined ? undefined : root) !== undefined;
+  if (hasTarget) {
+    return {
+      kind: "steps",
+      steps: [BUILD_ONLY],
+      source:
+        parsed.config === null
+          ? `検証の設定が無いため、ビルドだけを行います (テストも走らせるときは ${read.path} の verify に書きます)`
+          : `PC ごとの設定にこのリポジトリの手順が無いため、ビルドだけを行います (${read.path})`,
+    };
+  }
+  return {
+    kind: "none",
+    lines: [
+      `検証の手順がありません。PC ごとの設定 ${read.path} に、走らせる検証を書いてください。例:`,
+      "  {",
+      '    "verify": {',
+      '      "steps": [',
+      '        { "name": "単体テスト", "key": "test", "command": "npm", "args": ["test"], "results": "test-results/junit.xml" }',
+      "      ]",
+      "    }",
+      "  }",
+      "リポジトリの設定 (tazuna.config.json・.tazuna/config.json) には書けません (changes.md で書き換えられる場所に、走らせるコマンドを置かないため)",
+    ],
+  };
+}
+
+// ---- 走らせる前の確認 ----
+
+interface GateItem {
+  path: string;
+  /** いまの中身の指紋 (消したなら null) */
+  sha256: string | null;
+  /** 比べる元の中身 (新しく作ったなら null) */
+  base: Uint8Array | null;
+  baseLabel: string;
+  /** 同じ中身で前に OK したもの */
+  earlier: StoredApproval | null;
+}
+
+/** 手順の引数・コマンドが指すルートの中のファイル (それを変える変更も定義の変更とみなす) */
+function referencedPaths(root: string, steps: readonly VerifyStep[]): Set<string> {
+  const found = new Set<string>();
+  const addIfInside = (base: string, value: string): void => {
+    if (value === "" || value.startsWith("-")) return;
+    const abs = isAbsolute(value) ? value : resolve(base, value);
+    const rel = relative(root, abs);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return;
+    found.add(pathKey(rel.split("\\").join("/")));
+  };
+  for (const step of steps) {
+    if (step.kind !== "command") continue;
+    const cwd = resolve(root, step.cwd);
+    if (isAbsolute(step.command)) addIfInside(cwd, step.command);
+    for (const arg of step.args) {
+      addIfInside(cwd, arg);
+      const eq = arg.indexOf("=");
+      if (arg.startsWith("-") && eq !== -1) addIfInside(cwd, arg.slice(eq + 1));
+    }
+  }
+  return found;
+}
+
+/**
+ * 定義の変更。HEAD との差のある定義のファイルと、前の検証の後の適用で書いた定義のファイル (git.commitEachApply で
+ * 検証の前にコミットされたものも見落とさないため)。比べる元は、前の検証の後で最初にそのファイルを書いた適用の前の中身
+ * (履歴の before/)、無ければ HEAD
+ */
+function collectGate(root: string, snapshot: Snapshot | null, steps: readonly VerifyStep[], last: VerifyRecord | null): GateItem[] {
+  const referenced = referencedPaths(root, steps);
+  const isDefinition = (path: string): boolean => isDefinitionFile(path) || referenced.has(pathKey(path));
+  const items = new Map<string, { path: string; base: Uint8Array | null; baseLabel: string }>();
+
+  // 前の検証の後に当てた適用 (古い順。最初に書いたものの前の中身を元にする)。記録が無ければ、git が無いときだけ全部
+  const since = last?.startedAt ?? (snapshot === null ? "" : null);
+  if (since !== null) {
+    for (const id of listHistoryIds(root)) {
+      let manifest: ReturnType<typeof readManifest>;
+      try {
+        manifest = readManifest(root, id);
+      } catch {
+        continue;
+      }
+      if (manifest === null || typeof manifest !== "object" || !Array.isArray(manifest.files)) continue;
+      if (typeof manifest.appliedAt !== "string" || manifest.appliedAt <= since || manifest.undoneAt !== undefined) continue;
+      for (const f of manifest.files) {
+        if (f?.applied !== true || typeof f.path !== "string" || invalidPathReason(f.path) !== null) continue;
+        if (!isDefinition(f.path) || items.has(pathKey(f.path))) continue;
+        let base: Uint8Array | null = null;
+        if (f.beforeSha256 !== null) {
+          try {
+            base = readFileSync(join(historyRoot(root), id, "before", f.path));
+          } catch {
+            continue; // 前の中身が無ければ HEAD と比べる (下)
+          }
+        }
+        items.set(pathKey(f.path), { path: f.path, base, baseLabel: `履歴 ${id} で当てる前との差` });
+      }
+    }
+  }
+  for (const f of snapshot?.files ?? []) {
+    if (!isDefinition(f.path) || items.has(pathKey(f.path))) continue;
+    items.set(pathKey(f.path), { path: f.path, base: headBlob(root, f.path), baseLabel: "HEAD との差" });
+  }
+
+  const approvals = readApprovals(root);
+  const result: GateItem[] = [];
+  for (const item of items.values()) {
+    const current = fingerprintFile(root, item.path);
+    const baseSha = item.base === null ? null : sha256(item.base);
+    if (current === baseSha) continue; // 当てた後に元に戻したもの
+    const earlier = approvals.findLast((a) => pathKey(a.path) === pathKey(item.path) && a.sha256 === current) ?? null;
+    result.push({ ...item, sha256: current, earlier });
+  }
+  return result.sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+function printGateItem(root: string, item: GateItem): void {
+  out("");
+  outEmphasis(`━━ ビルド・テストの定義の変更: ${item.path} (${item.baseLabel})`);
+  if (item.sha256 === null) {
+    out("  (このファイルは消されています)");
+  } else if (item.base === null) {
+    out("  (新しく作られたファイルです)");
+  }
+  let current: Uint8Array = new Uint8Array();
+  if (item.sha256 !== null) {
+    try {
+      current = readFileSync(join(root, item.path));
+    } catch {
+      current = new Uint8Array();
+    }
+  }
+  const before = decodeForDisplay(item.base ?? new Uint8Array());
+  const after = decodeForDisplay(current);
+  if (before === null || after === null) {
+    out("  (バイナリのため差分を表示できません。git などで確かめてください)");
+    return;
+  }
+  for (const line of renderUnifiedDiff(before, after)) out(`  ${line}`);
+}
+
+// ---- 手順の実行 ----
+
+interface StepRun {
+  record: StepRecord;
+  /** 失敗したときにクリップボードへ入れる文面 */
+  failureText: string | null;
+}
+
+interface StepContext {
+  root: string;
+  rootOption: string | undefined;
+  signal: AbortSignal | undefined;
+}
+
+/** 記録・レポート・文面に残すコマンドの行。引数にパスワードを書く手順もあるので、パックと同じ規則で伏せる */
+const maskedCommand = (step: VerifyStep): string =>
+  maskCredentials(describeStepCommand(step), { vbSource: false, strict: true }).content;
+
+function baseRecord(step: VerifyStep): StepRecord {
+  return {
+    name: step.name,
+    key: step.key,
+    kind: step.kind,
+    command: maskedCommand(step),
+    status: "not-run",
+    exitCode: null,
+    durationMs: 0,
+    tests: null,
+    notes: [],
+  };
+}
+
+function statusOf(r: { aborted: boolean; timedOut: boolean; error: string | null; exitCode: number | null }): StepRecord["status"] {
+  if (r.aborted) return "interrupted";
+  if (r.timedOut) return "timeout";
+  if (r.error !== null) return "error";
+  return r.exitCode === 0 ? "passed" : "failed";
+}
+
+/** 結果のファイルを読み、件数を記録に入れる (この手順が書いたものだけを読む) */
+function readResults(root: string, results: string, startedAt: number, record: StepRecord): void {
+  const abs = resolve(root, results);
+  if (!isInsideRoot(root, abs)) {
+    record.notes.push(`結果のファイル ${results} がルートの外を指しているため読んでいません`);
+    return;
+  }
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(abs);
+  } catch {
+    record.notes.push(`結果のファイル ${results} がありません (件数は数えていません)`);
+    return;
+  }
+  if (!st.isFile()) {
+    record.notes.push(`結果のファイル ${results} が通常のファイルではないため読んでいません`);
+    return;
+  }
+  if (st.mtimeMs < startedAt - RESULTS_CLOCK_SLACK_MS) {
+    record.notes.push(`結果のファイル ${results} はこの検証より前に書かれたものです (読んでいません)`);
+    return;
+  }
+  if (st.size > RESULTS_MAX_BYTES) {
+    record.notes.push(`結果のファイル ${results} が大きすぎるため読んでいません`);
+    return;
+  }
+  const parsed = parseTestResults(readFileSync(abs, "utf8"));
+  if (!parsed.ok) {
+    record.notes.push(`結果のファイル ${results} を読めませんでした (${parsed.message})`);
+    return;
+  }
+  record.tests = parsed.counts;
+  if (parsed.counts.failed > 0 && record.status === "passed") {
+    record.status = "failed";
+    record.notes.push(`終了コードは 0 ですが、結果のファイルに失敗が ${parsed.counts.failed} 件あります`);
+  }
+  if (parsed.counts.total - parsed.counts.skipped === 0) {
+    record.notes.push("テストが 1 件も走っていません");
+  }
+}
+
+async function runCommandStep(step: VerifyStep & { kind: "command" }, ctx: StepContext): Promise<StepRun> {
+  const record = baseRecord(step);
+  const resolved = resolveStepCommand(step.command, {
+    platform: process.platform,
+    env: process.env,
+    execPath: process.execPath,
+    isFile: isFilePath,
+    readText: (p) => {
+      try {
+        return readFileSync(p, "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+  });
+  const fail = (message: string): StepRun => {
+    record.status = "error";
+    record.notes.push(message);
+    return { record, failureText: buildStepFailureText(record, []) };
+  };
+  if (!resolved.ok) return fail(resolved.message);
+  const cwd = resolve(ctx.root, step.cwd);
+  let cwdIsDir = false;
+  try {
+    cwdIsDir = statSync(cwd).isDirectory();
+  } catch {
+    cwdIsDir = false;
+  }
+  if (!cwdIsDir || !isInsideRoot(ctx.root, join(cwd, "x"))) return fail(`実行する場所 (cwd) ${step.cwd} がルートの中のフォルダではありません`);
+  if (resolved.via !== null) out(`(${resolved.via} の中の ${resolved.prefixArgs[0] ?? ""} を node で起動します)`);
+  const startedAt = Date.now();
+  const run = await runProcess(resolved.file, [...resolved.prefixArgs, ...step.args], {
+    cwd,
+    env: { ...process.env, ...step.env },
+    timeoutMs: step.timeoutSec * 1000,
+    onLine: (line) => out(line),
+    ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+  });
+  record.durationMs = Date.now() - startedAt;
+  record.exitCode = run.exitCode;
+  record.status = statusOf(run);
+  if (run.error !== null) record.notes.push(run.error);
+  if (run.timedOut) record.notes.push(`${step.timeoutSec} 秒を超えたため止めました`);
+  if (step.results !== null && (record.status === "passed" || record.status === "failed")) {
+    readResults(ctx.root, step.results, startedAt, record);
+  }
+  const failureText =
+    record.status === "passed" || record.status === "interrupted" ? null : buildStepFailureText(record, run.tail.slice(-FAILURE_TAIL_LINES));
+  return { record, failureText };
+}
+
+async function runMsbuildStep(step: VerifyStep & { kind: "msbuild" }, ctx: StepContext): Promise<StepRun> {
+  const record = baseRecord(step);
+  const fail = (message: string): StepRun => {
+    record.status = "error";
+    record.notes.push(message);
+    return { record, failureText: buildStepFailureText(record, []) };
+  };
+  const target = resolveTargetAndRoot(ctx.rootOption === undefined ? undefined : ctx.root, ctx.rootOption, { legacyPaths: false });
+  if (target.kind === "error") return fail(target.message);
+  if (target.targetPath === undefined) {
+    return fail('kind: "generic" の構成では builtin の msbuild は使えません (そのプロジェクトのビルドのコマンドを command に書いてください)');
+  }
+  const located = locateMsbuild(step.msbuild ?? undefined, {
+    platform: process.platform,
+    env: process.env,
+    isFile: isFilePath,
+    runVswhere,
+  });
+  if (located.kind === "error") return fail(located.message);
+  out(`MSBuild: ${located.path} (${located.source})`);
+  const tempDir = mkdtempSync(join(tmpdir(), `${TOOL_NAME}-verify-`));
+  try {
+    const logFile = join(tempDir, "errors.log");
+    const startedAt = Date.now();
+    const run = await runProcess(located.path, msbuildArgs(target.targetPath, { configuration: step.configuration ?? undefined, logFile }), {
+      cwd: target.rootDir,
+      env: process.env,
+      timeoutMs: step.timeoutSec * 1000,
+      onLine: (line) => out(line),
+      ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    });
+    record.durationMs = Date.now() - startedAt;
+    record.exitCode = run.exitCode;
+    record.status = statusOf(run);
+    if (run.error !== null) record.notes.push(run.error);
+    if (run.timedOut) record.notes.push(`${step.timeoutSec} 秒を超えたため止めました`);
+    if (record.status !== "failed") {
+      return {
+        record,
+        failureText: record.status === "passed" || record.status === "interrupted" ? null : buildStepFailureText(record, run.tail.slice(-FAILURE_TAIL_LINES)),
+      };
+    }
+    const log = existsSync(logFile) ? decodeSourceBuffer(readFileSync(logFile)) : "";
+    const composed = composeBuildErrorReport(target.rootDir, log, { mask: { strict: true }, respectGitignore: true });
+    if (composed !== null) record.notes.push(`${composed.count}を失敗の文面に入れました`);
+    return { record, failureText: composed?.report ?? buildStepFailureText(record, run.tail.slice(-FAILURE_TAIL_LINES)) };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function stepResultLine(r: StepRecord): string {
+  const counts = r.tests === null ? "" : ` ${describeCounts(r.tests)}`;
+  switch (r.status) {
+    case "passed":
+      return `✓ ${r.name}: OK${counts} (${formatDuration(r.durationMs)})`;
+    case "interrupted":
+      return `– ${r.name}: 中断しました`;
+    case "timeout":
+      return `✗ ${r.name}: 時間切れ (${formatDuration(r.durationMs)})`;
+    case "error":
+      return `✗ ${r.name}: 起動できませんでした (${r.notes[0] ?? ""})`;
+    default:
+      return `✗ ${r.name}: NG${r.exitCode !== null && r.exitCode !== 0 ? ` (終了コード ${r.exitCode})` : ""}${counts}`;
+  }
+}
+
+/** 直近の適用 (巻き戻していない、書き込んだもの) の履歴 ID と件名 */
+function latestApply(root: string): VerifyRecord["history"] {
+  for (const id of listHistoryIds(root).reverse()) {
+    try {
+      const m = readManifest(root, id);
+      if (m === null || typeof m !== "object" || !Array.isArray(m.files) || m.undoneAt !== undefined) continue;
+      const files = m.files.filter((f) => f?.applied === true).length;
+      if (files === 0) continue;
+      return { id, subject: buildCommitMessage(savedSummary(root, id), id, files).subject };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+// ---- 全体 ----
+
+export interface VerifyOptions {
+  /** 定義の変更を見せた後の確認。true なら走らせる */
+  confirm: (question: string) => Promise<boolean>;
+  /** 結果をクリップボードへ入れるか */
+  clip: boolean;
+  writeClipboard?: (text: string) => ClipboardResult;
+  /** 止める合図 (Ctrl+C) */
+  signal?: AbortSignal;
+  /** 走らせずに、手順と定義の変更だけを見せる */
+  dryRun?: boolean;
+}
+
+export type VerifyOutcomeKind = "passed" | "failed" | "interrupted" | "declined" | "no-steps" | "error" | "dry-run";
+
+export interface VerifyResult {
+  kind: VerifyOutcomeKind;
+  /** レポートのパス (ルートからの相対) */
+  report: string | null;
+  /** クリップボードへ入れたもの */
+  copied: "failure" | "success" | null;
+  /** 失敗した手順の名前 */
+  failedStep: string | null;
+}
+
+const noRun = (kind: VerifyOutcomeKind): VerifyResult => ({ kind, report: null, copied: null, failedStep: null });
+
+export async function runVerify(root: string, rootOption: string | undefined, options: VerifyOptions): Promise<VerifyResult> {
+  const lookup = loadVerifySteps(root, rootOption);
+  if (lookup.kind === "error") {
+    err(`${TOOL_NAME}: ${lookup.message}`);
+    return noRun("error");
+  }
+  if (lookup.kind === "none") {
+    for (const line of lookup.lines) out(line);
+    return noRun("no-steps");
+  }
+  const { steps } = lookup;
+  try {
+    if (readGlobalVerify(root).projectHasVerify) {
+      out("(.tazuna/config.json の verify は使いません。手順は PC ごとの設定にだけ書けます)");
+    }
+  } catch {
+    // loadVerifySteps で読めている
+  }
+  out(`${TOOL_NAME} verify: ${steps.length} つの検証を順に走らせます (${lookup.source})`);
+  for (const [i, s] of steps.entries()) out(`  ${i + 1}. ${s.name}  ${describeStepCommand(s)}`);
+
+  const snapshot = takeSnapshot(root);
+  if (snapshot === null) {
+    out("git のリポジトリではないため、どの状態のコードを検証したかは記録しません (コミットの記録も付きません)");
+  } else {
+    out(`対象: HEAD ${snapshot.head === null ? "(コミットなし)" : snapshot.head.slice(0, 7)} から変更のある ${snapshot.files.length} ファイル`);
+  }
+
+  // 1. 走らせる前の確認
+  const last = latestVerifyRecord(root);
+  const gate = collectGate(root, snapshot, steps, last);
+  const asking = gate.filter((g) => g.earlier === null);
+  const reused = gate.filter((g) => g.earlier !== null);
+  if (reused.length > 0) {
+    out(`ビルド・テストの定義の変更 ${reused.length} ファイルは、前の検証で同じ中身を確かめ済みです: ${reused.map((g) => g.path).join("、")}`);
+  }
+  for (const item of asking) printGateItem(root, item);
+  if (options.dryRun === true) {
+    out("");
+    out(asking.length === 0 ? "dry-run: 確かめる定義の変更はありません (何も走らせていません)" : `dry-run: 走らせる前に上の ${asking.length} ファイルを確かめてもらいます (何も走らせていません)`);
+    return noRun("dry-run");
+  }
+  const now = new Date();
+  const approvedBy = gitUserName(root) ?? (() => {
+    try {
+      return userInfo().username;
+    } catch {
+      return "(不明)";
+    }
+  })();
+  if (asking.length > 0) {
+    out("");
+    out("上の変更は、ビルド・テストの定義 (走らせる中身や、通ったかどうかの決め方) を変えます。走らせるとこの PC で動きます。");
+    const ok = await options.confirm(`差分を確かめ、問題がなければ検証を走らせます (${asking.length} ファイル)。走らせますか?`);
+    if (!ok) {
+      out("走らせていません。定義の変更に心当たりがなければ、AI チャットに理由を聞くか、git で元に戻してください");
+      return noRun("declined");
+    }
+    addApprovals(
+      root,
+      asking.map((g) => ({ path: g.path, sha256: g.sha256, by: approvedBy, at: now.toISOString() })),
+    );
+  }
+  const definitions: DefinitionApproval[] = gate.map((g) => ({
+    path: g.path,
+    sha256: g.sha256,
+    by: g.earlier?.by ?? approvedBy,
+    at: g.earlier?.at ?? now.toISOString(),
+    earlier: g.earlier !== null,
+  }));
+
+  // 2. 手順を順に走らせる
+  const startedAt = new Date();
+  const ctx: StepContext = { root, rootOption, signal: options.signal };
+  const records: StepRecord[] = [];
+  let failureText: string | null = null;
+  let stopped = false;
+  for (const [i, step] of steps.entries()) {
+    if (stopped || options.signal?.aborted === true) {
+      records.push(baseRecord(step));
+      continue;
+    }
+    out("");
+    outEmphasis(`━━ [${i + 1}/${steps.length}] ${step.name} (${describeStepCommand(step)})`);
+    const run = step.kind === "msbuild" ? await runMsbuildStep(step, ctx) : await runCommandStep(step, ctx);
+    records.push(run.record);
+    out("");
+    out(stepResultLine(run.record));
+    for (const note of run.record.notes) out(`  ${note}`);
+    if (run.record.status !== "passed") {
+      stopped = true;
+      failureText = run.failureText;
+    }
+  }
+  const finishedAt = new Date();
+
+  // 3. 記録
+  const after = takeSnapshot(root);
+  const resultsKeys = new Set(
+    steps.flatMap((s) => (s.kind === "command" && s.results !== null ? [pathKey(s.results)] : [])),
+  );
+  const changedDuringRun: string[] = [];
+  if (snapshot !== null && after !== null) {
+    const beforeMap = new Map(snapshot.files.map((f) => [pathKey(f.path), f]));
+    const afterMap = new Map(after.files.map((f) => [pathKey(f.path), f]));
+    for (const [k, f] of [...beforeMap, ...afterMap]) {
+      if (resultsKeys.has(k) || changedDuringRun.includes(f.path)) continue;
+      if (beforeMap.get(k)?.sha256 !== afterMap.get(k)?.sha256) changedDuringRun.push(f.path);
+    }
+  }
+  const record: VerifyRecord = {
+    format: RECORD_FORMAT,
+    id: createReportId(root, startedAt),
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    tool: toolVersion(),
+    git: snapshot === null ? null : { head: snapshot.head },
+    history: latestApply(root),
+    files: snapshot?.files ?? [],
+    lines: snapshot === null ? null : lineChanges(root, snapshot),
+    changedDuringRun,
+    definitions,
+    steps: records,
+    outcome: recordOutcome(records),
+  };
+  let reportPath: string | null = null;
+  try {
+    reportPath = relative(root, writeVerifyRecord(root, record, buildReportMarkdown(record)));
+  } catch (e) {
+    err(`${TOOL_NAME}: 検証の記録を書けませんでした: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // 4. 結果を知らせ、クリップボードへ
+  const failed = records.find((r) => r.status !== "passed" && r.status !== "not-run") ?? null;
+  out("");
+  if (record.outcome === "passed") {
+    outEmphasis(`✓ すべての検証が通りました (${steps.length} つ・${formatDuration(finishedAt.getTime() - startedAt.getTime())})`);
+  } else if (record.outcome === "interrupted") {
+    outEmphasis("– 検証を中断しました");
+  } else {
+    outEmphasis(`✗ 検証「${failed?.name ?? ""}」が失敗しました`);
+  }
+  if (reportPath !== null) out(`  レポート: ${reportPath}`);
+  if (changedDuringRun.length > 0) {
+    out(`  検証の途中で中身が変わったファイルがあります (コミットすると「検証の後に変更あり」になります): ${changedDuringRun.join("、")}`);
+  }
+  let copied: VerifyResult["copied"] = null;
+  const clipText = record.outcome === "passed" ? buildSuccessText(record) : record.outcome === "failed" ? failureText : null;
+  if (options.clip && clipText !== null) {
+    let result: ClipboardResult;
+    try {
+      result = (options.writeClipboard ?? writeClipboardSync)(clipText);
+    } catch (e) {
+      result = { ok: false, message: e instanceof Error ? e.message : String(e) };
+    }
+    if (result.ok) {
+      copied = record.outcome === "passed" ? "success" : "failure";
+      out(
+        record.outcome === "passed"
+          ? "  短い報告をクリップボードにコピーしました (AI チャットに「完了の条件を満たした」と伝えるときに貼れます)"
+          : "  失敗の文面をクリップボードにコピーしました → AI チャットに貼ってください",
+      );
+    } else {
+      out(`  クリップボードにコピーできませんでした (${result.message})。文面は次のとおりです:`);
+      out("");
+      for (const line of clipText.trimEnd().split("\n")) out(line);
+    }
+  }
+  if (record.outcome === "passed" && snapshot !== null) {
+    out(`  ${TOOL_NAME} commit でコミットすると、この検証の記録 (Tazuna-Verified:) がメッセージに残ります`);
+  }
+  return { kind: record.outcome, report: reportPath, copied, failedStep: failed?.name ?? null };
+}
+
+export async function verifyCommand(argv: string[]): Promise<number> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      root: { type: "string" },
+      "dry-run": { type: "boolean", default: false },
+      "no-clip": { type: "boolean", default: false },
+    },
+    allowPositionals: false,
+  });
+  const root = findProjectRoot(process.cwd(), values.root);
+  loadConfig(root); // 設定の誤りを先に知らせる
+  const stop = new AbortController();
+  const onSigint = (): void => stop.abort();
+  process.on("SIGINT", onSigint);
+  try {
+    const result = await runVerify(root, values.root, {
+      // 人の確認は端末からだけ受け付ける (パイプからの y で通さない)
+      confirm: async (question) => {
+        if (process.stdin.isTTY !== true) {
+          err(`${TOOL_NAME}: 走らせる前の確認が必要ですが、端末から実行されていないため走らせません`);
+          return false;
+        }
+        process.removeListener("SIGINT", onSigint);
+        try {
+          return await confirmOnTerminal(question);
+        } finally {
+          process.on("SIGINT", onSigint);
+        }
+      },
+      clip: !values["no-clip"],
+      signal: stop.signal,
+      dryRun: values["dry-run"],
+    });
+    return result.kind === "passed" || result.kind === "dry-run" ? 0 : 1;
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+  }
+}

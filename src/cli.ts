@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
+const SUBCOMMANDS = ["pack", "build", "verify", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
 
 function version(): string {
@@ -23,7 +23,7 @@ Usage:
   ${T} [path]         changes.md を適用 (省略時: Downloads から自動検出)
   ${T} watch          Downloads を見張り、届いた changes.md を確認なしで適用
                         (Ctrl+C で終了)。画面で p を打って Enter でパック、c で前回の
-                        パックで貼るものをもう一度コピー、b でビルド、h で一覧
+                        パックで貼るものをもう一度コピー、b でビルド、v で検証、h で一覧
   ${T} undo [ID]      履歴を巻き戻す (ID 省略時: 直近)
   ${T} show [ID]      履歴の差分を表示 (VS Code / ブラウザ)。--edit で手修正 (VS Code)
   ${T} list           履歴の一覧を表示
@@ -31,6 +31,9 @@ Usage:
                         1 つにまとめてコミット (push はしない)。-m "件名" で件名を替える。設定の
                         git.commitEachApply を有効にすると、次の適用の前に 1 回ずつ自動で行う
   ${T} build [入力]   MSBuild でビルドし、失敗したらエラーと周辺のコードをクリップボードへ
+  ${T} verify         PC ごとの設定に書いた検証 (ビルド・テストなど) を順に走らせ、結果を
+                        .tazuna/reports/ に記録 (コミットに Tazuna-Verified: が残る)。ビルド・
+                        テストの定義の変更は、見て OK するまで走らせない。--dry-run で確認だけ
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
 
@@ -100,6 +103,10 @@ export async function main(argv: string[]): Promise<number> {
     case "commit": {
       const { commitCommand } = await import("./commands/commit.ts");
       return commitCommand(rest);
+    }
+    case "verify": {
+      const { verifyCommand } = await import("./commands/verify.ts");
+      return verifyCommand(rest);
     }
     default:
       process.stderr.write(`${TOOL_NAME}: "${sub}" は未実装です\n`);

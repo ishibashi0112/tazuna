@@ -55,6 +55,7 @@ export async function commitCommand(argv: string[]): Promise<number> {
     for (const line of pending.message.trimEnd().split("\n")) out(`  ${line}`);
     out("");
     for (const p of pending.paths) out(`  ${p}`);
+    if (pending.verified !== null) out(pending.verified);
     return 0;
   }
   const result = commitPending(root, pending, new Date());
@@ -62,6 +63,7 @@ export async function commitCommand(argv: string[]): Promise<number> {
     case "committed":
       out(`コミットしました: ${shortSha(result.sha)} ${pending.subject} (${pending.label}・${result.files.length} ファイル)`);
       for (const p of result.files) out(`  ${p}`);
+      if (pending.verified !== null) out(pending.verified);
       out("push はしていません。共有するときはご自身で push してください");
       return 0;
     case "nothing":

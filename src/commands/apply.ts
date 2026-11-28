@@ -512,6 +512,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     const r = commitPending(root, p, new Date());
     if (r.kind === "committed") {
       out(`前回の適用 (${p.label}) をコミットしました: ${shortSha(r.sha)} ${p.subject}`);
+      if (p.verified !== null) out(`  ${p.verified}`);
     } else if (r.kind === "nothing") {
       out(`前回の適用 (${p.label}) のファイルには変更が無いため、コミットしませんでした`);
     } else if (r.kind === "not-repo") {

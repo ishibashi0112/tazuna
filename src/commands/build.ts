@@ -105,60 +105,14 @@ function runBuild(
       return 0;
     }
     const log = fs.existsSync(logFile) ? decodeSourceBuffer(fs.readFileSync(logFile)) : "";
-    const errors = parseMsbuildErrors(log);
-    if (errors.length === 0 && log.trim() === "") {
+    const composed = composeBuildErrorReport(rootDir, log, options);
+    if (composed === null) {
       err(
         `ビルドに失敗しました(終了コード ${run.status})。エラーの行を取り出せなかったので、上の MSBuild の出力を確認してください。`,
       );
       return 1;
     }
-    const report = buildErrorReport(errors, log.split(/\r?\n/).slice(-BUILD_LOG_TAIL_LINES).join("\n"), {
-      rootDir,
-      ...(options.mask !== undefined ? { mask: options.mask } : {}),
-      ...(options.respectGitignore
-        ? {
-            excludedBy: (() => {
-              const gitignore = createGitignoreEvaluator(rootDir);
-              return (absolutePath: string) => gitignore.ignoreReasonFor(absolutePath);
-            })(),
-          }
-        : {}),
-      // パックは追加ディレクトリ(extraRoots)から集めたファイルだけを汎用テキストとして伏せる(.vb も)。
-      // 集め方はパックと同じ(include / exclude・常に除く場所)。.gitignore で除くファイルも数える
-      // (除くときは抜粋を載せないため、数えても伏せすぎにならない)。走査は .vb のエラーがあるときだけ
-      genericTextFor: (() => {
-        const key = (p: string): string => {
-          const resolved = path.resolve(p);
-          return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-        };
-        let files: Set<string> | undefined;
-        return (absolutePath: string) => {
-          if (files === undefined) {
-            const roots = loadSlnmixConfig(rootDir, { readTextFile: readSourceTextFile }).config.extraRoots;
-            const collected = collectExtraRoots(rootDir, roots, {
-              listFilesRecursive: FS_DEPS.listFilesRecursive,
-            });
-            files = new Set(collected.files.map((f) => key(f.absolutePath)));
-          }
-          return files.has(key(absolutePath));
-        };
-      })(),
-      readLines: (absolutePath) => {
-        try {
-          // CRLF / LF で分ける(伏せる処理をパックと同じ区切りの文字列にかけるため)。単独の CR などは
-          // buildErrorReport がコンパイラーと同じ数え方で分ける
-          const lines = decodeSourceBuffer(fs.readFileSync(absolutePath)).split(/\r?\n/);
-          // 末尾の改行の後ろは行ではない
-          if (lines.length > 1 && lines[lines.length - 1] === "") {
-            lines.pop();
-          }
-          return lines;
-        } catch {
-          return undefined;
-        }
-      },
-    });
-    const count = errors.length === 0 ? "エラーのログ" : `エラー ${errors.length} 件と周辺のコード`;
+    const { report, count } = composed;
     if (options.clip) {
       const clipped = writeClipboardSync(report);
       if (clipped.ok) {
@@ -173,4 +127,67 @@ function runBuild(
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * MSBuild のエラーのログ (/flp の ErrorsOnly) から、Copilot Chat に貼る文面を作る (tazuna build と tazuna verify の
+ * ビルドの手順で共通)。エラーの行が無くログも空なら null (MSBuild の画面の出力を見てもらう)
+ */
+export function composeBuildErrorReport(
+  rootDir: string,
+  log: string,
+  options: { mask: { strict: boolean } | undefined; respectGitignore: boolean },
+): { report: string; count: string } | null {
+  const errors = parseMsbuildErrors(log);
+  if (errors.length === 0 && log.trim() === "") {
+    return null;
+  }
+  const report = buildErrorReport(errors, log.split(/\r?\n/).slice(-BUILD_LOG_TAIL_LINES).join("\n"), {
+    rootDir,
+    ...(options.mask !== undefined ? { mask: options.mask } : {}),
+    ...(options.respectGitignore
+      ? {
+          excludedBy: (() => {
+            const gitignore = createGitignoreEvaluator(rootDir);
+            return (absolutePath: string) => gitignore.ignoreReasonFor(absolutePath);
+          })(),
+        }
+      : {}),
+    // パックは追加ディレクトリ(extraRoots)から集めたファイルだけを汎用テキストとして伏せる(.vb も)。
+    // 集め方はパックと同じ(include / exclude・常に除く場所)。.gitignore で除くファイルも数える
+    // (除くときは抜粋を載せないため、数えても伏せすぎにならない)。走査は .vb のエラーがあるときだけ
+    genericTextFor: (() => {
+      const key = (p: string): string => {
+        const resolved = path.resolve(p);
+        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      };
+      let files: Set<string> | undefined;
+      return (absolutePath: string) => {
+        if (files === undefined) {
+          const roots = loadSlnmixConfig(rootDir, { readTextFile: readSourceTextFile }).config.extraRoots;
+          const collected = collectExtraRoots(rootDir, roots, {
+            listFilesRecursive: FS_DEPS.listFilesRecursive,
+          });
+          files = new Set(collected.files.map((f) => key(f.absolutePath)));
+        }
+        return files.has(key(absolutePath));
+      };
+    })(),
+    readLines: (absolutePath) => {
+      try {
+        // CRLF / LF で分ける(伏せる処理をパックと同じ区切りの文字列にかけるため)。単独の CR などは
+        // buildErrorReport がコンパイラーと同じ数え方で分ける
+        const lines = decodeSourceBuffer(fs.readFileSync(absolutePath)).split(/\r?\n/);
+        // 末尾の改行の後ろは行ではない
+        if (lines.length > 1 && lines[lines.length - 1] === "") {
+          lines.pop();
+        }
+        return lines;
+      } catch {
+        return undefined;
+      }
+    },
+  });
+  const count = errors.length === 0 ? "エラーのログ" : `エラー ${errors.length} 件と周辺のコード`;
+  return { report, count };
 }

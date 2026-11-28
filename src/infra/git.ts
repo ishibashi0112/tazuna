@@ -231,3 +231,87 @@ export function gitHeadCommit(rootDir: string): string | null | undefined {
   if (head.error !== undefined) return undefined;
   return head.status === 0 ? head.stdout.toString("utf8").trim() : null;
 }
+
+/** 読み取りだけの git を同期で実行する (tazuna verify の差分の把握。フックは関係しないが、指定は読み取りと同じ) */
+function runGitRead(rootDir: string, args: readonly string[]): { ok: boolean; stdout: Buffer; error?: NodeJS.ErrnoException } {
+  const result = spawnSync("git", [...GIT_READ_ONLY_ARGS, ...args], {
+    cwd: rootDir,
+    env: { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" },
+    maxBuffer: 256 * 1024 * 1024,
+    windowsHide: true,
+    timeout: 120_000,
+  });
+  return {
+    ok: result.error === undefined && result.status === 0,
+    stdout: result.stdout ?? Buffer.alloc(0),
+    ...(result.error !== undefined ? { error: result.error as NodeJS.ErrnoException } : {}),
+  };
+}
+
+/** HEAD と中身の違うファイル 1 つ (ルートからの相対・`/` 区切り) */
+export interface WorkingTreeChange {
+  path: string;
+  /** まだ git の管理に入っていない (.gitignore に一致しない新しいファイル) */
+  untracked: boolean;
+}
+
+/**
+ * HEAD と中身の違うファイル (索引・作業ツリーのどちらの差も。未追跡で .gitignore に一致しないものを含む。名前を
+ * 変えたものは新旧の両方)。ルートの下のものだけを、ルートからの相対で返す。git が無い・リポジトリでなければ null。
+ * tazuna verify が「どの状態のコードを検証したか」を記録するのに使う
+ */
+export function workingTreeChanges(rootDir: string): WorkingTreeChange[] | null {
+  const prefix = runGitRead(rootDir, ["rev-parse", "--show-prefix"]);
+  if (!prefix.ok) return null;
+  const base = prefix.stdout.toString("utf8").trim();
+  const status = runGitRead(rootDir, ["status", "--porcelain", "-z", "--untracked-files=all", "--", "."]);
+  if (!status.ok) return null;
+  const found = new Map<string, WorkingTreeChange>();
+  const add = (fromTop: string, untracked: boolean): void => {
+    if (!fromTop.startsWith(base)) return;
+    const path = fromTop.slice(base.length);
+    if (path === "" || path.endsWith("/")) return;
+    if (!found.has(path)) found.set(path, { path, untracked });
+  };
+  const entries = nulList(status.stdout);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i] as string;
+    const code = entry.slice(0, 2);
+    add(entry.slice(3), code === "??");
+    if (/[RC]/.test(code)) {
+      const from = entries[i + 1];
+      if (from !== undefined && code.includes("R")) add(from, false);
+      i++;
+    }
+  }
+  return [...found.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** HEAD のファイルの中身 (ルートからの相対)。HEAD に無い・読めなければ null。textconv などの変換はかけない */
+export function headBlob(rootDir: string, path: string): Buffer | null {
+  if (path.includes("\0")) return null;
+  const result = runGitRead(rootDir, ["cat-file", "blob", `HEAD:./${path}`]);
+  return result.ok ? result.stdout : null;
+}
+
+/** HEAD からの増減の行数 (追跡中のファイルだけ。バイナリは数えない)。数えられなければ null */
+export function trackedLineChanges(rootDir: string): { added: number; removed: number } | null {
+  const result = runGitRead(rootDir, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--", "."]);
+  if (!result.ok) return null;
+  let added = 0;
+  let removed = 0;
+  for (const entry of nulList(result.stdout)) {
+    const m = /^(\d+)\t(\d+)\t/.exec(entry);
+    if (m === null) continue;
+    added += Number.parseInt(m[1] as string, 10);
+    removed += Number.parseInt(m[2] as string, 10);
+  }
+  return { added, removed };
+}
+
+/** git の user.name (承認した人の記録に使う)。無ければ null */
+export function gitUserName(rootDir: string): string | null {
+  const result = runGitRead(rootDir, ["config", "user.name"]);
+  const name = result.ok ? result.stdout.toString("utf8").trim() : "";
+  return name === "" ? null : name;
+}
