@@ -1,14 +1,18 @@
 /**
- * tazuna flow (開発の流れ。v0.31.0 の段階 1「前提を形にする」、v0.32.0 の段階 2a「テストの段を分ける」)。
+ * tazuna flow (開発の流れ。v0.31.0 の段階 1「前提を形にする」、v0.32.0 の段階 2a「テストの段を分ける」、
+ * v0.35.0 の段階 3a「記録の段」)。
  *
  * 設計書ごとに段を決める: 前提 (業務ルール・場面を人が承認するまで) → テスト (ID ごとのテスト・手順を人が承認する
- * まで) → 実装。段を進めるのは人の承認だけで、承認は状態ディレクトリの flow.json に指紋で残す。後で中身が変われば
+ * まで) → 実装 (承認したテストが通るまで) → 記録 (業務ルール・場面を同じ ID のまま仕様書へ移すまで) → 完了。
+ * 段を進めるのは人の承認だけで、承認は状態ディレクトリの flow.json に指紋で残す。後で中身が変われば
  * 承認は外れてその段に戻る (前提は設計書の表、テストは ID を指すテスト・手順のファイルの中身)。
+ * 実装 → 記録は tazuna verify の記録 (確かめ方が自動の ID がすべて通ったか)、記録 → 完了は文書の検査
+ * (core/docs-check.ts。仕様書に ID がそろったか) を見せてから聞く。
  *
  * - `tazuna flow` / `tazuna flow status`: 設計書ごとの段、前提とテストの承認の状態、ID ごとの対応表
  * - `tazuna flow next [<設計書>]`: 承認を待っているもの (前提の一覧か、テストの対応表) を見せ、y で次の段へ
  *   (watch の画面では n Enter)
- * - `tazuna flow back [<設計書>]`: 1 つ前の段へ戻す (テストの承認、または前提とテストの承認を取り消す)
+ * - `tazuna flow back [<設計書>]`: 1 つ前の段へ戻す (その段より後の承認を取り消す)
  *
  * 承認は人の操作だけで行う。端末から実行されていなければ承認しない (パイプからの y で通さない。verify と同じ)。
  * 対応表はテストのファイルから毎回作る (AI が書いた対応は信じない。core/flow-tests.ts)。テストのファイルは
@@ -20,7 +24,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
-import { FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
+import { DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
+import { describeDocsCounts, describeDocsIssues, issuesForDesign, type DocsIssue } from "../core/docs-check.ts";
 import {
   countPremise,
   describeCounts,
@@ -68,17 +73,21 @@ import {
 } from "../core/flow-tests.ts";
 import { buildDesignCheck, verdictLabel, type CheckStage, type DesignCheck, type DesignInput } from "../core/flow-results.ts";
 import { isTestPath } from "../core/verify-flags.ts";
+import { renderUnifiedDiff } from "../core/verify-gate.ts";
 import { sha256 } from "../infra/files.ts";
 import {
   readFlowState,
   recordPremiseApproval,
+  recordStageApproval,
   recordTestsApproval,
   revokeApproval,
   type FlowSession,
   type PremiseApproval,
   type RedCheck,
+  type StageApproval,
   type TestsApproval,
 } from "../infra/flow.ts";
+import { docsLocationsOf, runDocsCheck } from "./docs-check-run.ts";
 import { recentVerifyRecords } from "../infra/verify.ts";
 import { gitUserName, listGitFiles } from "../infra/git.ts";
 import { confirm as confirmOnTerminal } from "../infra/prompt.ts";
@@ -117,6 +126,10 @@ export interface FlowDesign {
   testsApproval: TestsApproval | null;
   testsState: TestsStateKind;
   testsDiff: TestsDiff | null;
+  /** 実装の段から記録の段へ進めた記録 (いまの前提とテストのときのもの。取り消した・古いものは null) */
+  implemented: StageApproval | null;
+  /** 記録の段から完了にした記録 (同じ) */
+  done: StageApproval | null;
   stage: FlowStage;
 }
 
@@ -182,12 +195,12 @@ const needsTests = (coverage: Coverage): boolean =>
 export function attachPremises(
   root: string,
   docs: DocsResolution,
-): { designs: FlowDesign[]; warning: string | null; session: FlowSession | null } {
+): { designs: FlowDesign[]; warning: string | null; session: FlowSession | null; refs: IdReference[] } {
   const { state, warning } = readFlowState(root);
   const parsed = docs.design
     .map((entry) => ({ entry, premise: parsePremise(entry.content) }))
     .filter((p) => isFlowPremise(p.premise));
-  if (parsed.length === 0) return { designs: [], warning, session: state.session };
+  if (parsed.length === 0) return { designs: [], warning, session: state.session, refs: [] };
   // ID は設計書をまたいで重ならないようにする (テストの名前・コメントの ID がどの設計書のものか決まるように)
   const owners = new Map<string, string[]>();
   for (const { entry, premise } of parsed) {
@@ -228,7 +241,13 @@ export function attachPremises(
             : "changed";
     const testsDiff =
       testsApproval !== null && testsState !== "approved" ? diffTests(testsApproval, storedCoverage(coverage), testFiles) : null;
-    const stage: FlowStage = kind !== "approved" ? "premise" : testsState !== "approved" ? "tests" : "implement";
+    // 実装の済んだ記録・完了の記録は、進めたときの前提とテストのままの間だけ効く
+    const current = (a: StageApproval | null | undefined): StageApproval | null =>
+      a === null || a === undefined || a.revokedAt !== undefined || a.premise !== fingerprint || a.tests !== testsFp ? null : a;
+    const implemented = kind === "approved" && testsState === "approved" ? current(record?.implemented) : null;
+    const done = implemented === null ? null : current(record?.done);
+    const stage: FlowStage =
+      kind !== "approved" ? "premise" : testsState !== "approved" ? "tests" : implemented === null ? "implement" : done === null ? "record" : "done";
     entry.premise = kind;
     entry.stage = stage;
     if (diff !== null && kind === "changed") entry.premiseChange = describeDiff(diff);
@@ -246,15 +265,17 @@ export function attachPremises(
       testsApproval,
       testsState,
       testsDiff,
+      implemented,
+      done,
       stage,
     });
   }
-  return { designs, warning, session: state.session };
+  return { designs, warning, session: state.session, refs: scan.refs };
 }
 
 export type FlowLookup =
   | { kind: "no-docs"; message: string }
-  | { kind: "found"; docs: DocsResolution; designs: FlowDesign[]; warnings: string[]; session: FlowSession | null };
+  | { kind: "found"; docs: DocsResolution; designs: FlowDesign[]; warnings: string[]; session: FlowSession | null; refs: IdReference[] };
 
 /** ルートの設定の docs/ 連携を読み、設計書ごとの前提を求める */
 export function lookupFlow(root: string): FlowLookup {
@@ -268,9 +289,9 @@ export function lookupFlow(root: string): FlowLookup {
     };
   }
   const docs = resolveDocs(root, docsConfig, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
-  const { designs, warning, session } = attachPremises(root, docs);
+  const { designs, warning, session, refs } = attachPremises(root, docs);
   const warnings = [...docs.diagnostics.map((d) => d.message), ...(warning === null ? [] : [warning])];
-  return { kind: "found", docs, designs, warnings, session };
+  return { kind: "found", docs, designs, warnings, session, refs };
 }
 
 /** リポジトリの設定 (tazuna.config.json) の flow (厳しさ)。読めなければ既定 (記録) */
@@ -310,7 +331,7 @@ export function resolveGate(root: string): GateTarget | null {
   const lookup = lookupFlow(root);
   if (lookup.kind !== "found" || lookup.designs.length === 0) return null;
   const { settings, note } = readFlowSettings(root);
-  const docs: DocsLocations = { dirs: [lookup.docs.config.design, lookup.docs.config.spec], handoff: lookup.docs.config.handoff };
+  const docs: DocsLocations = docsLocationsOf(lookup.docs);
   const session = lookup.session;
   const chosen = chooseStage(lookup.designs, session?.design ?? null, session?.stage === "quick");
   return { lookup, docs, settings, notes: note === null ? [] : [note], ...chosen };
@@ -318,7 +339,8 @@ export function resolveGate(root: string): GateTarget | null {
 
 /**
  * 段を決める設計書と段。quick ならどの設計書でもない。preferred (パックを作った設計書) が ID のある設計書なら
- * その今の段、そうでなければ段を待っている設計書 (前提の段を先に)、どれも実装の段なら実装
+ * その今の段、そうでなければ段を待っている設計書 (前提の段 → テストの段 → 実装の段 (1 つだけのとき) → 記録の段の順)、
+ * どれも無ければ実装
  */
 export function chooseStage(
   designs: readonly FlowDesign[],
@@ -328,8 +350,12 @@ export function chooseStage(
   if (quick) return { stage: "quick", design: null };
   let target = preferred === null ? undefined : designs.find((d) => d.entry.relativePath === preferred);
   if (target === undefined) {
-    const order: readonly FlowStage[] = ["premise", "tests"];
-    target = order.map((stage) => designs.find((d) => d.stage === stage)).find((d) => d !== undefined);
+    const implementing = designs.filter((d) => d.stage === "implement");
+    target =
+      designs.find((d) => d.stage === "premise") ??
+      designs.find((d) => d.stage === "tests") ??
+      (implementing.length === 1 ? implementing[0] : undefined) ??
+      (implementing.length > 1 ? undefined : designs.find((d) => d.stage === "record"));
   }
   return { stage: target?.stage ?? "implement", design: target ?? null };
 }
@@ -366,7 +392,7 @@ export function flowVerifyInputs(root: string): { inputs: DesignInput[]; docs: D
     if (lookup.kind !== "found") return null;
     const inputs = lookup.designs.filter((d) => d.state === "approved").map(toDesignInput);
     if (inputs.length === 0) return null;
-    return { inputs, docs: { dirs: [lookup.docs.config.design, lookup.docs.config.spec], handoff: lookup.docs.config.handoff } };
+    return { inputs, docs: docsLocationsOf(lookup.docs) };
   } catch {
     return null;
   }
@@ -411,6 +437,33 @@ function redCheckOf(found: { report: string; check: DesignCheck } | null, target
 }
 
 /**
+ * 実装の段の tazuna verify の直近の結果 (いまの前提とテストのもの)。無ければ null。
+ * 記録の段・完了の設計書も verify では実装の段として確かめる (今後の変更で壊れていないか)
+ */
+export function findImplementCheck(root: string, d: FlowDesign): { report: string; at: string; check: DesignCheck; passed: boolean } | null {
+  for (const record of recentVerifyRecords(root, RED_CHECK_RECORDS)) {
+    const check = record.flow?.designs.find(
+      (c) => c.design === d.entry.relativePath && c.stage === "implement" && c.tests === d.testsFingerprint && c.premise === d.fingerprint,
+    );
+    if (check !== undefined) return { report: record.id, at: record.finishedAt, check, passed: record.outcome === "passed" };
+  }
+  return null;
+}
+
+/** 確かめ方が自動の ID (廃止を除く) */
+const autoIdsOf = (d: FlowDesign): string[] => d.coverage.rows.filter((r) => !r.item.retired && r.kinds.includes("auto")).map((r) => r.item.id);
+
+/** 実装の段の設計書の、承認したテストがすべて通ったか (確かめ方が自動の ID が無ければ通ったとみなす) */
+export function implementReady(root: string, d: FlowDesign): { ready: boolean; found: ReturnType<typeof findImplementCheck>; failing: string[] } {
+  const auto = autoIdsOf(d);
+  if (auto.length === 0) return { ready: true, found: null, failing: [] };
+  const found = findImplementCheck(root, d);
+  if (found === null) return { ready: false, found, failing: auto };
+  const failing = auto.filter((id) => found.check.rows.find((r) => r.id === id)?.verdict !== "ok");
+  return { ready: found.passed && failing.length === 0, found, failing };
+}
+
+/**
  * 変更後の設計書のうち、前提 (業務ルール・場面・目的・やらないこと) が今と違うもの (ルート相対)。
  * ID のある設計書を新しく作る・消すものも入れる
  */
@@ -450,6 +503,16 @@ function redToken(d: FlowDesign): string {
 }
 
 /**
+ * 実装を済みにしたとき・完了にしたときの確かめ (` impl=ok`: 確かめ方が自動の ID がすべて通ったのを見て記録の段へ /
+ * ` impl=unchecked`: 確かめずに進めた / ` docs=ok`: 仕様書に ID がそろって完了 / ` docs=missing`: そろわないまま完了)
+ */
+function finishToken(d: FlowDesign): string {
+  const impl = d.implemented === null ? "" : ` impl=${d.implemented.ok ? "ok" : "unchecked"}`;
+  const docs = d.done === null ? "" : ` docs=${d.done.ok ? "ok" : "missing"}`;
+  return `${impl}${docs}`;
+}
+
+/**
  * コミットに足す行。業務ルール・場面の ID のある設計書ごとに 1 行
  * (`Tazuna-Flow: 受注入力 stage=implement premise=3f9a0c1d2e4b tests=8e1d0a3b9c2f`)。stage はコミットする適用を
  * 当てたときの段 (records。無ければ今の段)、premise / tests は今の承認の状態 (unapproved / changed / outdated)。
@@ -469,7 +532,7 @@ export function flowTrailerLines(root: string, records: readonly ApplyFlowRecord
       const outside = new Set(mine.flatMap((r) => r.outside)).size;
       const premise = d.state === "approved" ? d.fingerprint.slice(0, 12) : d.state;
       const tests = d.state === "approved" ? testsToken(d) : "unapproved";
-      return `Tazuna-Flow: ${flowDesignName(path)} stage=${stage} premise=${premise} tests=${tests}${redToken(d)}${outside > 0 ? ` outside=${outside}` : ""}`;
+      return `Tazuna-Flow: ${flowDesignName(path)} stage=${stage} premise=${premise} tests=${tests}${redToken(d)}${finishToken(d)}${outside > 0 ? ` outside=${outside}` : ""}`;
     });
   } catch {
     return [];
@@ -506,8 +569,18 @@ export function describeFlowDesign(design: FlowDesign): string[] {
   const counts = `  ${describeCounts(countPremise(design.premise))}`;
   if (design.state === "approved" && design.approval !== null) {
     const premise = `前提 承認済み (${approvedLabel(design.approval, design.fingerprint)})`;
-    if (design.stage === "implement" && design.testsApproval !== null) {
-      return [`${name}  ${premise} / テスト 承認済み (${approvedLabel(design.testsApproval, design.testsFingerprint)}) → 実装の段`, counts];
+    if (design.stage !== "tests" && design.testsApproval !== null) {
+      const tests = `テスト 承認済み (${approvedLabel(design.testsApproval, design.testsFingerprint)})`;
+      if (design.stage === "done" && design.done !== null) {
+        return [`${name}  ${premise} / ${tests} → 完了 (${formatTime(design.done.approvedAt)} ${design.done.by})`, counts];
+      }
+      if (design.stage === "record" && design.implemented !== null) {
+        return [
+          `${name}  ${premise} / ${tests} → 記録の段 (実装を済みにした: ${formatTime(design.implemented.approvedAt)} ${design.implemented.by}${design.implemented.ok ? "" : "、テストが通ったのを確かめずに"})`,
+          counts,
+        ];
+      }
+      return [`${name}  ${premise} / ${tests} → 実装の段`, counts];
     }
     const change = design.testsState === "changed" && design.testsDiff !== null ? ` (${describeTestsDiff(design.testsDiff)})` : "";
     return [
@@ -556,20 +629,30 @@ function printStatus(lookup: Extract<FlowLookup, { kind: "found" }>, root: strin
     const { settings } = readFlowSettings(root);
     out(`  厳しさ: ${STRICTNESS_LABELS[settings.strictness]} (${settings.strictness === "record" ? "段の外の変更も当てて、履歴とコミットに残す" : "段の外の変更は当てずに失敗レポートを返す"})`);
   }
-  const waiting = designs.filter((d) => d.stage !== "implement");
+  const waiting = designs.filter((d) => d.stage !== "done");
   out("");
   if (waiting.length === 0) {
-    out(designs.length === 0 ? "前提を承認する設計書はありません" : "承認を待っているものはありません");
+    out(designs.length === 0 ? "前提を承認する設計書はありません" : `どの設計書も完了しています (次の ${PACK_COMMAND} は新しい設計書を作る design モードです)`);
     return 0;
   }
-  for (const d of waiting) out(`次にすること: ${nextStep(d, waiting.length > 1)}`);
+  for (const d of waiting) out(`次にすること: ${nextStep(root, d, waiting.length > 1)}`);
   return 0;
 }
 
 /** 段を待っている設計書の次にすること (表示用) */
-function nextStep(d: FlowDesign, named: boolean): string {
+function nextStep(root: string, d: FlowDesign, named: boolean): string {
   const name = basename(d.entry.relativePath);
   const next = `${FLOW_COMMAND} next${named ? ` ${name}` : ""}`;
+  if (d.stage === "implement") {
+    const { ready, found, failing } = implementReady(root, d);
+    if (ready) return `${next} で ${name} の実装を済みにして、記録の段 (仕様書へ ID のまま移す) に進める`;
+    return found === null
+      ? `${PACK_COMMAND} で実装し、${TOOL_NAME} verify で ${name} の承認済みのテストが通るかを確かめる`
+      : `${name} のテスト (${failing.join(", ")}) を通す (${PACK_COMMAND} で実装の段のパックを作り、${TOOL_NAME} verify で確かめる)`;
+  }
+  if (d.stage === "record") {
+    return `${PACK_COMMAND} で記録の段のパックを作り、AI に仕様書へ移してもらう → ${DOCS_COMMAND} check → ${next} で ${name} を完了にする`;
+  }
   if (d.stage === "premise") {
     const blocking = d.entry.status?.blocking ?? 0;
     return blocking > 0
@@ -678,7 +761,7 @@ function approverName(root: string): string {
 }
 
 export type NextResult =
-  | { kind: "approved"; design: FlowDesign; what: "premise" | "tests" }
+  | { kind: "approved"; design: FlowDesign; what: "premise" | "tests" | "implemented" | "done" }
   | { kind: "declined" }
   | { kind: "nothing" }
   | { kind: "error"; message: string };
@@ -715,14 +798,27 @@ export async function runFlowNext(root: string, name: string | undefined, option
     const found = findNamed(lookup, name);
     if (found.kind === "error") return found;
     target = found.design;
-    if (target.stage === "implement") {
-      out(`${basename(target.entry.relativePath)} の前提とテストは承認済みです (実装の段)`);
+    if (target.stage === "done") {
+      out(`${basename(target.entry.relativePath)} は完了しています (前提が変われば前提の段に戻ります)`);
       return { kind: "nothing" };
     }
   } else {
-    const waiting = designs.filter((d) => d.stage !== "implement");
+    // 実装の段の設計書は、承認したテストがすべて通ったときだけ「承認を待っている」とみなす
+    const waiting = designs.filter(
+      (d) => d.stage === "premise" || d.stage === "tests" || d.stage === "record" || (d.stage === "implement" && implementReady(root, d).ready),
+    );
+    const implementing = designs.filter((d) => d.stage === "implement");
+    if (waiting.length === 0 && implementing.length === 1) {
+      waiting.push(implementing[0] as FlowDesign);
+    }
     if (waiting.length === 0) {
-      out(designs.length === 0 ? "業務ルール・場面の ID のある設計書がないため、承認するものはありません" : "承認を待っているものはありません");
+      out(
+        designs.length === 0
+          ? "業務ルール・場面の ID のある設計書がないため、承認するものはありません"
+          : implementing.length > 1
+            ? `実装の段の設計書が ${implementing.length} つあります。${FLOW_COMMAND} next <設計書> で指定してください: ${implementing.map((d) => basename(d.entry.relativePath)).join(", ")}`
+            : "承認を待っているものはありません (どの設計書も完了しています)",
+      );
       return { kind: "nothing" };
     }
     if (waiting.length > 1) {
@@ -733,14 +829,49 @@ export async function runFlowNext(root: string, name: string | undefined, option
     }
     target = waiting[0] as FlowDesign;
   }
-  return target.stage === "premise" ? approvePremise(root, target, options) : approveTests(root, target, options);
+  switch (target.stage) {
+    case "premise":
+      return approvePremise(root, target, lookup, options);
+    case "tests":
+      return approveTests(root, target, options);
+    case "implement":
+      return approveImplemented(root, target, options);
+    default:
+      return approveDone(root, target, lookup, options);
+  }
 }
 
-async function approvePremise(root: string, target: FlowDesign, options: NextOptions): Promise<NextResult> {
+/** プロジェクトの決まり (RULES.md) の、前回の前提の承認からの変わった所 (承認の画面に出す) */
+export function describeRulesForApproval(
+  rules: { path: string; content: string } | undefined,
+  previous: { sha256: string; lines: string[] } | null | undefined,
+): string[] {
+  if (rules === undefined) return [];
+  const lines = rules.content.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const digest = sha256(Buffer.from(rules.content, "utf8"));
+  if (previous === undefined || previous === null) {
+    return [`プロジェクトの決まり (${rules.path}、${lines.length} 行): AI がコードとテストを書くときに従う決まりです。承認の前に目を通してください`];
+  }
+  if (previous.sha256 === digest) return [`プロジェクトの決まり (${rules.path}): 前回の承認から変わっていません`];
+  return [`プロジェクトの決まり (${rules.path}) が前回の承認から変わりました:`, ...renderUnifiedDiff(previous.lines, lines, 60).map((l) => `  ${l}`)];
+}
+
+async function approvePremise(
+  root: string,
+  target: FlowDesign,
+  lookup: Extract<FlowLookup, { kind: "found" }>,
+  options: NextOptions,
+): Promise<NextResult> {
   const fileName = basename(target.entry.relativePath);
   out("");
   outEmphasis(`━━ ${fileName} の前提 (${target.entry.relativePath})`);
   for (const line of describePremiseForApproval(target)) out(line);
+  const rules = lookup.docs.rules === undefined ? undefined : { path: lookup.docs.rules.relativePath, content: lookup.docs.rules.content };
+  const rulesLines = describeRulesForApproval(rules, target.approval?.rules);
+  if (rulesLines.length > 0) {
+    out("");
+    for (const line of rulesLines) out(line);
+  }
   // 厳しさが標準なら、例の無い業務ルール (自動・DB で確かめるもの) は承認しない
   const strict = readFlowSettings(root).settings.strictness === "standard";
   const blocks = (p: PremiseProblem): boolean => p.severity === "error" || (strict && p.code === "missing-example");
@@ -779,6 +910,10 @@ async function approvePremise(root: string, target: FlowDesign, options: NextOpt
     items: storedItems(target.premise),
     purpose: target.premise.purpose,
     outOfScope: target.premise.outOfScope,
+    rules:
+      rules === undefined
+        ? null
+        : { sha256: sha256(Buffer.from(rules.content, "utf8")), lines: rules.content.replace(/^\uFEFF/, "").split(/\r?\n/) },
   });
   if (skipTests) recordTests(root, target, now, by);
   outEmphasis(
@@ -874,6 +1009,119 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
   return { kind: "approved", design: target, what: "tests" };
 }
 
+/** 実装の段 → 記録の段 (承認したテストがすべて通ったかを tazuna verify の記録で見せる) */
+async function approveImplemented(root: string, target: FlowDesign, options: NextOptions): Promise<NextResult> {
+  const fileName = basename(target.entry.relativePath);
+  const { ready, found, failing } = implementReady(root, target);
+  out("");
+  outEmphasis(`━━ ${fileName} の実装 (承認したテストの結果)`);
+  const auto = autoIdsOf(target);
+  if (auto.length > 0) {
+    if (found === null) {
+      out(`承認したテストを、まだ ${TOOL_NAME} verify で確かめていません (watch の画面では v)`);
+    } else {
+      out(`${TOOL_NAME} verify の結果 (${formatTime(found.at)}、レポート ${found.report}${found.passed ? "" : "、ほかの手順かテストが失敗"}):`);
+      for (const row of found.check.rows) {
+        if (row.retired || row.auto === null) continue;
+        out(`  ${row.verdict === "ok" ? "✓" : "✗"} ${row.id}  ${verdictLabel(row)}`);
+      }
+    }
+  }
+  const people = target.coverage.rows.filter((r) => !r.item.retired && (r.kinds.includes("db") || r.kinds.includes("manual")));
+  if (people.length > 0) {
+    out("人が確かめる項目 (DB の確認は ashiato verify、手動は設計書の行):");
+    for (const r of people) out(`  - ${r.item.id} (${checkKindsLabel(r.kinds.filter((k) => k !== "auto"))})  ${itemText(r.item)}`);
+  }
+  out("");
+  if (!ready) {
+    const why =
+      found === null
+        ? `承認したテストが通るかを、まだ確かめていません (${TOOL_NAME} verify)`
+        : `承認したテストがまだ通っていません (${failing.length > 0 ? failing.join(", ") : "ほかの手順かテストが失敗"})`;
+    if (readFlowSettings(root).settings.strictness === "standard") {
+      return { kind: "error", message: `${why}。通ってから記録の段に進めてください (厳しさ: 標準)` };
+    }
+    out(`! ${why}。このまま進めると、コミットに impl=unchecked と残ります`);
+  }
+  out(
+    `進めると、次の ${PACK_COMMAND} から記録の段になります (AI が業務ルール・場面を同じ ID のまま仕様書へ移し、テストと対象ファイルの章・引継ぎ書を書きます。記録の段の changes.md は文書だけです)`,
+  );
+  const yes = await options.confirm(
+    people.length > 0 ? `人が確かめる項目も確かめたうえで、${fileName} の実装を済みにして記録の段に進めますか?` : `${fileName} の実装を済みにして、記録の段に進めますか?`,
+  );
+  if (!yes) {
+    out("進めませんでした (実装の段のままです)");
+    return { kind: "declined" };
+  }
+  recordStageApproval(root, target.entry.relativePath, "implemented", {
+    approvedAt: (options.now ?? new Date()).toISOString(),
+    by: approverName(root),
+    premise: target.fingerprint,
+    tests: target.testsFingerprint,
+    report: found?.report ?? null,
+    ok: ready,
+    issues: 0,
+  });
+  outEmphasis(`✓ ${fileName} の実装を済みにしました。次の ${PACK_COMMAND} から記録の段になります`);
+  return { kind: "approved", design: target, what: "implemented" };
+}
+
+/** 記録の段 → 完了 (業務ルール・場面・例が仕様書にそろったかを文書の検査で見せる) */
+async function approveDone(
+  root: string,
+  target: FlowDesign,
+  lookup: Extract<FlowLookup, { kind: "found" }>,
+  options: NextOptions,
+): Promise<NextResult> {
+  const fileName = basename(target.entry.relativePath);
+  const issues = docsIssuesForDesign(root, lookup, target);
+  out("");
+  outEmphasis(`━━ ${fileName} の記録 (文書の検査。${DOCS_COMMAND} check と同じ)`);
+  if (issues.length === 0) out("指摘はありません");
+  for (const line of describeDocsIssues(issues)) out(line);
+  const errors = issues.filter((i) => i.severity === "error");
+  out("");
+  if (errors.length > 0) {
+    const why = `仕様書にまだ移していない業務ルール・場面・例が ${errors.length} 件あります`;
+    if (readFlowSettings(root).settings.strictness === "standard") {
+      return { kind: "error", message: `${why}。${PACK_COMMAND} で記録の段のパックを作り、AI に直してもらってから完了にしてください (厳しさ: 標準)` };
+    }
+    out(`! ${why}。このまま完了にすると、コミットに docs=missing と残ります`);
+  } else if (issues.length > 0) {
+    out(`! 確かめるものが ${issues.length} 件あります (${describeDocsCounts(issues)})。直すなら、${PACK_COMMAND} で記録の段のパックを作り直して AI に貼ります`);
+  }
+  out(
+    `完了にすると、次の ${PACK_COMMAND} は${lookup.designs.every((d) => d === target || d.stage === "done") ? "新しい設計書を作る design モード" : "ほかの設計書の段"}になります。承認したテストは ${TOOL_NAME} verify でこの後も確かめ、前提 (業務ルール・場面) が変われば前提の段に戻ります`,
+  );
+  const yes = await options.confirm(`${fileName} を完了にしますか?`);
+  if (!yes) {
+    out("完了にしませんでした (記録の段のままです)");
+    return { kind: "declined" };
+  }
+  recordStageApproval(root, target.entry.relativePath, "done", {
+    approvedAt: (options.now ?? new Date()).toISOString(),
+    by: approverName(root),
+    premise: target.fingerprint,
+    tests: target.testsFingerprint,
+    report: null,
+    ok: errors.length === 0,
+    issues: issues.length,
+  });
+  outEmphasis(`✓ ${fileName} を完了にしました`);
+  return { kind: "approved", design: target, what: "done" };
+}
+
+/** 設計書に関わる文書の検査の指摘 (記録の段の承認とパック) */
+export function docsIssuesForDesign(
+  root: string,
+  lookup: { docs: DocsResolution; designs: readonly FlowDesign[]; refs: readonly IdReference[] },
+  target: FlowDesign,
+): DocsIssue[] {
+  const run = runDocsCheck(root, lookup);
+  const checked = run.checkedDesigns.find((d) => d.path === target.entry.relativePath);
+  return checked === undefined ? [] : issuesForDesign(run.result, checked, run.checkedDocs);
+}
+
 export type BackResult =
   | { kind: "back"; design: FlowDesign; to: FlowStage }
   | { kind: "declined" }
@@ -891,9 +1139,16 @@ export async function runFlowBack(root: string, name: string | undefined, option
     if (found.kind === "error") return found;
     target = found.design;
   } else {
-    const movable = lookup.designs.filter((d) => d.stage !== "premise");
+    // 完了した設計書は名前で指定したときだけ戻す
+    const movable = lookup.designs.filter((d) => d.stage !== "premise" && d.stage !== "done");
     if (movable.length === 0) {
-      out(lookup.designs.length === 0 ? "業務ルール・場面の ID のある設計書がありません" : "どの設計書も前提の段です (これより前の段はありません)");
+      out(
+        lookup.designs.length === 0
+          ? "業務ルール・場面の ID のある設計書がありません"
+          : lookup.designs.some((d) => d.stage === "done")
+            ? `戻せる設計書がありません (完了した設計書を戻すときは ${FLOW_COMMAND} back <設計書> で指定します)`
+            : "どの設計書も前提の段です (これより前の段はありません)",
+      );
       return { kind: "nothing" };
     }
     if (movable.length > 1) {
@@ -909,15 +1164,20 @@ export async function runFlowBack(root: string, name: string | undefined, option
     out(`${fileName} は前提の段です (これより前の段はありません)`);
     return { kind: "nothing" };
   }
-  const to: FlowStage = target.stage === "implement" ? "tests" : "premise";
-  const what = to === "tests" ? "テストの承認" : "前提とテストの承認";
+  const back: Record<Exclude<FlowStage, "premise">, { to: Exclude<FlowStage, "done">; what: string; mode: string }> = {
+    tests: { to: "premise", what: "前提とテストの承認", mode: "前提の段 (design モード)" },
+    implement: { to: "tests", what: "テストの承認", mode: "テストの段" },
+    record: { to: "implement", what: "実装を済みにした記録", mode: "実装の段 (full)" },
+    done: { to: "record", what: "完了の記録", mode: "記録の段" },
+  };
+  const { to, what, mode } = back[target.stage];
   const yes = await options.confirm(`${fileName} を${STAGE_LABELS[to]}の段に戻しますか? (${what}を取り消します。中身が同じなら、承認し直すと元の段に戻ります)`);
   if (!yes) {
     out("戻しませんでした");
     return { kind: "declined" };
   }
-  revokeApproval(root, target.entry.relativePath, to === "tests" ? "tests" : "premise", options.now ?? new Date());
-  outEmphasis(`✓ ${fileName} を${STAGE_LABELS[to]}の段に戻しました。次の ${PACK_COMMAND} から${to === "tests" ? "テストの段" : "前提の段 (design モード)"}になります`);
+  revokeApproval(root, target.entry.relativePath, to, options.now ?? new Date());
+  outEmphasis(`✓ ${fileName} を${STAGE_LABELS[to]}の段に戻しました。次の ${PACK_COMMAND} から${mode}になります`);
   return { kind: "back", design: target, to };
 }
 
@@ -930,9 +1190,16 @@ export function describeApprovalHint(root: string): string | null {
       (d) => d.stage === "premise" && isPendingDesign(d.entry) && (d.entry.status?.blocking ?? 0) === 0 && d.entry.status?.status !== "draft",
     );
     const tests = lookup.designs.filter((d) => d.stage === "tests" && !d.coverage.problems.some((p) => p.severity === "error"));
+    const implemented = lookup.designs.filter((d) => d.stage === "implement" && implementReady(root, d).ready && autoIdsOf(d).length > 0);
+    const recorded = lookup.designs.filter(
+      (d) => d.stage === "record" && !docsIssuesForDesign(root, lookup, d).some((i) => i.severity === "error"),
+    );
+    const names = (list: readonly FlowDesign[]): string => list.map((d) => basename(d.entry.relativePath)).join(", ");
     const parts = [
-      ...(premise.length > 0 ? [`前提がそろった設計書があります: ${premise.map((d) => basename(d.entry.relativePath)).join(", ")}`] : []),
-      ...(tests.length > 0 ? [`テストがそろった設計書があります: ${tests.map((d) => basename(d.entry.relativePath)).join(", ")}`] : []),
+      ...(premise.length > 0 ? [`前提がそろった設計書があります: ${names(premise)}`] : []),
+      ...(tests.length > 0 ? [`テストがそろった設計書があります: ${names(tests)}`] : []),
+      ...(implemented.length > 0 ? [`承認したテストがすべて通った設計書があります: ${names(implemented)}`] : []),
+      ...(recorded.length > 0 ? [`仕様書への記録がそろった設計書があります: ${names(recorded)}`] : []),
     ];
     if (parts.length === 0) return null;
     return `${parts.join(" / ")} (n Enter か ${FLOW_COMMAND} next で一覧を見て承認すると、次の段に進みます)`;
@@ -941,10 +1208,18 @@ export function describeApprovalHint(root: string): string | null {
   }
 }
 
-/** パックの <flow> ブロック (今の段・ID ごとの確かめ方とテスト・変えてはいけないテスト)。純粋関数 */
-export function renderFlowBlock(designs: readonly FlowDesign[], stage: GateStage, target: FlowDesign | null): string {
+/**
+ * パックの <flow> ブロック (今の段・ID ごとの確かめ方とテスト・変えてはいけないテスト)。記録の段なら、対象の設計書の
+ * 文書の検査の指摘 (docsIssues) も載せる。純粋関数
+ */
+export function renderFlowBlock(
+  designs: readonly FlowDesign[],
+  stage: GateStage,
+  target: FlowDesign | null,
+  docsIssues: readonly DocsIssue[] | null = null,
+): string {
   const lines: string[] = [
-    `開発の流れ (${FLOW_COMMAND})。業務ルール (R-n)・操作の場面 (S-n) の ID のある設計書は、ユーザーが承認して段を進めます: 前提 → テスト → 実装。`,
+    `開発の流れ (${FLOW_COMMAND})。業務ルール (R-n)・操作の場面 (S-n) の ID のある設計書は、ユーザーが承認して段を進めます: 前提 → テスト → 実装 → 記録 → 完了。`,
     `今の段: ${STAGE_LABELS[stage]}${target === null ? "" : ` (設計書 ${target.entry.relativePath})`}`,
   ];
   if (stage === "quick") lines.push("ユーザーが小さな変更 (quick) を選びました。テストと実装を 1 つの changes.md で出して構いません。");
@@ -972,18 +1247,27 @@ export function renderFlowBlock(designs: readonly FlowDesign[], stage: GateStage
         lines.push(`| ${e.example.id} | ${text} | ${[...exampleRefs, state].filter((x) => x !== "").join("<br>")} |`);
       }
     }
-    if (d.stage === "implement" && d.coverage.files.length > 0) {
-      lines.push(`承認済みのテスト・手順 (実装の段では変えない): ${d.coverage.files.join(", ")}`);
+    if (d.stage !== "tests" && d.coverage.files.length > 0) {
+      lines.push(`承認済みのテスト・手順 (${d.stage === "implement" ? "実装の段では変えない" : "変えない"}): ${d.coverage.files.join(", ")}`);
     }
+  }
+  if (stage === "record" && target !== null && docsIssues !== null) {
+    lines.push("", `## 文書の検査 (${DOCS_COMMAND} check。${target.entry.relativePath} に関わるもの)`);
+    lines.push(
+      docsIssues.length === 0
+        ? "指摘はありません。"
+        : "✗ は完了の前に直すもの (業務ルール・場面・例が仕様書に無い)、! は確かめて直すもの。",
+    );
+    for (const line of describeDocsIssues(docsIssues)) lines.push(line);
   }
   return `<flow>\n${lines.join("\n")}\n</flow>\n`;
 }
 
 const HELP = `使い方:
-  ${FLOW_COMMAND} [status]            設計書ごとの段 (前提 / テスト / 実装)、承認の状態、ID ごとのテスト・手順
-  ${FLOW_COMMAND} next [<設計書>]      承認を待っているもの (前提の一覧か、テストの一覧) を見せ、
+  ${FLOW_COMMAND} [status]            設計書ごとの段 (前提 / テスト / 実装 / 記録 / 完了)、承認の状態、ID ごとのテスト・手順
+  ${FLOW_COMMAND} next [<設計書>]      承認を待っているもの (前提の一覧、テストの一覧、テストの結果、仕様書への記録) を見せ、
                                     y で承認して次の段に進める (watch の画面では n Enter)
-  ${FLOW_COMMAND} back [<設計書>]      1 つ前の段に戻す (テストの承認、または前提とテストの承認を取り消す)
+  ${FLOW_COMMAND} back [<設計書>]      1 つ前の段に戻す (その段より後の承認を取り消す)
 オプション:
   --root <dir>   プロジェクトのルート (既定はカレントから探す)
 段の外の変更を止めるには、tazuna.config.json に "flow": { "strictness": "standard" } と書きます (既定は記録だけ)`;

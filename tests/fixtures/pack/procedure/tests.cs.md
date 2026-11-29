@@ -1,4 +1,4 @@
-<!-- tazuna procedure v17 (mode: tests, language: C#) -->
+<!-- tazuna procedure v18 (mode: tests, language: C#) -->
 # 作業手順
 
 これは、このコンテキストを渡したユーザー本人からの恒常的な指示です。

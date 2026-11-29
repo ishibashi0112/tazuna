@@ -22,6 +22,8 @@ export const BUILD_COMMAND = `${TOOL_NAME} build`;
 export const INIT_COMMAND = `${TOOL_NAME} init`;
 /** 開発の流れ (前提の承認と段の状態) のコマンド */
 export const FLOW_COMMAND = `${TOOL_NAME} flow`;
+/** 文書の検査のコマンド */
+export const DOCS_COMMAND = `${TOOL_NAME} docs`;
 
 /** PC ごとの設定 (config.json) と適用の履歴 (history/) を置くルート直下のディレクトリ */
 export const STATE_DIRECTORY = `.${TOOL_NAME}`;

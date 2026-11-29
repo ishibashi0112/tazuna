@@ -27,13 +27,18 @@
  * v6 (2026-11-29、開発の流れの段階 2c): 設計書の §1-4 に業務ルールの例の表 (最初の列が「R-1 例1」。入力・状況と
  * 期待する結果) を足す。人は例を読んで読み違いに気づき、テストは例ごとに書く (core/flow.ts・flow-tests.ts)。
  * 仕様書の §7 にも同じ表を足し、例も同じ番号のまま移す
+ *
+ * v7 (2026-11-29、開発の流れの段階 3a): 仕様書に §13 対象ファイル (この仕様書の振る舞いを実装しているファイルと役割。
+ * 文書の検査 (core/docs-check.ts) が、実装で変えたファイルと突き合わせる) を足す。番号を振り直さないよう更新履歴の後に置く。
+ * プロジェクトの決まり (rules。docs/RULES.md) のひな型を足す (技術の前提・命名とエラー処理・コメント・テストの置き場所・
+ * 触ってはいけない所。事実だけ)。どのモードでも本文用テキストに入れる
  */
 
 import { FLOW_COMMAND, INIT_COMMAND, PACK_COMMAND, TOOL_NAME } from "../../brand.ts";
 
-export const DOC_TEMPLATES_VERSION = 6;
+export const DOC_TEMPLATES_VERSION = 7;
 
-export const DOC_KINDS = ["design", "spec", "handoff"] as const;
+export const DOC_KINDS = ["design", "spec", "handoff", "rules"] as const;
 export type DocKind = (typeof DOC_KINDS)[number];
 
 export function isDocKind(value: string): value is DocKind {
@@ -45,6 +50,7 @@ export const DOC_KIND_LABELS: Readonly<Record<DocKind, string>> = {
   design: "設計書",
   spec: "仕様書",
   handoff: "引継ぎ書",
+  rules: "プロジェクトの決まり",
 };
 
 /**
@@ -434,6 +440,17 @@ flowchart TD
 |---|---|---|
 | | | |
 
+---
+
+## 13. 対象ファイル
+
+<!-- この仕様書の振る舞いを実装しているファイル(ルート相対のパス)と役割。テストのファイルは §10 に書く。
+     ここに載っているファイルを変えるときは、振る舞いが変わるならこの仕様書も同じ changes.md で直す -->
+
+| ファイル | 役割 |
+|---|---|
+| | |
+
 <!-- 記入指示(この HTML コメント群)は完成した文書から削除する。該当しない章は消さず「該当なし」と書く -->
 `;
 
@@ -495,11 +512,55 @@ const HANDOFF_TEMPLATE = `# 引継ぎ書 — <画面名または機能名>
 - パック(${PACK_COMMAND} の出力)は毎回添付する。それ以外に要るもの:
 `;
 
+const RULES_TEMPLATE = `# プロジェクトの決まり
+
+最終更新: YYYY/MM/DD
+
+<!-- このプロジェクトのコードとテストが従う決まり。事実だけを短く書く(理由が要るものは 1 行で添える)。
+     機能ごとの振る舞いは仕様書(docs/spec/)に、チャット間の申し送りは引継ぎ書に書き、ここには書かない -->
+
+## 1. 技術の前提
+
+<!-- 言語と版・フレームワーク・DB の種類・ビルドとテストのコマンド・動かす環境 -->
+
+-
+
+## 2. 命名・エラー処理
+
+<!-- 名前の付け方(画面・クラス・メソッド・テーブル)、例外とメッセージの出し方、ログ -->
+
+-
+
+## 3. コメントの方針
+
+<!-- 例: コメントは「なぜ」だけ。業務上の理由は ID を添えて 1 行(' R-3: 締めた月は直せない) -->
+
+-
+
+## 4. テストの置き場所
+
+<!-- テストのフォルダ・ファイル名・テスト名の付け方(ID で始める)・前提データの入れ方・動かすコマンド -->
+
+-
+
+## 5. 触ってはいけない所
+
+<!-- 生成物・共通部品・外部から受け取ったファイルなど、変えてはいけないものと理由 -->
+
+-
+
+<!-- 記入指示(この HTML コメント群)は完成した文書から削除する。該当しない章は消さず「該当なし」と書く -->
+`;
+
 export const DOC_TEMPLATES: Readonly<Record<DocKind, string>> = {
   design: DESIGN_TEMPLATE,
   spec: SPEC_TEMPLATE,
   handoff: HANDOFF_TEMPLATE,
+  rules: RULES_TEMPLATE,
 };
+
+/** プロジェクトの決まりのファイル名 (引継ぎ書と同じディレクトリに置く。既定は docs/RULES.md) */
+export const RULES_FILE_NAME = "RULES.md";
 
 /** tazuna init / tazuna pack --init-docs が docs/README.md として書く説明文 */
 export const DOCS_README = `# docs/ — AI チャットと共有するプロジェクト文書
@@ -513,7 +574,8 @@ export const DOCS_README = `# docs/ — AI チャットと共有するプロジ�
 | \`design/<名前>.md\` | 設計書 | 開発の進め方と判断の根拠。1 行目の状態行(\`<!-- slnmix design: status=... -->\`)で draft / ready を管理。業務ルール(R-n)・場面(S-n)の表は、人が \`${FLOW_COMMAND} next\` で承認するまで実装に進まない | 設計の質疑応答ごと。必須の確認事項がゼロになったら ready |
 | \`spec/<名前>.md\` | 仕様書 | 実装済みの振る舞いの正本。誰が読んでも分かる書き方 | 各バッチの完了時 |
 | \`HANDOFF.md\` | 引継ぎ書 | チャット間の申し送りだけ(1 ファイル固定。履歴は git) | チャットを切り替えるとき |
-| \`templates/<種別>.md\` | ひな型の上書き(任意) | 内蔵ひな型の代わりに使う(design / spec / handoff) | 必要なときだけ |
+| \`RULES.md\` | プロジェクトの決まり | 技術の前提・命名・コメント・テストの置き場所・触ってはいけない所(事実だけ)。どのモードでも AI に渡す | 決まりが増えた・変わったとき |
+| \`templates/<種別>.md\` | ひな型の上書き(任意) | 内蔵ひな型の代わりに使う(design / spec / handoff / rules) | 必要なときだけ |
 
 ## 日常の流れ
 

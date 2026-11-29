@@ -161,8 +161,9 @@ suite("procedure: スナップショット", () => {
     // v5 のスナップショットはこの版数置換だけで v6 に更新した。v6 で足したものは
     // すべて {{TEST_SECTIONS}} の中にあり、テストなしでは空文字になる。
     // v7(layout)も solution 構成では版数の行だけが変わる。
-    // v16 の tests モード(開発の流れのテストの段)はテストを書くモードなので除く
-    for (const mode of PROCEDURE_MODES.filter((m) => m !== "tests")) {
+    // v16 の tests モード(開発の流れのテストの段)はテストを書くモード、v18 の record モード(記録の段)は
+    // 仕様書のテストの章を書くモードなので除く
+    for (const mode of PROCEDURE_MODES.filter((m) => m !== "tests" && m !== "record")) {
       const plain = renderBuiltinProcedure(mode);
       assert.ok(plain.startsWith(`<!-- tazuna procedure v${PROCEDURE_VERSION} (mode: `));
       assert.ok(!plain.includes("テスト"), `${mode}: テストなしの本文にテストの記述がある`);

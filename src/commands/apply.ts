@@ -723,6 +723,19 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   if (maskNote !== null) out(maskNote);
   const sjisNote = buildSjisFoldNote(plan.outcomes, true);
   if (sjisNote !== null) out(sjisNote);
+  // 文書の検査: この changes.md が書いた文書の指摘と、quick の変更で仕様書の対象ファイルを変えたこと (止めない)
+  try {
+    const { noteAppliedDocs } = await import("./docs.ts");
+    const notes = noteAppliedDocs(
+      root,
+      applicable.map((o) => o.change.path),
+      changeSet.header,
+      gate?.stage ?? null,
+    );
+    for (const line of notes) out(line);
+  } catch {
+    // 検査できなくても適用の結果は変えない
+  }
   if (plan.failures.length > 0) {
     out(`スキップした失敗 ${plan.failures.length} 件のレポート:`);
     out("");

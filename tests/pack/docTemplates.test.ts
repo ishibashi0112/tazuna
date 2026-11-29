@@ -18,8 +18,8 @@ function headings(text: string, level: "##" | "###"): string[] {
 }
 
 suite("docTemplates: 章立て", () => {
-  test("ひな型の版は 6(業務ルール・場面の ID と確かめ方、業務ルールの例)", () => {
-    assert.strictEqual(DOC_TEMPLATES_VERSION, 6);
+  test("ひな型の版は 7(業務ルール・場面の ID と確かめ方、業務ルールの例、仕様書の対象ファイル、決まり)", () => {
+    assert.strictEqual(DOC_TEMPLATES_VERSION, 7);
     // 設計書の §1-4 と仕様書の §7 に例の表 (最初の列が「R-1 例1」)
     assert.match(DOC_TEMPLATES.design, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \|/);
     assert.match(DOC_TEMPLATES.spec, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \| \| \|/);
@@ -39,6 +39,7 @@ suite("docTemplates: 章立て", () => {
       "10. テスト",
       "11. 未実装・既知の制限",
       "12. 更新履歴",
+      "13. 対象ファイル",
     ]);
     assert.deepStrictEqual(headings(DOC_TEMPLATES.spec, "###").slice(0, 4), [
       "3-1. 画面構成",
