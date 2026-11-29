@@ -18,8 +18,11 @@ function headings(text: string, level: "##" | "###"): string[] {
 }
 
 suite("docTemplates: 章立て", () => {
-  test("ひな型の版は 5(業務ルール・場面の ID と確かめ方)", () => {
-    assert.strictEqual(DOC_TEMPLATES_VERSION, 5);
+  test("ひな型の版は 6(業務ルール・場面の ID と確かめ方、業務ルールの例)", () => {
+    assert.strictEqual(DOC_TEMPLATES_VERSION, 6);
+    // 設計書の §1-4 と仕様書の §7 に例の表 (最初の列が「R-1 例1」)
+    assert.match(DOC_TEMPLATES.design, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \|/);
+    assert.match(DOC_TEMPLATES.spec, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \| \| \|/);
   });
 
   test("仕様書: 「10. テスト」を追加し、未実装・更新履歴を 11 / 12 に繰り下げる", () => {

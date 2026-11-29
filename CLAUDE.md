@@ -459,7 +459,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0 (下記)。段階 3 以降 (docs とコメントの検査・
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0 (下記)。段階 3 以降 (docs とコメントの検査・
   途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
@@ -537,6 +537,22 @@ npm の tazuna は 2026-11-01 時点で空き。
   verify は結果のファイルの置き場のフォルダが無ければ手順の前に作る (ensureResultsDirectory。ルートの中だけ)。
   テストを故意に壊して見つかるか (ミューテーション) は verify の設計の段階 3 で扱う。AI 役での確かめ (今の振る舞いを守るテストへの答え・
   名前だけ合ったテストの直し) は /mnt/project-files/flow-2b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-results.test.ts
+- 開発の流れ・業務ルールの例 (v0.34.0 / 2026-11-29、段階 2c。利用者の「テストを書くのは AI。テスト自体が間違っていない担保は」から、
+  段階 3 より先にやると利用者が選んだ): 誤ったテストを承認した後の実装の段の AI は、設計書がはっきりしていれば 6 回とも食い違いで止まった
+  (/mnt/project-files/flow-2c-eval/ の X)。残る穴は設計書そのものの曖昧さ (テストと実装が同じ設計書に合うので食い違いが出ない) なので、
+  人が読む前提を具体的な値にする。設計書のひな型 v6 の §1-4 に例の表 (`| 例 | 入力・状況 | 期待する結果 |`。最初の列が `R-1 例2`)。
+  core/flow.ts の parsePremise は最初の列が `R-n 例m` の行を Premise.examples に読み (EXAMPLE_CELL。ルールの ID にはしない)、
+  表に無い ID・同じ番号・ひな型のまま・空を error、自動・DB で確かめる業務ルールに例が無ければ warning (code "missing-example"。
+  厳しさが標準なら approvePremise が承認しない)、ルールの文の値 (numbersIn。桁区切り・万をそろえ、英字に続く数字・日付・時刻は除く)
+  ちょうどの例が無ければ warning (以上か超えるかの読み違いが見えない)。指紋は例があるときだけ examples を足す (**例の無い設計書の指紋は
+  0.33.0 と同じ** = 承認を外さない)。storedItems に例の行も入れ、diffPremise が変わった例を名指しする。承認の一覧は例をルールの下に出す。
+  core/flow-tests.ts は ID の直後の `例2`・`例1・例3`・`R1_例2_`・`S3_R2_例1_` (最後の ID の例) を IdReference.examples に読み
+  (「例外」は例ではない)、buildCoverage が例ごとに確かめ方 (自動 → テスト、DB → verify.md) に見合う名前があるかを出す
+  (足りない例は error でテストを承認しない。手動だけのルールの例と廃止の例は要らない。設計書に無い例の番号は warning)。
+  `<flow>` の表に例ごとの行。verify の判定は ID ごとのまま (例ごとにはしない)。手順文 v17: design で例を書かせ (境目ちょうどとその両側・
+  「または」の条件ごと・当たらないふつうの場合。境目が決まらなければ例の値で決めて必須の確認事項に)、tests で例ごとのテストと名前の
+  例の番号 (値は変えない)、文書の扱いで仕様書へ例も移す、実装の段の食い違いの対象に例。AI 役での確かめ (曖昧な依頼 5 件の設計の段を
+  v15 と比べる・例ごとのテスト) は /mnt/project-files/flow-2c-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-examples.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -815,6 +831,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   当てる前の段の検査 (記録 / 標準)、`pack --quick`、手順文 v16、Tazuna-Flow に stage / tests / outside)。
   v0.33.0: 2026-11-29 開発の流れの段階 2b (verify がテストの結果を業務ルール・場面の ID ごとにまとめ、テストの段では今のコードで
   落ちること、実装の段では通ることを確かめる。テストの承認に結果を出し、Tazuna-Flow に red、レポートに ID ごとの結果の表)。
+  v0.34.0: 2026-11-29 開発の流れの段階 2c (設計書の業務ルールに具体的な値の例 (「R-1 例2」の行) を書かせて人が承認し、テストは例ごと。
+  手順文 v17・ひな型 v6。厳しさが標準なら例の無いルールの前提を承認しない)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

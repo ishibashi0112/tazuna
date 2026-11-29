@@ -9,9 +9,22 @@
  * ID の書き方は手順文 v15 の「テストの名前・手順の見出しの先頭に ID」(`S-3 締めた月の…` / 名前に - を
  * 使えない言語では `S3_…`)。テストのファイルではどの行でも拾い (テスト名・describe・コメント)、verify.md では
  * 見出しの行だけを拾う。ファイル I/O はしない (読むのは commands/flow.ts)
+ *
+ * 業務ルールの例 (v0.34.0、段階 2c): ID の直後の「例2」(`R-1 例2 …` / `R1_例2_…`。複数は `R-1 例1・例3`) は、
+ * その ID の例を確かめるテストの印。設計書の例ごとに、確かめ方に見合うテスト・手順があるかも対応表に出す
  */
 import { createHash } from "node:crypto";
-import { classifyCheck, CHECK_KIND_LABELS, type CheckKind, type Premise, type PremiseItem, type PremiseProblem } from "./flow.ts";
+import {
+  classifyCheck,
+  CHECK_KIND_LABELS,
+  exampleId,
+  exampleText,
+  type CheckKind,
+  type Premise,
+  type PremiseExample,
+  type PremiseItem,
+  type PremiseProblem,
+} from "./flow.ts";
 
 export type ReferenceKind = "test" | "verify";
 
@@ -25,6 +38,8 @@ export interface IdReference {
   kind: ReferenceKind;
   /** テストの名前・見出し (表示用) */
   label: string;
+  /** ID の直後に書いた例の番号 (「R-1 例2・例3」の 2 と 3。無ければ空) */
+  examples: number[];
 }
 
 /** 動作検証の手順 (ashiato verify の verify.md) */
@@ -39,6 +54,18 @@ const HYPHEN_ID = /(?<![A-Za-z0-9_-])([RS])-(\d{1,4})(?=[\s:：_,、。)\]）】
 const UNDERSCORE_IDS = /(?<![A-Za-z0-9])((?:[RS]\d{1,4}_)+)([\p{L}\p{N}_]*)/gu;
 const QUOTED = /(["'`])((?:\\.|(?!\1).)*?)\1/g;
 const HEADING_LINE = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+/** ID の直後の「例2」「例1・例3」「例 1, 3」 */
+const HYPHEN_EXAMPLES = /^\s*例\s*(\d{1,3})(?!\d)((?:\s*[・,、/]\s*(?:例\s*)?\d{1,3}(?![\d.,]\d))*)/u;
+/** `R1_` の後の「例2_」「例1_例3_」 */
+const UNDERSCORE_EXAMPLES = /^例(\d{1,3})((?:_例\d{1,3})*)(?=_|$|[^\p{N}])/u;
+
+/** 例の番号の並び (「例1・例3」→ [1, 3]) */
+function exampleNumbers(match: RegExpExecArray | null): number[] {
+  if (match === null) return [];
+  const numbers = [Number.parseInt(match[1] as string, 10)];
+  for (const m of (match[2] ?? "").matchAll(/\d{1,3}/g)) numbers.push(Number.parseInt(m[0], 10));
+  return [...new Set(numbers)];
+}
 
 const normalizeId = (kind: string, digits: string): string => `${kind}-${Number.parseInt(digits, 10)}`;
 
@@ -75,11 +102,19 @@ export function findIdReferences(path: string, content: string): IdReference[] {
   const lines = content.replace(/^﻿/, "").split(/\r?\n/);
   const refs: IdReference[] = [];
   const seen = new Set<string>();
-  const push = (id: string, line: number, label: string): void => {
-    const key = `${id}\u0000${label}`;
+  const push = (id: string, line: number, label: string, examples: number[] = []): void => {
+    const key = `${id}\u0000${label}\u0000${examples.join(",")}`;
     if (seen.has(key)) return;
     seen.add(key);
-    refs.push({ id, path, line, kind, label: label === "" ? id : label });
+    refs.push({ id, path, line, kind, label: label === "" ? id : label, examples });
+  };
+  const hyphenExamples = (text: string, m: RegExpMatchArray): number[] =>
+    exampleNumbers(HYPHEN_EXAMPLES.exec(text.slice((m.index ?? 0) + m[0].length)));
+  /** `S3_R2_例1_` の例は最後の ID のもの */
+  const underscoreIds = (chain: string, rest: string): Array<{ id: string; examples: number[] }> => {
+    const ids = chain.split("_").filter((s) => s !== "");
+    const examples = exampleNumbers(UNDERSCORE_EXAMPLES.exec(rest));
+    return ids.map((id, index) => ({ id: normalizeId(id[0] as string, id.slice(1)), examples: index === ids.length - 1 ? examples : [] }));
   };
   let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
@@ -96,25 +131,23 @@ export function findIdReferences(path: string, content: string): IdReference[] {
       const heading = HEADING_LINE.exec(raw.normalize("NFKC"));
       if (heading === null) continue;
       const text = heading[1] as string;
-      for (const m of text.matchAll(HYPHEN_ID)) push(normalizeId(m[1] as string, m[2] as string), i + 1, lineLabel(text));
+      for (const m of text.matchAll(HYPHEN_ID)) push(normalizeId(m[1] as string, m[2] as string), i + 1, lineLabel(text), hyphenExamples(text, m));
       for (const m of text.matchAll(UNDERSCORE_IDS)) {
-        for (const id of (m[1] as string).split("_").filter((s) => s !== "")) {
-          push(normalizeId(id[0] as string, id.slice(1)), i + 1, lineLabel(text));
-        }
+        for (const { id, examples } of underscoreIds(m[1] as string, m[2] as string)) push(id, i + 1, lineLabel(text), examples);
       }
       continue;
     }
     const line = raw.normalize("NFKC");
     for (const m of line.matchAll(HYPHEN_ID)) {
       const label = quotedAround(line, m.index) ?? lineLabel(line);
-      push(normalizeId(m[1] as string, m[2] as string), i + 1, label);
+      push(normalizeId(m[1] as string, m[2] as string), i + 1, label, hyphenExamples(line, m));
     }
     for (const m of line.matchAll(UNDERSCORE_IDS)) {
       const chain = m[1] as string;
       const rest = m[2] as string;
       if (looksLikeConstant(rest)) continue;
       const label = quotedAround(line, m.index) ?? `${chain}${rest}`;
-      for (const id of chain.split("_").filter((s) => s !== "")) push(normalizeId(id[0] as string, id.slice(1)), i + 1, label);
+      for (const { id, examples } of underscoreIds(chain, rest)) push(id, i + 1, label, examples);
     }
   }
   return refs;
@@ -139,6 +172,14 @@ export function idsInName(name: string): string[] {
   return ids;
 }
 
+export interface ExampleCoverage {
+  example: PremiseExample;
+  /** 名前にこの例の番号を書いたテスト・手順 */
+  refs: IdReference[];
+  /** 確かめ方 (自動・DB) に見合うテスト・手順が無い (手動だけのルールの例は確認の項目なので false) */
+  missing: boolean;
+}
+
 export interface CoverageRow {
   item: PremiseItem;
   /** 確かめ方の種類 (classifyCheck) */
@@ -147,6 +188,8 @@ export interface CoverageRow {
   verifies: IdReference[];
   /** 確かめ方に見合うものが無い種類 (自動のテスト・DB の手順。手動は設計書の行そのものが確認の項目) */
   missing: CheckKind[];
+  /** この ID の例 (廃止を含む。設計書の順) */
+  examples: ExampleCoverage[];
 }
 
 export interface Coverage {
@@ -177,7 +220,36 @@ export function buildCoverage(premise: Premise, refs: readonly IdReference[], kn
       if (kinds.includes("auto") && tests.length === 0) missing.push("auto");
       if (kinds.includes("db") && verifies.length === 0) missing.push("db");
     }
-    rows.push({ item, kinds, tests, verifies, missing });
+    const examples = premise.examples
+      .filter((e) => e.itemId === item.id)
+      .map((example) => {
+        const exampleRefs = mine.filter((r) => r.examples.includes(example.number));
+        const wanted = exampleRefs.filter((r) => (r.kind === "test" ? kinds.includes("auto") : kinds.includes("db")));
+        const needs = !item.retired && !example.retired && (kinds.includes("auto") || kinds.includes("db"));
+        return { example, refs: exampleRefs, missing: needs && wanted.length === 0 };
+      });
+    rows.push({ item, kinds, tests, verifies, missing, examples });
+    const missingExamples = examples.filter((e) => e.missing);
+    if (missingExamples.length > 0 && missing.length === 0) {
+      const how = kinds.includes("auto")
+        ? `テストの名前の ${item.id} の後に例の番号を書きます (例: ${exampleId(item.id, (missingExamples[0] as ExampleCoverage).example.number)}。名前に - を使えない言語では ${item.id.replace("-", "")}_例${(missingExamples[0] as ExampleCoverage).example.number}_。1 つのテストで複数の例を確かめるときは「${item.id} 例1・例2」)`
+        : `verify.md の手順の見出しの ${item.id} の後に例の番号を書きます (例: ${exampleId(item.id, (missingExamples[0] as ExampleCoverage).example.number)})`;
+      problems.push({
+        severity: "error",
+        message: `${item.id} の例を確かめるテスト・手順がありません: ${missingExamples.map((e) => `${e.example.id} (${exampleText(e.example)})`).join(", ")} (${how})`,
+      });
+    }
+    const known = new Set(premise.examples.filter((e) => e.itemId === item.id).map((e) => e.number));
+    const strays = mine.filter((r) => r.examples.some((n) => !known.has(n)));
+    if (strays.length > 0) {
+      problems.push({
+        severity: "warning",
+        message: `${item.id} の設計書に無い例の番号を指す名前があります: ${strays
+          .slice(0, 5)
+          .map((r) => `${r.examples.filter((n) => !known.has(n)).map((n) => exampleId(item.id, n)).join("・")} (${refLocation(r)})`)
+          .join(", ")}`,
+      });
+    }
     if (item.retired && mine.length > 0) {
       problems.push({
         severity: "warning",
@@ -284,19 +356,35 @@ export function describeTestsDiff(diff: TestsDiff): string {
 export function describeCoverageRow(row: CoverageRow): string[] {
   const { item } = row;
   if (item.retired) return [`  ${item.id}  廃止`];
-  const mark = row.kinds.length === 0 ? "?" : row.missing.length > 0 ? "✗" : "✓";
+  const mark = row.kinds.length === 0 ? "?" : row.missing.length > 0 || row.examples.some((e) => e.missing) ? "✗" : "✓";
   const head = `${mark} ${item.id}  [${checkKindsLabel(row.kinds)}]`;
   const refs = [...row.tests, ...row.verifies];
   const lines = [refs.length === 0 ? `${head}  ${row.kinds.includes("manual") && row.missing.length === 0 ? "手動で確かめる (設計書の行が確認の項目)" : "テスト・手順なし"}` : head];
   for (const r of refs) lines.push(`      ${r.path}:${r.line}  ${r.label}`);
   if (refs.length > 0 && row.kinds.includes("manual")) lines.push("      手動で確かめる分は設計書の行が確認の項目");
+  for (const e of row.examples) lines.push(`      ${describeExampleCoverage(e, row.kinds)}`);
   return lines;
+}
+
+/** 例の 1 行 (「例2 ✓ 数量 9999 → 受け付ける  (tests/a.test.ts:35)」) */
+export function describeExampleCoverage(e: ExampleCoverage, kinds: readonly CheckKind[]): string {
+  const head = `例${e.example.number}`;
+  if (e.example.retired) return `${head}   廃止`;
+  const where =
+    e.refs.length > 0
+      ? `(${e.refs.map((r) => `${r.path}:${r.line}`).join(", ")})`
+      : e.missing
+        ? "(テスト・手順なし)"
+        : kinds.includes("manual")
+          ? "(手動で確かめる)"
+          : "";
+  return `${head} ${e.missing ? "✗" : e.refs.length > 0 ? "✓" : " "} ${exampleText(e.example)}${where === "" ? "" : `  ${where}`}`;
 }
 
 /** 件数の 1 行 (「ID 8 のうち 6 にテスト・手順がそろっています (手動だけ 2)」) */
 export function describeCoverageCounts(coverage: Coverage): string {
   const live = coverage.rows.filter((r) => !r.item.retired);
-  const ok = live.filter((r) => r.kinds.length > 0 && r.missing.length === 0);
+  const ok = live.filter((r) => r.kinds.length > 0 && r.missing.length === 0 && !r.examples.some((e) => e.missing));
   const manualOnly = live.filter((r) => r.kinds.length > 0 && r.kinds.every((k) => k === "manual"));
   const files = coverage.files.length;
   return `ID ${live.length} のうち ${ok.length} の確かめ方がそろっています${manualOnly.length > 0 ? ` (手動だけ ${manualOnly.length})` : ""}。テスト・手順のファイル ${files}`;
