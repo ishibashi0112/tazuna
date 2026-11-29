@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<coverage generated="1795957136131" clover="3.2.0">
+  <project timestamp="1795957136131" name="All files">
+    <metrics statements="11" coveredstatements="6" conditionals="3" coveredconditionals="1" methods="3" coveredmethods="1" elements="17" coveredelements="8" complexity="0" loc="11" ncloc="11" packages="1" files="2" classes="2"/>
+    <file name="calc.ts" path="__ROOT__/src/calc.ts">
+      <metrics statements="10" coveredstatements="6" conditionals="2" coveredconditionals="1" methods="2" coveredmethods="1"/>
+      <line num="2" count="1" type="cond" truecount="1" falsecount="0"/>
+      <line num="3" count="1" type="cond" truecount="0" falsecount="1"/>
+      <line num="4" count="0" type="stmt"/>
+      <line num="5" count="0" type="stmt"/>
+      <line num="6" count="1" type="stmt"/>
+      <line num="8" count="1" type="stmt"/>
+      <line num="9" count="1" type="stmt"/>
+      <line num="11" count="1" type="stmt"/>
+      <line num="12" count="0" type="stmt"/>
+      <line num="13" count="0" type="stmt"/>
+    </file>
+    <file name="other.ts" path="__ROOT__/src/other.ts">
+      <metrics statements="1" coveredstatements="0" conditionals="1" coveredconditionals="0" methods="1" coveredmethods="0"/>
+      <line num="1" count="0" type="cond" truecount="0" falsecount="1"/>
+    </file>
+  </project>
+</coverage>

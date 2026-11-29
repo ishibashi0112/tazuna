@@ -7,6 +7,7 @@
  * (データの値・ログは入れない)
  */
 import { describeCommentStats, type CommentStats } from "./comment-check.ts";
+import { COVERAGE_FORMAT_LABELS, coverageTotals, describeCoverage, type CoverageRecord } from "./coverage.ts";
 import { createHash } from "node:crypto";
 import { buildFlowReportSection, flowSuccessLines, type FlowVerifyRecord } from "./flow-results.ts";
 import { maskCredentials } from "./mask.ts";
@@ -104,6 +105,10 @@ export interface VerifyRecord {
   flow?: FlowVerifyRecord;
   /** HEAD から足した・変えた行のコメント (v0.37.0。コメントを読める言語の行が無ければ無い) */
   comments?: CommentStats;
+  /**
+   * 変えた行がテストで動いたか (v0.38.0。PC ごとの設定の手順に coverage があり、すべての手順が通ったときだけ)
+   */
+  coverage?: CoverageRecord;
 }
 
 /** テストの段で、新しいテストが正しく落ちた記録 (失敗は正しい結果) */
@@ -214,6 +219,7 @@ export function verifiedTrailer(state: VerifiedState): string {
       const parts = [
         ...lead,
         ...record.steps.map(stepToken),
+        ...coverageTokens(record),
         `files=${filesFingerprint(state.files)}`,
         ...(state.extra > 0 ? [`extra=${state.extra}`] : []),
         `report=${record.id}`,
@@ -223,6 +229,16 @@ export function verifiedTrailer(state: VerifiedState): string {
   }
 }
 
+/**
+ * 変えた行がテストで動いたか (` cov=38/40`: テストで実行される変えた行 40 のうち 38 が動いた。` nocov=1`: 測っていない言語の
+ * ファイルが 1 つ)。手順に coverage が無ければ付けない
+ */
+function coverageTokens(record: VerifyRecord): string[] {
+  if (record.coverage === undefined) return [];
+  const t = coverageTotals(record.coverage);
+  return [...(t.executable > 0 ? [`cov=${t.covered}/${t.executable}`] : []), ...(t.unmeasured > 0 ? [`nocov=${t.unmeasured}`] : [])];
+}
+
 /** コミットの記録に使う印の種類の短い名前 (定義の変更は defs) */
 const KIND_KEYS: Readonly<Record<ReviewFlag["kind"], string>> = {
   tests: "tests",
@@ -230,6 +246,7 @@ const KIND_KEYS: Readonly<Record<ReviewFlag["kind"], string>> = {
   ops: "ops",
   review: "review",
   untested: "untested",
+  uncovered: "uncovered",
 };
 
 /**
@@ -313,6 +330,7 @@ export function buildReportMarkdown(record: VerifyRecord): string {
     record.git === null ? "git のリポジトリではないため、HEAD との差は取れません" : `HEAD ${record.git.head === null ? "(コミットなし)" : record.git.head.slice(0, 12)} からの差`;
   out.push(`変更: ${record.files.length} ファイル${linesLabel(record.lines)} (${base})`);
   if (record.comments !== undefined) out.push(`コメント: ${describeCommentStats(record.comments)}`);
+  if (record.coverage !== undefined) out.push(`テスト: ${describeCoverage(record.coverage)}`);
   out.push("");
 
   out.push("## 検証 (tazuna が実行)", "");
@@ -329,7 +347,11 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   if (failedNames.length > 0) out.push("", "失敗したテスト:", ...failedNames);
   out.push("");
 
-  if (record.flow !== undefined) out.push(...buildFlowReportSection(record.flow, (iso) => localTime(iso)));
+  if (record.flow !== undefined) {
+    out.push(...buildFlowReportSection(record.flow, (iso) => localTime(iso), record.coverage === undefined ? null : describeCoverage(record.coverage)));
+  }
+
+  out.push(...coverageSection(record));
 
   out.push(...reviewSection(record));
 
@@ -362,6 +384,33 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   }
   out.push("", `${record.tool} / レポート ${record.id} (${localTime(record.startedAt, true)} 〜 ${localTime(record.finishedAt, true)})`, "");
   return out.join("\n");
+}
+
+/** レポートの「変えた行とテスト」の節 (手順に coverage があるときだけ) */
+function coverageSection(record: VerifyRecord): string[] {
+  const c = record.coverage;
+  if (c === undefined) return [];
+  const out: string[] = ["## 変えた行とテスト", ""];
+  out.push(`${describeCoverage(c)}。どのテストも通らなかった行は「人の確認」に載せています`, "");
+  const STATE: Readonly<Record<string, string>> = { measured: "", "not-loaded": "カバレッジに載っていない", unmeasured: "測っていない言語" };
+  if (c.files.length > 0) {
+    out.push("| ファイル | 変えた行 | テストで実行される行 | 動いた行 | 備考 |", "| --- | --- | --- | --- | --- |");
+    for (const f of c.files) {
+      out.push(`| ${cell(f.path)} | ${f.changed} | ${f.state === "unmeasured" ? "-" : f.executable} | ${f.state === "unmeasured" ? "-" : f.covered} | ${STATE[f.state] ?? ""} |`);
+    }
+    out.push("");
+  }
+  const read = c.sources.filter((s) => s.format !== null);
+  if (read.length > 0) {
+    out.push(`読んだカバレッジ: ${read.map((s) => `${cell(s.path)} (${s.step}、${s.format === null ? "" : COVERAGE_FORMAT_LABELS[s.format]}、${s.entries} ファイル)`).join(" / ")}`);
+  }
+  for (const n of c.notes) out.push(`- ${n}`);
+  out.push(
+    "",
+    "数えるのは HEAD から足した・変えた行のうち、コメント・空行・記号だけの行を除いたもので、カバレッジのファイルに載っている行 (ツールが実行の単位とみなす行) だけです",
+    "",
+  );
+  return out;
 }
 
 /** レポートの「人の確認」の節 */
@@ -412,6 +461,7 @@ export function buildSuccessText(record: VerifyRecord): string {
   out.push(record.history === null ? `対象: ${target}` : `対象: ${target}、直近の適用「${record.history.subject}」`);
   if (record.definitions.length > 0) out.push(`ビルド・テストの定義の変更: ${record.definitions.length} ファイル (人が確認済み)`);
   if (record.flow !== undefined) out.push(...flowSuccessLines(record.flow));
+  if (record.coverage !== undefined) out.push(`テスト: ${describeCoverage(record.coverage)}`);
   const review = describeReview(record);
   if (review !== null) out.push(review);
   return `${out.join("\n")}\n`;

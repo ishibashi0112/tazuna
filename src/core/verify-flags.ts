@@ -8,12 +8,13 @@
  */
 import { createHash } from "node:crypto";
 import { globMatches, normalizeGlobPath } from "../pack/globMatcher.ts";
+import type { ChangedCoverage } from "./coverage.ts";
 import { diffLines } from "./diff.ts";
 
-export type ReviewKind = "tests" | "db" | "ops" | "review" | "untested";
+export type ReviewKind = "tests" | "db" | "ops" | "review" | "untested" | "uncovered";
 
 /** 表示の順 */
-export const REVIEW_KINDS: readonly ReviewKind[] = ["tests", "db", "ops", "review", "untested"];
+export const REVIEW_KINDS: readonly ReviewKind[] = ["tests", "db", "ops", "review", "untested", "uncovered"];
 
 export const REVIEW_LABELS: Readonly<Record<ReviewKind, string>> = {
   tests: "テストを弱める変更",
@@ -21,6 +22,7 @@ export const REVIEW_LABELS: Readonly<Record<ReviewKind, string>> = {
   ops: "PC の外へ出る・消す操作",
   review: "重要箇所 (review の設定)",
   untested: "テスト・確認の手順の無い変更",
+  uncovered: "テストで動かなかった変えた行",
 };
 
 /** 1 つの印に載せる行の上限 */
@@ -118,7 +120,8 @@ const extOf = (path: string): string => {
   return dot > 0 ? name.slice(dot).toLowerCase() : "";
 };
 const isDocPath = (path: string): boolean => DOC_EXTENSIONS.has(extOf(path));
-const isCodeFile = (path: string): boolean => CODE_EXTENSIONS.has(extOf(path)) && !isTestPath(path);
+/** コードのファイル (テストのファイルを除く) */
+export const isCodeFile = (path: string): boolean => CODE_EXTENSIONS.has(extOf(path)) && !isTestPath(path);
 
 // ---- 見つけ方 ----
 
@@ -340,6 +343,26 @@ export function findReviewFlags(files: readonly ReviewInput[], rules: ReviewRule
   }
   const order = (k: ReviewKind): number => REVIEW_KINDS.indexOf(k);
   return flags.sort((x, y) => order(x.kind) - order(y.kind));
+}
+
+/**
+ * テストで動かなかった変えた行の印 (v0.38.0。ファイルごとに 1 つ。core/coverage.ts の changedLineCoverage の結果から)。
+ * 行は記録に残すときに伏せてあるので、そのまま載せる。指紋は行の中身から作る (同じ行なら前の承認を使う)
+ */
+export function uncoveredFlags(files: readonly ChangedCoverage[]): ReviewFlag[] {
+  const flags: ReviewFlag[] = [];
+  for (const f of files) {
+    if (f.state === "unmeasured" || f.executable === f.covered) continue;
+    // 理由に数を入れない (ほかの行の変更で数が変わっても、同じ行なら前の承認を使う)
+    const reason =
+      f.state === "not-loaded"
+        ? "カバレッジに載っていません。どのテストも読み込んでいないか、測る対象から外しています"
+        : "どのテストも通りませんでした";
+    const lines: ReviewLine[] = f.uncovered.map((l) => ({ line: l.line, side: "added", text: l.text }));
+    const flag = makeFlag("uncovered", f.path, reason, lines, (t) => t);
+    flags.push({ ...flag, more: flag.more + f.more });
+  }
+  return flags;
 }
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

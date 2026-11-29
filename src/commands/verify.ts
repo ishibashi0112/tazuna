@@ -18,7 +18,16 @@
  * テストを変えない注意を足す
  */
 import { commentStats, describeCommentStats, type CommentStats } from "../core/comment-check.ts";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  changedLineCoverage,
+  describeCoverage,
+  parseCoverage,
+  resolveCoverage,
+  type CoverageEntry,
+  type CoverageRecord,
+  type CoverageSource,
+} from "../core/coverage.ts";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,9 +74,12 @@ import {
   describeFlag,
   describeFlagLine,
   findReviewFlags,
+  isCodeFile,
   isTestPath,
   NO_REVIEW_RULES,
+  uncoveredFlags,
   parseReviewRules,
+  type ReviewFlag,
   type ReviewInput,
   type ReviewRules,
 } from "../core/verify-flags.ts";
@@ -100,6 +112,7 @@ import { savedSummary } from "./commit-apply.ts";
 import { flowVerifyInputs } from "./flow.ts";
 import { findTargetQuietly, isFilePath, readSourceTextFile, resolveTargetAndRoot } from "./pack-io.ts";
 import { readConfigFile } from "../pack/slnmixConfig.ts";
+import { globMatches, normalizeGlobPath } from "../pack/globMatcher.ts";
 import { pathKey } from "./verify-record.ts";
 
 function toolVersion(): string {
@@ -181,6 +194,7 @@ export function loadVerifySteps(root: string, rootOption: string | undefined): S
       "    }",
       "  }",
       "リポジトリの設定 (tazuna.config.json・.tazuna/config.json) には書けません (changes.md で書き換えられる場所に、走らせるコマンドを置かないため)",
+      '変えた行がテストで動いたかも見るときは、テストのツールが書くカバレッジのファイルを "coverage": "coverage/lcov.info" のように足します (docs/WORKFLOW.md)',
     ],
   };
 }
@@ -307,6 +321,15 @@ interface StepRun {
   record: StepRecord;
   /** 失敗したときにクリップボードへ入れる文面 */
   failureText: string | null;
+  /** 読んだカバレッジ (手順に coverage があるときだけ) */
+  coverage?: StepCoverage;
+}
+
+/** 1 つの手順のカバレッジのファイル (v0.38.0) */
+interface StepCoverage {
+  sources: CoverageSource[];
+  reports: Array<{ entries: CoverageEntry[]; cwd: string }>;
+  notes: string[];
 }
 
 interface StepContext {
@@ -427,6 +450,8 @@ async function runCommandStep(step: VerifyStep & { kind: "command" }, ctx: StepC
   if (!cwdIsDir || !isInsideRoot(ctx.root, join(cwd, "x"))) return fail(`実行する場所 (cwd) ${step.cwd} がルートの中のフォルダではありません`);
   if (resolved.via !== null) out(`(${resolved.via} の中の ${resolved.prefixArgs[0] ?? ""} を node で起動します)`);
   if (step.results !== null) ensureResultsDirectory(ctx.root, step.results);
+  // node --test の lcov の reporter も、置き場が無いと書けない (`*` を含むものはツールが作る)
+  for (const c of step.coverage) if (!hasGlob(c)) ensureResultsDirectory(ctx.root, c);
   const startedAt = Date.now();
   const run = await runProcess(resolved.file, [...resolved.prefixArgs, ...step.args], {
     cwd,
@@ -445,7 +470,101 @@ async function runCommandStep(step: VerifyStep & { kind: "command" }, ctx: StepC
   }
   const failureText =
     record.status === "passed" || record.status === "interrupted" ? null : buildStepFailureText(record, run.tail.slice(-FAILURE_TAIL_LINES));
-  return { record, failureText };
+  const coverage = step.coverage.length > 0 && record.status === "passed" ? readCoverageFiles(ctx.root, step, startedAt) : undefined;
+  return { record, failureText, ...(coverage !== undefined ? { coverage } : {}) };
+}
+
+// ---- カバレッジのファイル (v0.38.0) ----
+
+/** カバレッジのファイルの指定の数の上限 (`*` で見つけたもの) */
+const COVERAGE_FILES_MAX = 20;
+/** `*` を含む指定で見るフォルダの深さと数の上限 */
+const COVERAGE_WALK_DEPTH = 8;
+const COVERAGE_WALK_ENTRIES = 5000;
+
+const hasGlob = (p: string): boolean => /[*?{]/.test(p);
+
+/** `*` を含む指定に当たるファイル (ルートからの相対)。最初の `*` より前のフォルダの中だけを見る。symlink はたどらない */
+function expandCoverageGlob(root: string, pattern: string): string[] {
+  const normalized = normalizeGlobPath(pattern);
+  const segments = normalized.split("/");
+  const firstGlob = segments.findIndex((s) => hasGlob(s));
+  const baseRel = segments.slice(0, firstGlob).join("/");
+  const found: string[] = [];
+  let seen = 0;
+  const walk = (rel: string, depth: number): void => {
+    if (depth > COVERAGE_WALK_DEPTH || found.length >= COVERAGE_FILES_MAX) return;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(join(root, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (++seen > COVERAGE_WALK_ENTRIES || found.length >= COVERAGE_FILES_MAX) return;
+      const childRel = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(childRel, depth + 1);
+      else if (e.isFile() && globMatches(normalized, childRel)) found.push(childRel);
+    }
+  };
+  if (!isInsideRoot(root, join(root, baseRel === "" ? "x" : `${baseRel}/x`))) return [];
+  walk(baseRel, 0);
+  return found.sort();
+}
+
+/** 手順のカバレッジのファイルを読む (この手順が書いたものだけ。結果のファイルと同じ決まり) */
+function readCoverageFiles(root: string, step: VerifyStep & { kind: "command" }, startedAt: number): StepCoverage {
+  const coverage: StepCoverage = { sources: [], reports: [], notes: [] };
+  const cwd = step.cwd === "." ? "" : normalizeGlobPath(step.cwd).replace(/\/+$/, "");
+  for (const spec of step.coverage) {
+    const paths = hasGlob(spec) ? expandCoverageGlob(root, spec) : [normalizeGlobPath(spec)];
+    if (paths.length === 0) coverage.notes.push(`${step.name}: カバレッジのファイル ${spec} に当たるファイルがありません`);
+    for (const rel of paths) {
+      const abs = resolve(root, rel);
+      const note = (why: string): void => {
+        coverage.notes.push(`${step.name}: カバレッジのファイル ${rel} ${why}`);
+      };
+      if (!isInsideRoot(root, abs)) {
+        note("がルートの外を指しているため読んでいません");
+        continue;
+      }
+      let st: ReturnType<typeof lstatSync>;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        if (!hasGlob(spec)) note("がありません");
+        continue;
+      }
+      if (!st.isFile()) {
+        note("が通常のファイルではないため読んでいません");
+        continue;
+      }
+      if (st.mtimeMs < startedAt - RESULTS_CLOCK_SLACK_MS) {
+        // `*` の指定では、前の回のもの (coverlet の TestResults/<GUID>/ など) は黙って読まない
+        if (!hasGlob(spec)) note("はこの検証より前に書かれたものです (読んでいません)");
+        continue;
+      }
+      if (st.size > RESULTS_MAX_BYTES) {
+        note("が大きすぎるため読んでいません");
+        continue;
+      }
+      let parsed: ReturnType<typeof parseCoverage>;
+      try {
+        parsed = parseCoverage(readFileSync(abs, "utf8"));
+      } catch (e) {
+        parsed = { ok: false, message: e instanceof Error ? e.message : String(e) };
+      }
+      if (!parsed.ok) {
+        note(`を読めませんでした (${parsed.message})`);
+        coverage.sources.push({ step: step.name, path: rel, format: null, entries: 0 });
+        continue;
+      }
+      coverage.sources.push({ step: step.name, path: rel, format: parsed.format, entries: parsed.entries.length });
+      coverage.reports.push({ entries: parsed.entries, cwd });
+    }
+  }
+  if (coverage.sources.length === 0 && coverage.notes.length === 0) coverage.notes.push(`${step.name}: カバレッジのファイルが見つかりません`);
+  return coverage;
 }
 
 async function runMsbuildStep(step: VerifyStep & { kind: "msbuild" }, ctx: StepContext): Promise<StepRun> {
@@ -584,7 +703,11 @@ function reviewInputs(root: string, snapshot: Snapshot): { inputs: ReviewInput[]
 const maskLine = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
 
 /** 変更に付けた印と、同じ中身の前の承認 */
-function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[]): { review: ReviewRecord; comments: CommentStats } {
+function findFlags(
+  root: string,
+  snapshot: Snapshot,
+  steps: readonly VerifyStep[],
+): { review: ReviewRecord; comments: CommentStats; inputs: ReviewInput[] } {
   const { rules, note } = readReviewRules(root);
   const { inputs, notes } = reviewInputs(root, snapshot);
   // 足したコメントの割合 (手順文の効き目を見る材料。止めない)
@@ -592,11 +715,41 @@ function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[
   if (note !== null) notes.unshift(note);
   const hasTestSuite = steps.some((s) => s.kind === "command" && s.results !== null);
   const approvals = readApprovals(root);
-  const flags: ReviewedFlag[] = findReviewFlags(inputs, rules, { hasTestSuite, maskLine }).map((f) => {
+  const flags = withEarlierApprovals(findReviewFlags(inputs, rules, { hasTestSuite, maskLine }), approvals);
+  return { review: { flags, notes }, comments, inputs };
+}
+
+/** 同じ中身を前に承認した印には、その承認を付ける */
+function withEarlierApprovals(flags: readonly ReviewFlag[], approvals: readonly StoredApproval[]): ReviewedFlag[] {
+  return flags.map((f) => {
     const earlier = approvals.findLast((a) => a.kind === "review" && a.sha256 === f.sha256) ?? null;
     return { ...f, approval: earlier === null ? null : { by: earlier.by, at: earlier.at, earlier: true } };
   });
-  return { review: { flags, notes }, comments };
+}
+
+/**
+ * 変えた行がテストで動いたか (v0.38.0)。HEAD から変えたコードのファイル (テスト・結果やカバレッジのファイルを除く) の
+ * 足した・変えた行を、手順が書いたカバレッジと突き合わせる
+ */
+function measureChangedLines(root: string, inputs: readonly ReviewInput[], runs: readonly StepCoverage[], skip: ReadonlySet<string>): CoverageRecord {
+  const code = inputs.filter((i) => i.after !== null && isCodeFile(i.path) && !skip.has(pathKey(i.path)));
+  const roots = [root];
+  try {
+    const real = realpathSync(root);
+    if (real !== root) roots.push(real);
+  } catch {
+    // ルートはある
+  }
+  const resolved = resolveCoverage(
+    runs.flatMap((r) => r.reports),
+    code.map((c) => c.path),
+    { roots, platform: process.platform },
+  );
+  return {
+    sources: runs.flatMap((r) => r.sources),
+    notes: runs.flatMap((r) => r.notes),
+    files: changedLineCoverage(code, resolved, maskLine),
+  };
 }
 
 /**
@@ -637,6 +790,13 @@ async function reviewAfterRun(
   outEmphasis(`━━ 人の確認が必要な変更: ${flags.length} か所${done > 0 ? ` (うち ${done} か所は承認済み)` : ""}`);
   for (const f of asking) printFlag(f);
   if (asking.length === 0) return review;
+  if (asking.some((f) => f.kind === "uncovered")) {
+    out("");
+    out(
+      "テストで動かなかった変えた行: 業務ルール・場面に無い振る舞いなら、AI チャットに消してもらうか、業務ルール・場面を足して" +
+        "テストを書いてもらいます。エラー処理など、テストで通さなくてよい行なら承認します",
+    );
+  }
   out("");
   const ok = await confirm(`上の ${asking.length} か所を確かめましたか? 問題がなければ承認として記録します`, "approve");
   if (!ok) {
@@ -755,6 +915,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   // 印 (走らせる前に見せるのは外へ出る・消す操作だけ。ほかは通った後)
   const found = snapshot === null ? null : findFlags(root, snapshot, steps);
   let review: ReviewRecord | null = found?.review ?? null;
+  const coverageRuns: StepCoverage[] = [];
   const comments = found?.comments ?? null;
   const askingFlags = (review?.flags ?? []).filter((f) => isRunGateFlag(f) && f.approval === null);
   if (askingFlags.length > 0) {
@@ -819,6 +980,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     outEmphasis(`━━ [${i + 1}/${steps.length}] ${step.name} (${describeStepCommand(step)})`);
     const run = step.kind === "msbuild" ? await runMsbuildStep(step, ctx) : await runCommandStep(step, ctx);
     records.push(run.record);
+    if (run.coverage !== undefined) coverageRuns.push(run.coverage);
     out("");
     out(stepResultLine(run.record));
     for (const note of run.record.notes) out(`  ${note}`);
@@ -854,6 +1016,27 @@ export async function runVerify(root: string, rootOption: string | undefined, op
         ],
       };
     }
+  }
+
+  // 変えた行がテストで動いたか (すべての手順が通り、手順に coverage があるときだけ)
+  let coverage: CoverageRecord | null = null;
+  if (outcome === "passed" && found !== null && review !== null && steps.some((s) => s.kind === "command" && s.coverage.length > 0)) {
+    const skip = new Set(
+      steps.flatMap((s) => (s.kind === "command" ? [...(s.results !== null ? [s.results] : []), ...s.coverage.filter((c) => !hasGlob(c))] : [])).map((p) => pathKey(p)),
+    );
+    coverage = measureChangedLines(root, found.inputs, coverageRuns, skip);
+    out("");
+    out(`変えた行とテスト: ${describeCoverage(coverage)}`);
+    for (const n of coverage.notes) out(`  ${n}`);
+    const uncovered = withEarlierApprovals(uncoveredFlags(coverage.files), readApprovals(root));
+    let notes = review.notes;
+    let flags = review.flags;
+    // すべての変えたコードのファイルを測れたなら、「テストの無い変更」(テストのファイルを変えたか) より細かく分かる
+    if (flags.some((f) => f.kind === "untested") && coverage.files.length > 0 && !coverage.files.some((f) => f.state === "unmeasured")) {
+      flags = flags.filter((f) => f.kind !== "untested");
+      notes = [...notes, "テストの無い変更の印は付けていません (変えた行がテストで動いたかをカバレッジで確かめたため)"];
+    }
+    review = { flags: [...flags, ...uncovered], notes };
   }
 
   // 3. すべて通ったら (テストの段で正しく落ちたときも)、人が確かめる所を見せて承認を聞く
@@ -893,6 +1076,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     review,
     ...(flow !== null ? { flow } : {}),
     ...(comments !== null && comments.lines > 0 ? { comments } : {}),
+    ...(coverage !== null ? { coverage } : {}),
   };
   let reportPath: string | null = null;
   try {
@@ -925,6 +1109,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   }
   if (reportPath !== null) out(`  レポート: ${reportPath}`);
   if (record.comments !== undefined) out(`  コメント: ${describeCommentStats(record.comments)}`);
+  if (record.coverage !== undefined) out(`  テスト: ${describeCoverage(record.coverage)}`);
   if (changedDuringRun.length > 0) {
     out(`  検証の途中で中身が変わったファイルがあります (コミットすると「検証の後に変更あり」になります): ${changedDuringRun.join("、")}`);
   }

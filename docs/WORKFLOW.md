@@ -450,6 +450,8 @@ Code.exe を見つけて VS Code で開きます (0.24.0。それより前の版
   結果を書くよう設定してください (node の標準のテストなら `node --test --test-reporter=junit --test-reporter-destination=test-results/junit.xml`。
   結果のファイルの置き場のフォルダが無ければ、tazuna が手順の前に作ります)。
   開発の流れ (3-13) の ID ごとの結果も、このファイルのテストの名前から読みます
+- `coverage` はカバレッジ (どの行をテストが通ったか) のファイルのパスです (0.38.0)。書いておくと、AI が足した・変えた行のうち
+  どのテストも通らなかった行を人の確認に出します (下の「変えた行がテストで動いたか」)
 - `key` はコミットの記録に出る短い名前 (英小文字)。`cwd` (実行する場所)・`env` (足す環境変数)・`timeoutSec` (既定 1800 秒) も書けます
 - リポジトリごとに変えるときは `"projects": [ { "root": "C:\\work\\order", "steps": [ ... ] } ]` を足します
   (ルートが一致したリポジトリではその手順を使う)
@@ -478,6 +480,7 @@ Code.exe を見つけて VS Code で開きます (0.24.0。それより前の版
 | PC の外へ出る・消す操作 (走らせる前に出す) | Process.Start・Shell・File.Delete などの削除・HttpClient / fetch などの通信・レジストリ・接続文字列 |
 | 重要箇所 | `tazuna.config.json` の `review` に書いたもの (下) |
 | テスト・確認の手順の無い変更 | テストの結果のファイル (`results`) を読む手順があるのに、コードだけを変えてテストも verify.md も変えていない |
+| テストで動かなかった変えた行 | `coverage` を書いた手順があり、HEAD から足した・変えた行をどのテストも通らなかった (下。0.38.0) |
 
 印は行の文字だけで付けます (見落とすより付け過ぎる側)。字下げを変えただけ・場所を移しただけの行や、テスト・文書の中の
 SQL には付けません。金額や税の計算のように、チームで必ず見ると決めた所はリポジトリの `tazuna.config.json` に書きます
@@ -486,6 +489,37 @@ SQL には付けません。金額や税の計算のように、チームで必�
 ```json
 { "review": { "paths": ["src/Billing/**"], "words": ["金額", "単価", "税"] } }
 ```
+
+**変えた行がテストで動いたか (0.38.0)**
+
+テストが全部通っても、AI が設計書に無い振る舞い (特定の得意先だけ確かめを飛ばす、など) を足していることがあります。
+業務ルール・場面のテストがその行を通らなければ、カバレッジで分かります。テストの道具にカバレッジを書き出させ、
+そのファイルを手順の `coverage` に書きます (文字列か配列。10 個まで。`**` などで探すこともできます)。
+
+| テストの道具 | 手順の書き方 (`command` / `args` と `coverage`) |
+|---|---|
+| node の標準のテスト | `node` / `["--test", "--experimental-test-coverage", "--test-reporter=junit", "--test-reporter-destination=test-results/junit.xml", "--test-reporter=lcov", "--test-reporter-destination=coverage/lcov.info", "tests/**/*.test.ts"]`、`"coverage": "coverage/lcov.info"` |
+| vitest | `npx` / `["vitest", "run", "--coverage", "--coverage.reporter=lcov"]` (@vitest/coverage-v8 が要ります)、`"coverage": "coverage/lcov.info"` |
+| Jest | `npx` / `["jest", "--coverage", "--coverageReporters=lcov"]`、`"coverage": "coverage/lcov.info"` |
+| pytest (pytest-cov) | `python` / `["-m", "pytest", "--junitxml=test-results/junit.xml", "--cov", "--cov-report=xml"]`、`"coverage": "coverage.xml"` |
+| dotnet test (coverlet。SDK スタイルの .NET) | `dotnet` / `["test", "--collect:XPlat Code Coverage", "--logger", "trx", "--results-directory", "TestResults"]`、`"coverage": "TestResults/**/coverage.cobertura.xml"` |
+| Go | `go` / `["test", "-coverprofile=coverage.out", "./..."]`、`"coverage": "coverage.out"` |
+| Java (JaCoCo) | Maven・Gradle の JaCoCo の XML (`target/site/jacoco/jacoco.xml` など) |
+
+読めるのは lcov・Cobertura・Clover・JaCoCo の XML・Go のカバレッジの形式です。.NET Framework の VB.NET は、カバレッジを取る道具
+(OpenCover・AltCover など) を決めて Cobertura の形で書き出せば読めますが、実機ではまだ確かめていません。
+
+- 数えるのは HEAD から足した・変えた行のうち、コメント・空行・`}` のような記号だけの行を除いたものです。カバレッジのファイルに
+  載っていない行 (型の宣言など、道具が実行の単位とみなさない行) も数えません
+- どのテストも通らなかった行があれば、ファイルごとに「● テストで動かなかった変えた行」として行を出し、承認を聞きます。
+  業務ルール・場面に無い振る舞いなら、AI チャットに消してもらうか、業務ルール・場面を足してテストを書いてもらいます (3-13)。
+  エラー処理など、テストで通さなくてよい行なら `y` で承認します (同じ行なら次から聞きません)
+- カバレッジに 1 行も載っていないファイル (どのテストも読み込んでいない) は、全部の行を動かなかった行として出します。
+  カバレッジを取っていない言語のファイル (TypeScript だけを測っていて .vb を変えた、など) は数えず、「測っていない言語のファイル」と出します
+- `coverage` を書くと、「テスト・確認の手順の無い変更」の印は付けません (コードだけを変えても、その行がテストで動いたかを確かめるため)
+- 手順が失敗したとき・カバレッジのファイルが無い・手順より古いときは数えません (報告に理由を出します)
+- 見つけられないもの: すでに動いている行の中に足した条件 (`if (a || 得意先 = "X")`)、テストで動くが結果を確かめていない行、
+  データの行 (表の行・定数)。カバレッジは「通ったか」だけを見ます。これらは差分を見てください
 
 **3. コミットに残す**
 
@@ -505,6 +539,9 @@ Tazuna-Verified: build=ok test=12/12 e2e=5/5 files=3f9a0c1d2e4b report=2026-11-2
 ```
 Tazuna-Approved: defs=1 db=2 report=2026-11-28_101530 by=山田
 ```
+
+`coverage` を書いた手順があれば、Tazuna-Verified: に変えた行のうちテストで動いた行 (`cov=34/35`) と、測っていない言語の
+ファイルの数 (`nocov=1`) も足します。動かなかった行の印は `uncovered=1` (未承認なら `pending uncovered=1`) です。
 
 **検証していないコミットを止めたいとき**: `.tazuna/config.json` に `"git": { "requireVerified": true }` (既定は false)。
 `npx tazuna commit` と 3-10 の自動コミットは、検証したときと同じ中身で、すべて通り、印がすべて承認済みのときだけ
@@ -679,6 +716,10 @@ tazuna verify の結果 (2026-11-29 14:05、レポート 2026-11-29_140512):
 DB・手動の項目を確かめたうえで `y` を打つと、次の `npx tazuna pack` から記録の段になります。承認したテストを
 まだ確かめていない・通っていないときは、記録 (既定) では知らせたうえで進められ (コミットに `impl=unchecked`)、
 厳しさが標準なら進めません。
+
+verify の手順に `coverage` を書いていれば、ここに「変えた行がテストで動いたか」も出ます (3-12。書いていなければ「未計測」)。
+その検証の人の確認 (テストで動かなかった変えた行など) が未承認なら知らせ、厳しさが厳格なら進めません
+(`npx tazuna verify` で確かめて承認してから)。
 
 **記録の段: AI が仕様書に移す**
 

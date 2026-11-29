@@ -375,6 +375,44 @@ describe.skipIf(!hasGit)("実装の段 → 記録の段 → 完了", () => {
     return root;
   }
 
+  it("実装の段: 変えた行がテストで動いたかを見せる。厳格では、検証の人の確認 (テストで動かなかった変えた行) が未承認なら進めない (v0.38.0)", async () => {
+    const root = await toImplement({ flow: { strictness: "standard" } });
+    const xml = '<testsuite name="受注入力">' + CASES.map((n) => `<testcase name="${n}"/>`).join("") + "</testsuite>";
+    const code =
+      `const fs=require('fs');fs.mkdirSync('out',{recursive:true});fs.writeFileSync('out/junit.xml',${JSON.stringify(xml)});` +
+      `fs.mkdirSync('coverage',{recursive:true});fs.writeFileSync('coverage/lcov.info','SF:src/order.ts\\nDA:1,0\\nend_of_record\\n')`;
+    writeFileSync(
+      join(configHome, "tazuna", "config.json"),
+      JSON.stringify({ verify: { steps: [{ name: "単体テスト", key: "test", command: process.execPath, args: ["-e", code], results: "out/junit.xml", coverage: "coverage/lcov.info" }] } }),
+    );
+    // 人の確認を承認しない
+    await runVerify(root, root, { confirm: async (_q, purpose) => purpose === "run", clip: false, writeClipboard: () => ({ ok: true }) });
+    expect(implementReady(root, only(root)).ready).toBe(true);
+    writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, flow: { strictness: "strict" } }));
+    output = [];
+    const strict = await runFlowNext(root, undefined, yes());
+    expect(strict.kind === "error" && strict.message).toBe(
+      "検証の人の確認が 1 か所、未承認です。tazuna verify (watch の画面では v) で確かめて承認してください (厳しさ: 厳格)",
+    );
+    const shown = output.join("");
+    expect(shown).toContain("変えた行がテストで動いたか: 変えた行のうちテストで動いた行 0 / 1 (動かなかった 1 行)");
+    expect(shown).toContain("人の確認が 1 か所、未承認です (テストで動かなかった変えた行)");
+    // 標準では知らせて進められる
+    writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, flow: { strictness: "standard" } }));
+    output = [];
+    expect(await runFlowNext(root, undefined, yes())).toMatchObject({ kind: "approved", what: "implemented" });
+    expect(output.join("")).toContain("! 検証の人の確認が 1 か所、未承認です");
+  });
+
+  it("実装の段: coverage の無い検証なら「未計測」と見せる", async () => {
+    const root = await toImplement({ flow: { strictness: "standard" } });
+    testStep([]);
+    await runVerify(root, root, verifyOptions());
+    output = [];
+    expect(await runFlowNext(root, undefined, yes())).toMatchObject({ kind: "approved", what: "implemented" });
+    expect(output.join("")).toContain("変えた行がテストで動いたか: 未計測 (PC ごとの設定の verify の手順に coverage がありません)");
+  });
+
   it("実装の段: 承認したテストがすべて通ったのを見て記録の段へ。通る前は標準なら進めない", async () => {
     const root = await toImplement({ flow: { strictness: "standard" } });
     expect(implementReady(root, only(root))).toMatchObject({ ready: false, found: null, failing: ["R-1", "R-2", "S-1"] });
