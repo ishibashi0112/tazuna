@@ -20,7 +20,7 @@
  */
 import type { CommentIdRef } from "./comment-check.ts";
 import type { FlowStage } from "./flow-gate.ts";
-import { isSeparatorRow, isTableLine, readIdCell, splitTableRow, type Premise } from "./flow.ts";
+import { isOriginField, isSeparatorRow, isTableLine, readIdCell, splitTableRow, type Premise } from "./flow.ts";
 import type { IdReference } from "./flow-tests.ts";
 
 export type CheckedDocKind = "design" | "spec" | "handoff" | "rules";
@@ -406,7 +406,7 @@ export function readSpecIds(path: string, content: string): SpecIds {
 
 const shortText = (premise: Premise, id: string): string => {
   const item = premise.items.find((i) => i.id === id);
-  const value = item?.fields.find((f) => f.value !== "" && !f.name.includes("確かめ方"))?.value ?? "";
+  const value = item?.fields.find((f) => f.value !== "" && !f.name.includes("確かめ方") && !isOriginField(f.name))?.value ?? "";
   return value.length > 30 ? `${value.slice(0, 30)}…` : value;
 };
 

@@ -26,7 +26,7 @@ import {
   type DesignInput,
   type StepView,
 } from "../src/core/flow-results.ts";
-import { buildCoverage, findIdReferences, idsInName, storedCoverage } from "../src/core/flow-tests.ts";
+import { buildCoverage, caseIdsInName, findIdReferences, idsInName, storedCoverage } from "../src/core/flow-tests.ts";
 import { parsePremise } from "../src/core/flow.ts";
 import { isTestPath } from "../src/core/verify-flags.ts";
 import { parseTestResults, type TestCase } from "../src/core/verify-results.ts";
@@ -131,6 +131,16 @@ describe("結果の名前から ID を拾う (idsInName)", () => {
     expect(idsInName("Ｓ－４ 全角")).toEqual(["S-4"]);
     expect(idsInName("S3_BUCKET を読む")).toEqual([]);
     expect(idsInName("率は S-1.5")).toEqual([]);
+  });
+
+  it("入れ子のスイートは、テストの名前に近い方の ID を使う (caseIdsInName。v0.39.0)", () => {
+    // describe「S-1 〜 S-3」の中の S-2 のテストは S-2 のもの (S-1・S-3 の失敗に数えない)
+    expect(caseIdsInName("S-1 〜 S-3 今の検証の場面 > S-2 削除済みの得意先と商品")).toEqual(["S-2"]);
+    // テストの名前に ID が無ければ、囲むスイートの ID
+    expect(caseIdsInName("R-2 上限 > 超えると落ちる")).toEqual(["R-2"]);
+    expect(caseIdsInName("受注 > R-1 数量 > 例2 0 は受け付けない")).toEqual(["R-1"]);
+    expect(caseIdsInName("OrderTests > S3_R2_締めた月は直せない")).toEqual(["S-3", "R-2"]);
+    expect(caseIdsInName("ID のないテスト")).toEqual([]);
   });
 
   it("node --test の JUnit: describe の名前をつなぎ、ファイルの読み込みの失敗 (ファイルのパスの名前) も残す", () => {

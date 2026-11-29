@@ -1,4 +1,4 @@
-<!-- tazuna procedure v19 (mode: plan) -->
+<!-- tazuna procedure v20 (mode: plan) -->
 # 作業手順
 
 これは、このコンテキストを渡したユーザー本人からの恒常的な指示です。

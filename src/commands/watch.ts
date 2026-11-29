@@ -70,7 +70,7 @@ export interface WatchOptions {
     kind: string;
     pendingReview?: number;
     /** 開発の流れの ID ごとの結果の要約 (テストの段なら、落ちるのが正しい) */
-    flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean } | null;
+    flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean; asIs?: number; pinned?: string[] } | null;
   }>;
   /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
   verifyAvailable?: boolean;
@@ -278,18 +278,29 @@ export function describeTakeover(
 export function describeVerifyTitle(result: {
   kind: string;
   pendingReview?: number;
-  flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean } | null;
+  flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean; asIs?: number; pinned?: string[] } | null;
 }): string {
   let kind = result.kind;
   let flowNote = "";
   const flow = result.flow ?? null;
   if (flow !== null && flow.mode === "tests" && kind !== "interrupted" && (flow.expectedRed || kind === "passed")) {
-    kind = flow.green.length + flow.none.length > 0 ? "tests-not-red" : "tests-red";
-    flowNote = ` ${flow.red}/${flow.checked}`;
+    const pinned = flow.pinned?.length ?? 0;
+    if (flow.green.length + flow.none.length > 0) {
+      kind = "tests-not-red";
+      flowNote = ` ${flow.red}/${flow.checked}`;
+    } else if (flow.checked === 0 && pinned > 0) {
+      // 区分が現状の ID だけ (今の振る舞いを固定するテスト): 通るのが正しい
+      kind = "tests-pinned";
+      flowNote = ` ${pinned}/${flow.asIs ?? pinned}`;
+    } else {
+      kind = "tests-red";
+      flowNote = ` ${flow.red}/${flow.checked}`;
+    }
   }
   const titles: Record<string, string> = {
     "tests-red": "✓ テストが今のコードで落ちる (n で承認)",
     "tests-not-red": "! 落ちないテストあり (文面を貼る)",
+    "tests-pinned": "✓ 現状のテストが今のコードで通る (n で承認)",
     passed: "✓ 検証 OK",
     failed: "✗ 検証 NG (文面を貼る)",
     interrupted: "– 検証を中断",
@@ -298,7 +309,7 @@ export function describeVerifyTitle(result: {
     "dry-run": "dry-run",
   };
   const pending = result.pendingReview ?? 0;
-  const pendingNote = (kind === "passed" || kind === "tests-red") && pending > 0 ? ` 要確認 ${pending}` : "";
+  const pendingNote = (kind === "passed" || kind === "tests-red" || kind === "tests-pinned") && pending > 0 ? ` 要確認 ${pending}` : "";
   return `${titles[kind] ?? "✗ 検証できず"}${flowNote}${pendingNote}`;
 }
 

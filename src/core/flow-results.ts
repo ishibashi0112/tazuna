@@ -9,14 +9,19 @@
  * - 実装の段 (テストは承認済み): すべて通るのが正しい
  * - 承認の後にテストが変わった (changed): 通るのが正しいが、承認したテストを変えたことを知らせる
  *
- * 結果に出る名前の ID は、テストのファイルと同じ書き方 (idsInName)。名前に ID の無いテストの失敗は、
+ * 区分が現状の ID (v0.39.0、段階 4。今の振る舞いを変えずに守るもの) は、テストの段でも今のコードで通るのが正しい
+ * (pinned)。落ちたら、テストか前提の読み違い (misread) として AI に見直してもらう。
+ *
+ * 結果に出る名前の ID は、テストのファイルと同じ書き方 (idsInName)。入れ子のスイートの名前は、テストの名前に近い方の ID を
+ * 使う (caseIdsInName。v0.39.0)。名前に ID の無いテストの失敗は、
  * ファイルの読み込み・コンパイルの失敗 (node --test は、そのファイルのパスを名前にした 1 件にする) だけを、
  * そのファイルに名前のある ID に結びつける
  */
-import { itemText, type CheckKind, type StoredItem } from "./flow.ts";
+import { isAsIs, itemText, type CheckKind, type StoredItem } from "./flow.ts";
 import {
   addedTestsOnly,
   checkKindsLabel,
+  caseIdsInName,
   idsInName,
   storedCoverage,
   type Coverage,
@@ -87,6 +92,10 @@ export type RowVerdict =
   | "none"
   /** テストの段で、前に承認したテストのまま (確かめない) */
   | "kept"
+  /** テストの段で、区分が現状の ID のテストが今のコードで通った (正しい: 今の振る舞いを固定した) */
+  | "pinned"
+  /** テストの段で、区分が現状の ID のテストが今のコードで落ちた (テストか前提の読み違い) */
+  | "misread"
   /** 実装の段で通った */
   | "ok"
   /** 実装の段で失敗した */
@@ -107,6 +116,8 @@ export interface CheckRow {
   refs: string[];
   auto: AutoResult | null;
   verdict: RowVerdict;
+  /** 区分が現状 (v0.39.0。そうでなければ付けない) */
+  asIs?: true;
 }
 
 export interface DesignCheck {
@@ -185,7 +196,7 @@ export function judgeAuto(row: CoverageRow, steps: readonly StepView[]): AutoRes
   const id = row.item.id;
   const files = [...new Set(row.tests.map((r) => r.path))];
   const all = steps.flatMap((s) => s.cases);
-  const mine = all.filter((c) => idsInName(c.name).includes(id));
+  const mine = all.filter((c) => caseIdsInName(c.name).includes(id));
   const failedMine = mine.filter((c) => c.status === "failed");
   const result = (outcome: AutoOutcome, via: AutoResult["via"], cases: TestCase[], failed: number): AutoResult => ({
     outcome,
@@ -256,6 +267,11 @@ function verdictOf(stage: CheckStage, row: CoverageRow, auto: AutoResult | null,
   if (auto === null) return row.kinds.includes("db") ? "db" : "manual";
   if (stage === "tests") {
     if (kept) return "kept";
+    if (isAsIs(row.item)) {
+      if (auto.outcome === "failed") return "misread";
+      if (auto.outcome === "passed") return "pinned";
+      return auto.outcome === "blocked" ? "blocked" : "none";
+    }
     if (auto.outcome === "failed") return "red";
     if (auto.outcome === "blocked") return "blocked";
     return auto.outcome === "passed" ? "green" : "none";
@@ -277,6 +293,7 @@ export function buildDesignCheck(input: DesignInput, steps: readonly StepView[])
       refs: [...row.tests, ...row.verifies].map((r) => mask(`${r.path}:${r.line}  ${r.label}`)),
       auto: auto === null ? null : { ...auto, cases: auto.cases.map((c) => ({ ...c, name: mask(c.name) })) },
       verdict: verdictOf(input.stage, row, auto, kept),
+      ...(isAsIs(row.item) ? { asIs: true as const } : {}),
     };
   });
   const changedFiles =
@@ -302,7 +319,7 @@ export function buildDesignCheck(input: DesignInput, steps: readonly StepView[])
 
 /** 失敗したテストが、テストの段で落ちた ID (red) のものか */
 function attributable(name: string, redIds: ReadonlySet<string>, redFiles: readonly string[]): boolean {
-  const ids = idsInName(name);
+  const ids = caseIdsInName(name);
   if (ids.length > 0) return ids.some((id) => redIds.has(id));
   return namesFile(name, redFiles);
 }
@@ -319,7 +336,9 @@ export function buildFlowVerify(
   const designs = inputs.map((i) => buildDesignCheck(i, steps));
   const testsStage = designs.filter((d) => d.stage === "tests");
   const redRows = testsStage.flatMap((d) => d.rows.filter((r) => r.verdict === "red"));
-  const redIds = new Set(redRows.map((r) => r.id));
+  const misread = testsStage.some((d) => d.rows.some((r) => r.verdict === "misread"));
+  // 現状の ID の失敗 (misread) は、ID に結びつかない失敗には数えない (ID ごとの結果で見せる)。正しい失敗にもしない
+  const redIds = new Set(testsStage.flatMap((d) => d.rows.filter((r) => r.verdict === "red" || r.verdict === "misread").map((r) => r.id)));
   const redFiles = inputs
     .filter((i) => i.stage === "tests")
     .flatMap((i) => i.coverage.rows.filter((r) => redIds.has(r.item.id)).flatMap((r) => r.tests.map((t) => t.path)));
@@ -339,7 +358,8 @@ export function buildFlowVerify(
   // 結果を出す前に失敗した手順の ID (blocked) があれば、落ちたのがテストのためか (結果のファイルの書き出しの失敗・
   // 環境の誤りではないか) が分からないので、正しい失敗とはしない
   const blocked = testsStage.some((d) => d.rows.some((r) => r.verdict === "blocked"));
-  const expectedRed = testsStage.length > 0 && failedSomewhere && !brokenStep && !blocked && unexpectedCount === 0 && redRows.length > 0;
+  const expectedRed =
+    testsStage.length > 0 && failedSomewhere && !brokenStep && !blocked && !misread && unexpectedCount === 0 && redRows.length > 0;
   return {
     designs,
     expectedRed,
@@ -360,6 +380,10 @@ export interface FlowVerifySummary {
   none: string[];
   /** テストの段で、手順が結果を出す前に失敗して確かめられなかった ID */
   blocked: string[];
+  /** テストの段の区分が現状の ID の数 (checked には入れない) と、今のコードで通った ID・落ちた ID */
+  asIs: number;
+  pinned: string[];
+  misread: string[];
   ok: number;
   ng: string[];
   expectedRed: boolean;
@@ -370,25 +394,33 @@ export function summarizeFlow(record: FlowVerifyRecord): FlowVerifySummary {
   const mode = testsStage.length > 0 ? "tests" : "implement";
   const rows = (mode === "tests" ? testsStage : record.designs).flatMap((d) => d.rows);
   const ids = (v: RowVerdict): string[] => rows.filter((r) => r.verdict === v).map((r) => r.id);
+  const asIs = mode === "tests" ? rows.filter((r) => r.asIs === true && ["pinned", "misread", "none", "blocked"].includes(r.verdict)).length : 0;
   return {
     mode,
-    checked: rows.filter((r) => (mode === "tests" ? ["red", "green", "none", "blocked"] : ["ok", "ng", "none"]).includes(r.verdict)).length,
+    checked: rows.filter((r) =>
+      mode === "tests" ? r.asIs !== true && ["red", "green", "none", "blocked"].includes(r.verdict) : ["ok", "ng", "none"].includes(r.verdict),
+    ).length,
     red: ids("red").length,
     green: ids("green"),
     none: ids("none"),
     blocked: ids("blocked"),
+    asIs,
+    pinned: ids("pinned"),
+    misread: ids("misread"),
     ok: ids("ok").length,
     ng: ids("ng"),
     expectedRed: record.expectedRed,
   };
 }
 
-const VERDICT_MARKS: Readonly<Record<RowVerdict, string>> = {
+export const VERDICT_MARKS: Readonly<Record<RowVerdict, string>> = {
   red: "✓",
   green: "!",
   blocked: "?",
   none: "?",
   kept: "=",
+  pinned: "✓",
+  misread: "✗",
   ok: "✓",
   ng: "✗",
   db: "-",
@@ -415,6 +447,11 @@ export function verdictLabel(row: CheckRow): string {
       return `落ちる (${a?.total ?? 0} 件のうち ${a?.failed ?? 0} 件が失敗)`;
     case "green":
       return `今のコードで通る (${a?.total ?? 0} 件)`;
+    case "pinned":
+      return `今のコードで通る (${a?.total ?? 0} 件。区分が現状: 今の振る舞いを固定した)`;
+    case "misread":
+      if (a?.via === "file") return "今のコードで落ちる (テストのファイルごと失敗。区分が現状なので通るはず: 落ちるはずのテストと別のファイルに分ける)";
+      return `今のコードで落ちる (${a?.total ?? 0} 件のうち ${a?.failed ?? 0} 件。区分が現状なので通るはず: テストか前提の読み違い)`;
     case "ok":
       return `通る (${a?.total ?? 0} 件)`;
     case "ng":
@@ -439,7 +476,9 @@ export function describeFlowVerify(record: FlowVerifyRecord): string[] {
   for (const d of record.designs) {
     const what =
       d.stage === "tests"
-        ? "テストの段: 新しいテストが今のコードで落ちるかを確かめました"
+        ? d.rows.some((r) => r.asIs === true)
+          ? "テストの段: 新しいテストが今のコードで落ちるか、区分が現状の ID のテストが通るかを確かめました"
+          : "テストの段: 新しいテストが今のコードで落ちるかを確かめました"
         : d.stage === "implement"
           ? "実装の段: 承認したテストが通るかを確かめました"
           : "承認の後にテストが変わっています";
@@ -465,7 +504,21 @@ export function stageFailureNote(record: FlowVerifyRecord): string | null {
   if (tests.length > 0) {
     const names = tests.map((d) => d.design).join(", ");
     out.push(`## 今の段: テストの段 (${names})`, "");
-    out.push("テストの段なので、実装のコードは出さないでください (テストは今のコードで落ちるのが正しい状態です)。");
+    const asIsRows = tests.flatMap((d) => d.rows.filter((r) => r.asIs === true));
+    out.push(
+      asIsRows.length === 0
+        ? "テストの段なので、実装のコードは出さないでください (テストは今のコードで落ちるのが正しい状態です)。"
+        : "テストの段なので、実装のコードは出さないでください (新規・変更の ID のテストは今のコードで落ち、区分が現状の ID のテストは今のコードで通るのが正しい状態です)。",
+    );
+    const misread = asIsRows.filter((r) => r.verdict === "misread");
+    if (misread.length > 0) {
+      out.push(
+        `- 区分が現状 (今の振る舞いを変えずに守る) の ID のテストが、今のコードで落ちています: ${misread.map((r) => r.id).join(", ")}。現状のテストは今のコードで通るはずです。`,
+        "  - テストの期待する結果が今のコードの振る舞いと違う (テストの書き誤り・今のコードの読み違い) なら、今のコードを読み直して、そのテストだけを直した changes.md を出してください (継続判定: テスト確定)",
+        "  - 現状のテストが、落ちるはずの新規・変更の ID のテストと同じファイルにあり、ファイルごと失敗したなら、現状のテストを別のファイルに移した changes.md を出してください",
+        "  - 設計書の業務ルール・場面・例が今の振る舞いと違う (今のコードはそうなっていない) なら、changes.md を出さずに、どの ID のどこが違うかを答えてください (人が前提を直すか、区分を「変更」にします)",
+      );
+    }
     const blocked = tests.some((d) => d.rows.some((r) => r.verdict === "blocked"));
     if (blocked) {
       out.push(
@@ -497,10 +550,28 @@ export function stageFailureNote(record: FlowVerifyRecord): string | null {
 /** 見直しの依頼に ID ごとに並べるテストの数 */
 const REDCHECK_REFS_MAX = 3;
 
-/** テストの段で、今のコードで落ちなかった ID を AI に見直してもらう文面 (無ければ null) */
+/**
+ * テストの段で、今のコードで落ちなかった ID を AI に見直してもらう文面 (無ければ null)。区分が現状の ID は通るのが正しいので、
+ * 結果の無いものだけを入れる (落ちたもの (misread) は検証の失敗なので、失敗の文面と stageFailureNote で見直してもらう)
+ */
 export function buildRedCheckText(record: FlowVerifyRecord): string | null {
-  const rows = record.designs.filter((d) => d.stage === "tests").flatMap((d) => d.rows.filter((r) => r.verdict === "green" || r.verdict === "none"));
-  if (rows.length === 0) return null;
+  const all = record.designs.filter((d) => d.stage === "tests").flatMap((d) => d.rows);
+  const rows = all.filter((r) => r.asIs !== true && (r.verdict === "green" || r.verdict === "none"));
+  const asIsNone = all.filter((r) => r.asIs === true && r.verdict === "none");
+  if (rows.length === 0 && asIsNone.length === 0) return null;
+  if (rows.length === 0) {
+    const out: string[] = ["tazuna verify (テストの段): 次の ID (区分が現状: 今の振る舞いを守るもの) のテストの結果がありません。", ""];
+    for (const r of asIsNone) {
+      out.push(`- ${r.id} (${checkKindsLabel(r.kinds)}): ${verdictLabel(r)}`);
+      for (const ref of r.refs.slice(0, REDCHECK_REFS_MAX)) out.push(`    ${ref}`);
+    }
+    out.push(
+      "",
+      "テストの名前 (describe / test の名前、テストのメソッド名) の先頭に ID を付けた changes.md を出してください (継続判定: テスト確定)。",
+      "現状の ID のテストは今のコードで通るのが正しい状態です。実装のコードは出さないでください。",
+    );
+    return `${mask(out.join("\n"))}\n`;
+  }
   const out: string[] = [
     "tazuna verify (テストの段): 次の ID のテストは、今のコードで落ちませんでした。",
     "テストの段では、これから作る振る舞いを確かめるテストは、今のコード (まだ実装していない) で落ちるはずです。",
@@ -519,6 +590,9 @@ export function buildRedCheckText(record: FlowVerifyRecord): string | null {
     "- 今の振る舞いを守るテスト (直す前から通ってよいもの) なら、changes.md を出さずに、その ID と理由を答える",
     "実装のコードは出さないでください。",
   );
+  if (asIsNone.length > 0) {
+    out.push("", `区分が現状の ${asIsNone.map((r) => r.id).join(", ")} は、テストの結果に名前が出ていません。テストの名前の先頭に ID を付けてください (現状の ID のテストは今のコードで通るのが正しい状態です)。`);
+  }
   return `${mask(out.join("\n"))}\n`;
 }
 
@@ -568,7 +642,9 @@ export function buildFlowReportSection(
     );
     out.push(
       d.stage === "tests"
-        ? "判定: テストの段なので、新しいテストが今のコード (実装の前) で落ちることを確かめました。落ちたテストは何かを確かめている証拠です"
+        ? `判定: テストの段なので、新しいテストが今のコード (実装の前) で落ちることを確かめました。落ちたテストは何かを確かめている証拠です${
+            d.rows.some((r) => r.asIs === true) ? "。区分が現状の ID (今の振る舞いを守るもの) は、今のコードで通ることを確かめました" : ""
+          }`
         : "判定: 承認したテストが、実装した後のコードで通るかを確かめました",
     );
     if (d.changedFiles.length > 0) out.push(`承認の後に変わったテストのファイル: ${d.changedFiles.map(cell).join(", ")}`);

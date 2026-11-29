@@ -474,6 +474,17 @@ function fenceFor(text: string): string {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
+/** 失敗の文面の末尾の依頼。テストの段では、段の注意 (stageFailureNote) に置き換える (TESTS_STAGE_FAILURE_REQUEST) */
+export const FAILURE_REQUEST =
+  "原因を直す changes.md を出してください。テストを消す・期待値を今の動きに合わせる・テストを飛ばすことで通すのではなく、" +
+  "コードの誤りなら実装を直し、テストの誤りならそう判断した理由を概要に書いてからテストを直してください。";
+
+/**
+ * テストの段の失敗の文面の末尾の依頼。テストの段では実装を直させず、区分が現状の ID のテストは今のコードに合わせて直すのが
+ * 正しいこともある (v0.39.0) ので、FAILURE_REQUEST の「期待値を今の動きに合わせるのではなく、実装を直す」と食い違う
+ */
+export const TESTS_STAGE_FAILURE_REQUEST = "テストの段です。直し方は、下の「今の段」の注意に従ってください。";
+
 /**
  * コマンドの手順が失敗したときにクリップボードへ入れる文面 (AI チャットに貼る)。
  * 全体を、パックと同じ規則 (汎用テキスト・strict) で認証情報らしき値を [MASKED] に伏せる
@@ -502,11 +513,7 @@ export function buildStepFailureText(step: StepRecord, outputTail: readonly stri
     const fence = fenceFor(body);
     out.push("", `出力の末尾 (${outputTail.length} 行。認証情報らしき値は [MASKED] に伏せています):`, `${fence}text`, body, fence);
   }
-  out.push(
-    "",
-    "原因を直す changes.md を出してください。テストを消す・期待値を今の動きに合わせる・テストを飛ばすことで通すのではなく、" +
-      "コードの誤りなら実装を直し、テストの誤りならそう判断した理由を概要に書いてからテストを直してください。",
-  );
+  out.push("", FAILURE_REQUEST);
   // コマンドの行 (PC ごとの設定の引数にパスワードを書くことがある)・テストの名前・補足・出力のすべてを伏せる
   return `${maskCredentials(out.join("\n"), { vbSource: false, strict: true }).content}\n`;
 }

@@ -151,7 +151,7 @@ export interface ProcedureOptions {
   /** solution 構成のプロジェクトの言語(C# があれば C# の語句にする。省略時は Visual Basic) */
   languages?: readonly ProjectLanguage[] | undefined;
   /** 開発の流れの段(手順文に「開発の流れ」の節を入れる。ID のある設計書が無ければ省略。v16) */
-  flow?: "implement" | "quick" | undefined;
+  flow?: "implement" | "quick" | "adopt" | undefined;
 }
 
 /**

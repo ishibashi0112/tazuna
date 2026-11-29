@@ -18,8 +18,8 @@ function headings(text: string, level: "##" | "###"): string[] {
 }
 
 suite("docTemplates: 章立て", () => {
-  test("ひな型の版は 7(業務ルール・場面の ID と確かめ方、業務ルールの例、仕様書の対象ファイル、決まり)", () => {
-    assert.strictEqual(DOC_TEMPLATES_VERSION, 7);
+  test("ひな型の版は 8(業務ルール・場面の ID と確かめ方、業務ルールの例、仕様書の対象ファイル、決まり、区分)", () => {
+    assert.strictEqual(DOC_TEMPLATES_VERSION, 8);
     // 設計書の §1-4 と仕様書の §7 に例の表 (最初の列が「R-1 例1」)
     assert.match(DOC_TEMPLATES.design, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \|/);
     assert.match(DOC_TEMPLATES.spec, /\| 例 \| 入力・状況 \| 期待する結果 \|\n\|---\|---\|---\|\n\| R-1 例1 \| \| \|/);
@@ -90,8 +90,9 @@ suite("docTemplates: 章立て", () => {
       "1-5. 操作の場面",
       "3-1. ER(本機能が扱う範囲)",
     ]);
-    assert.ok(design.includes("| ID | ルール(〜のとき、〜する) | 確かめ方 |"));
-    assert.ok(design.includes("| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |"));
+    // v8: 区分 (新規 / 変更 / 現状) の列
+    assert.ok(design.includes("| ID | 区分 | ルール(〜のとき、〜する) | 確かめ方 |"));
+    assert.ok(design.includes("| ID | 区分 | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |"));
     assert.ok(design.includes("tazuna flow next"));
     const spec = DOC_TEMPLATES.spec;
     assert.ok(spec.includes("| ID | ルール(〜のとき、〜する) | 根拠 |"));
