@@ -115,7 +115,28 @@ export function validateRecord(raw: unknown, id: string): VerifyRecord | null {
   const comments = raw["comments"];
   const count = (k: string): boolean => isObject(comments) && Number.isInteger(comments[k]) && (comments[k] as number) >= 0;
   if (comments !== undefined && !["lines", "comments", "history", "commentedCode"].every(count)) delete record.comments;
+  // 変えた行がテストで動いたか (v0.38.0) も形が違えば外す (flow next とコミットの記録が数を読む)
+  if (raw["coverage"] !== undefined && !validCoverageRecord(raw["coverage"])) delete record.coverage;
   return record;
+}
+
+const isCount = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 0;
+
+/** 変えた行がテストで動いたか (v0.38.0) の形 */
+function validCoverageRecord(coverage: unknown): boolean {
+  if (!isObject(coverage) || !Array.isArray(coverage["sources"]) || !isStringArray(coverage["notes"]) || !Array.isArray(coverage["files"])) return false;
+  for (const s of coverage["sources"]) {
+    if (!isObject(s) || typeof s["step"] !== "string" || typeof s["path"] !== "string" || !isCount(s["entries"])) return false;
+    if (s["format"] !== null && typeof s["format"] !== "string") return false;
+  }
+  for (const f of coverage["files"]) {
+    if (!isObject(f) || typeof f["path"] !== "string" || invalidPathReason(f["path"]) !== null) return false;
+    if (f["state"] !== "measured" && f["state"] !== "not-loaded" && f["state"] !== "unmeasured") return false;
+    if (!["changed", "executable", "covered", "more"].every((k) => isCount(f[k]))) return false;
+    if ((f["covered"] as number) > (f["executable"] as number) || !Array.isArray(f["uncovered"])) return false;
+    if (!f["uncovered"].every((l: unknown) => isObject(l) && isCount(l["line"]) && typeof l["text"] === "string")) return false;
+  }
+  return true;
 }
 
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");

@@ -459,7 +459,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0 (下記)。段階 3c (変えた行のテストの網羅)・
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0、段階 3c (変えた行がテストで動いたか) は v0.38.0 (下記)。
   段階 4 (途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
@@ -554,7 +554,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   例の番号 (値は変えない)、文書の扱いで仕様書へ例も移す、実装の段の食い違いの対象に例。AI 役での確かめ (曖昧な依頼 5 件の設計の段を
   v15 と比べる・例ごとのテスト) は /mnt/project-files/flow-2c-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-examples.test.ts
 - 開発の流れ・記録の段と文書の検査 (v0.35.0 / 2026-11-29、段階 3a。設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 3 の
-  前半。後半 (コメントの検査・厳しさ「厳格」・変えた行のテストの網羅) と段階 4 (途中からの導入) は未着手): FlowStage に record / done。
+  前半。後半のコメントの検査・厳しさ「厳格」は 3b、変えた行のテストの網羅は 3c。段階 4 (途中からの導入) は未着手): FlowStage に record / done。
   flow.json の設計書ごとに `implemented` / `done` (StageApproval: 日時・人・前提とテストの指紋・確かめた検証の記録・ok・指摘の数。
   infra/flow.ts の readStageApproval で形を確かめる)。前提かテストの指紋が変われば外れる (commands/flow.ts の current)。
   **実装を済みにする** (`flow next` の 3 回目。approveImplemented): implementReady (最後の verify の記録で、同じ前提・テストの指紋の
@@ -632,6 +632,36 @@ npm の tazuna は 2026-11-01 時点で空き。
   VerifyRecord.comments (行が無ければ付けない。validateRecord は形が違えば外す) とレポートの「コメント: 足した行 N のうちコメント M 行 (x%)」・端末の 1 行。
   手順文は変えていない (版数も)。AI 役での確かめ (v9 の回答で止めたレポートを貼り、コメントだけを直した changes.md が返るか) は
   /mnt/project-files/flow-3b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/comment-check.test.ts
+- 開発の流れ・変えた行とテスト (v0.38.0 / 2026-11-29、設計の段階 3c。途中からの導入は段階 4): verify の手順 (PC ごとの設定。
+  core/verify-config.ts) に `coverage` (文字列か配列、10 個まで。invalidPathReason で確かめ、msbuild の手順には書けない。手順の key は
+  RESERVED_KEYS (cov・nocov・files・extra・report) を避けて振り直す) を書くと、手順が通った後にカバレッジのファイルを読み
+  (commands/verify.ts の readCoverageFiles。結果のファイルと同じ条件: ルートの中の通常のファイル・手順の開始 - 2 秒より新しい・64MB 以下。
+  グロブ (`*` `?` `{`) は最初のグロブの前のディレクトリから symlink をたどらず 8 階層・5,000 件・20 ファイルまで。グロブでないものは
+  手順の前に置き場を作り (ensureResultsDirectory)、無い・古いは notes に残す)、**core/coverage.ts** (純粋) で突き合わせる。
+  ①**読む** (parseCoverage): lcov (`SF:` / `DA:`)・Cobertura (`<sources><source>` + `<class filename>` の `<line number hits>`)・
+  Clover (`<coverage clover>` か `<project>` の `<file path|name>` の `<line num count>`)・JaCoCo (`<package name>` + `<sourcefile name>` の
+  `<line nr ci>`)・Go (`mode:` の後の `file:sl.sc,el.ec stmts count`。行は区間のどれかが動けば動いた)。XML は木を作らないタグの
+  走査 (xmlTags。コメント・PI・DOCTYPE・CDATA を飛ばし、名前空間の接頭辞を外す)。形は根の要素と先頭の行で決める
+  ②**ファイルを決める** (resolveCoverage): 絶対パスはルート (と realpath。win32 / darwin は大文字小文字を同一視) からの相対、Cobertura は
+  source + filename、相対はカバレッジのファイルの cwd → ルートの順。Go の import パス (suffixOnly) だけは後ろの一致で、一意のときだけ。
+  同じファイルの重複は回数の大きい方。カバレッジに出た拡張子の集合 (extensions) を持つ
+  ③**突き合わせ** (changedLineCoverage): 印と同じ HEAD との差 (ReviewInput = CommentFile) から addedLineIndexes の行のうち、コメントだけの行
+  (lineComments の whole) と文字・数字の無い行 (`}` など) を除いたものを数える。measured = カバレッジに載った行だけが「実行される行」、
+  not-loaded (拡張子は測っているのにファイルが無い) = 数えた行すべてが動かなかった行、unmeasured (拡張子を測っていない) = 数えない。
+  動かなかった行は 1 ファイル 50 行 (UNCOVERED_LINES_MAX) まで伏せて (maskCredentials strict) 記録する
+  ④**印** (core/verify-flags.ts の uncoveredFlags): ReviewKind "uncovered" (「テストで動かなかった変えた行」)。ファイルごとに 1 つ、理由に数を
+  入れない (指紋を保つ。行が同じなら承認を聞き直さない)。手順が通ったときだけ。coverage.files があり unmeasured が無ければ "untested" を外して
+  notes に残す (カバレッジで確かめたため)。reviewAfterRun は uncovered を聞くときに、業務ルール・場面に無い振る舞いなら AI に消してもらうか
+  業務ルール・場面を足す、エラー処理なら承認、の 1 行を出す
+  ⑤**記録** (VerifyRecord.coverage = CoverageRecord。infra/verify.ts の validCoverageRecord で形を確かめ、違えば外す): Tazuna-Verified: に
+  `cov=<動いた>/<実行される行>` (実行される行が 0 なら書かない)・`nocov=<測っていない言語のファイル数>`。レポートに「テスト: …」の行と
+  「## 変えた行とテスト」の表。成功の報告にも「テスト: …」。buildFlowReportSection の実装の段以降に「変えた行がテストで動いたか」(無ければ未計測)
+  ⑥**flow next の実装を済みにする** (commands/flow.ts の findImplementCheck): 確かめた検証の記録の coverage と未承認の印 (pendingFlags) を出し、
+  未承認が残れば厳格は進めない (記録・標準は「! 」で知らせる)。
+  限り: 行単位なので、すでに動く行に足した条件・動くが結果を確かめていない行・データの行は見つけない。確かめ (過去の AI の実装 5 件で挙げた行 0、
+  テストの通る余計な振る舞いを別の行に足した 8 通りはすべて挙げ、見つけない形 4 通り) は /mnt/project-files/flow-3c-eval/ (設計書 §17 の 2026-11-29)。
+  ツールの実際の出力 (node・vitest の lcov / Clover・coverage.py の Cobertura / lcov・coverlet の VB.NET・Go) は tests/fixtures/coverage/。
+  JaCoCo は書式の説明から作ったもの。.NET Framework の VB (OpenCover / AltCover) は未確認。手順文は変えていない。テストは tests/coverage.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -919,6 +949,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   v0.37.0: 2026-11-29 開発の流れの段階 3b (当てるときに足した行のコメント (変更の経緯・コメントアウトしたコード・Designer の手書き) を検査して
   知らせ、厳しさ「厳格」なら文書の検査の指摘とあわせて当てずにレポートを返す。厳格の flow next は確かめるもの (!) が残れば進めない。docs check が
   廃止・無い ID を指すコメントを挙げ、verify の報告に足したコメントの割合)。
+  v0.38.0: 2026-11-29 開発の流れの段階 3c (verify の手順に coverage を書くと、AI が足した・変えた行のうちどのテストも通らなかった行を人の確認に出す。
+  lcov・Cobertura・Clover・JaCoCo・Go。コミットに cov= / nocov=、厳格の flow next は未承認の人の確認が残れば実装を済みにしない)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

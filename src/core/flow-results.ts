@@ -547,7 +547,12 @@ export function flowSuccessLines(record: FlowVerifyRecord): string[] {
 const cell = (s: string): string => s.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
 
 /** 検証レポート (.md) の「開発の流れ」の節 (ID ごとの結果の表。上司への説明にそのまま使う) */
-export function buildFlowReportSection(record: FlowVerifyRecord, localTime: (iso: string) => string): string[] {
+export function buildFlowReportSection(
+  record: FlowVerifyRecord,
+  localTime: (iso: string) => string,
+  /** 変えた行がテストで動いたか (v0.38.0。null なら手順に coverage が無い = 未計測) */
+  coverage: string | null = null,
+): string[] {
   const out: string[] = [];
   for (const d of record.designs) {
     out.push(`## 開発の流れ: ${cell(d.design)} (${CHECK_STAGE_LABELS[d.stage]})`, "");
@@ -567,6 +572,11 @@ export function buildFlowReportSection(record: FlowVerifyRecord, localTime: (iso
         : "判定: 承認したテストが、実装した後のコードで通るかを確かめました",
     );
     if (d.changedFiles.length > 0) out.push(`承認の後に変わったテストのファイル: ${d.changedFiles.map(cell).join(", ")}`);
+    if (d.stage !== "tests") {
+      out.push(
+        `変えた行がテストで動いたか: ${coverage ?? "未計測 (PC ごとの設定の verify の手順に coverage がありません)"}${coverage === null ? "" : " (この検証の変更全体)"}`,
+      );
+    }
     out.push("", "| ID | 内容 | 確かめ方 | テスト・手順 | 結果 |", "| --- | --- | --- | --- | --- |");
     for (const r of d.rows) {
       const refs = r.refs.length === 0 ? "" : r.refs.map(cell).join("<br>");

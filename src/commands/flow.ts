@@ -74,7 +74,9 @@ import {
   type TestsDiff,
 } from "../core/flow-tests.ts";
 import { buildDesignCheck, verdictLabel, type CheckStage, type DesignCheck, type DesignInput } from "../core/flow-results.ts";
-import { isTestPath } from "../core/verify-flags.ts";
+import { describeCoverage, type CoverageRecord } from "../core/coverage.ts";
+import { isTestPath, REVIEW_LABELS } from "../core/verify-flags.ts";
+import { pendingFlags, type ReviewedFlag } from "../core/verify-report.ts";
 import { renderUnifiedDiff } from "../core/verify-gate.ts";
 import { sha256 } from "../infra/files.ts";
 import {
@@ -540,12 +542,24 @@ function redCheckOf(found: { report: string; check: DesignCheck } | null, target
  * 実装の段の tazuna verify の直近の結果 (いまの前提とテストのもの)。無ければ null。
  * 記録の段・完了の設計書も verify では実装の段として確かめる (今後の変更で壊れていないか)
  */
-export function findImplementCheck(root: string, d: FlowDesign): { report: string; at: string; check: DesignCheck; passed: boolean } | null {
+export function findImplementCheck(
+  root: string,
+  d: FlowDesign,
+): { report: string; at: string; check: DesignCheck; passed: boolean; coverage: CoverageRecord | null; pending: ReviewedFlag[] } | null {
   for (const record of recentVerifyRecords(root, RED_CHECK_RECORDS)) {
     const check = record.flow?.designs.find(
       (c) => c.design === d.entry.relativePath && c.stage === "implement" && c.tests === d.testsFingerprint && c.premise === d.fingerprint,
     );
-    if (check !== undefined) return { report: record.id, at: record.finishedAt, check, passed: record.outcome === "passed" };
+    if (check !== undefined) {
+      return {
+        report: record.id,
+        at: record.finishedAt,
+        check,
+        passed: record.outcome === "passed",
+        coverage: record.coverage ?? null,
+        pending: pendingFlags(record),
+      };
+    }
   }
   return null;
 }
@@ -1149,6 +1163,12 @@ async function approveImplemented(root: string, target: FlowDesign, options: Nex
       }
     }
   }
+  if (found !== null) {
+    out(`変えた行がテストで動いたか: ${found.coverage === null ? "未計測 (PC ごとの設定の verify の手順に coverage がありません)" : describeCoverage(found.coverage)}`);
+    if (found.pending.length > 0) {
+      out(`人の確認が ${found.pending.length} か所、未承認です (${[...new Set(found.pending.map((f) => REVIEW_LABELS[f.kind]))].join("・")})`);
+    }
+  }
   const people = target.coverage.rows.filter((r) => !r.item.retired && (r.kinds.includes("db") || r.kinds.includes("manual")));
   if (people.length > 0) {
     out("人が確かめる項目 (DB の確認は ashiato verify、手動は設計書の行):");
@@ -1165,6 +1185,12 @@ async function approveImplemented(root: string, target: FlowDesign, options: Nex
       return { kind: "error", message: `${why}。通ってから記録の段に進めてください (厳しさ: ${STRICTNESS_LABELS[strictness]})` };
     }
     out(`! ${why}。このまま進めると、コミットに impl=unchecked と残ります`);
+  } else if (found !== null && found.pending.length > 0) {
+    const why = `検証の人の確認が ${found.pending.length} か所、未承認です。${TOOL_NAME} verify (watch の画面では v) で確かめて承認してください`;
+    if (readFlowSettings(root).settings.strictness === "strict") {
+      return { kind: "error", message: `${why} (厳しさ: 厳格)` };
+    }
+    out(`! ${why}`);
   }
   out(
     `進めると、次の ${PACK_COMMAND} から記録の段になります (AI が業務ルール・場面を同じ ID のまま仕様書へ移し、テストと対象ファイルの章・引継ぎ書を書きます。記録の段の changes.md は文書だけです)`,

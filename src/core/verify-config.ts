@@ -10,7 +10,8 @@
  * { "verify": {
  *     "steps": [
  *       { "name": "ビルド", "builtin": "msbuild" },
- *       { "name": "単体テスト", "key": "test", "command": "npm", "args": ["test"], "results": "test-results/junit.xml" }
+ *       { "name": "単体テスト", "key": "test", "command": "npm", "args": ["test"], "results": "test-results/junit.xml",
+ *         "coverage": "coverage/lcov.info" }
  *     ],
  *     "projects": [ { "root": "C:\\work\\order", "steps": [ ... ] } ] } }
  * ```
@@ -22,6 +23,8 @@ import { invalidPathReason } from "./applier.ts";
 export const DEFAULT_STEP_TIMEOUT_SEC = 1800;
 /** 手順の数の上限 */
 const MAX_STEPS = 20;
+/** 1 つの手順のカバレッジのファイルの指定の数の上限 */
+const MAX_COVERAGE = 10;
 
 interface StepBase {
   /** 画面とレポートに出す名前 */
@@ -48,6 +51,11 @@ export type VerifyStep =
       cwd: string;
       /** テストの結果のファイル (ルートからの相対。JUnit XML・TRX・Playwright の JSON・CTRF・e2e の report.json) */
       results: string | null;
+      /**
+       * カバレッジのファイル (ルートからの相対。lcov・Cobertura・Clover・JaCoCo・Go の coverprofile。`*` `**` を使える。v0.38.0)。
+       * 無ければ空
+       */
+      coverage: string[];
       /** 足す環境変数 */
       env: Record<string, string>;
     });
@@ -88,10 +96,12 @@ export function invalidCommandReason(command: string): string | null {
 /** 名前に使えない制御文字・双方向制御文字 */
 const UNSAFE_NAME = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const KEY_PATTERN = /^[a-z][a-z0-9_-]{0,15}$/;
+/** Tazuna-Verified: で手順の key と並ぶ語 (core/verify-report.ts の verifiedTrailer) */
+const RESERVED_KEYS: readonly string[] = ["cov", "nocov", "files", "extra", "report"];
 
 function parseStep(raw: unknown, where: string, index: number): VerifyStep | string {
   if (!isObject(raw)) return `${where} がオブジェクトではありません`;
-  const allowed = new Set(["name", "key", "builtin", "command", "args", "cwd", "results", "env", "timeoutSec", "configuration", "msbuild"]);
+  const allowed = new Set(["name", "key", "builtin", "command", "args", "cwd", "results", "coverage", "env", "timeoutSec", "configuration", "msbuild"]);
   for (const k of Object.keys(raw)) if (!allowed.has(k)) return `${where} に知らない項目 "${k}" があります`;
   const name = raw["name"];
   if (typeof name !== "string" || name.trim() === "") return `${where}.name を文字列で指定してください`;
@@ -111,7 +121,7 @@ function parseStep(raw: unknown, where: string, index: number): VerifyStep | str
   }
   if (builtin !== undefined) {
     if (builtin !== "msbuild") return `${where}.builtin は "msbuild" だけです`;
-    for (const k of ["args", "cwd", "results", "env"]) {
+    for (const k of ["args", "cwd", "results", "coverage", "env"]) {
       if (raw[k] !== undefined) return `${where}: builtin の手順には ${k} を書けません`;
     }
     const configuration = raw["configuration"] ?? null;
@@ -151,6 +161,15 @@ function parseStep(raw: unknown, where: string, index: number): VerifyStep | str
     const reason = invalidPathReason(results);
     if (reason !== null) return `${where}.results: ${reason}`;
   }
+  const coverageRaw = raw["coverage"] ?? [];
+  const coverage = typeof coverageRaw === "string" ? [coverageRaw] : coverageRaw;
+  if (!Array.isArray(coverage) || !coverage.every((c) => typeof c === "string") || coverage.length > MAX_COVERAGE) {
+    return `${where}.coverage はファイルのパス (文字列) か、その配列 (${MAX_COVERAGE} 個まで) にしてください`;
+  }
+  for (const c of coverage as string[]) {
+    const reason = invalidPathReason(c);
+    if (reason !== null) return `${where}.coverage: ${reason}`;
+  }
   const env = raw["env"] ?? {};
   if (!isObject(env) || !Object.values(env).every((v) => typeof v === "string")) {
     return `${where}.env は { "名前": "値" } (値は文字列) にしてください`;
@@ -167,6 +186,7 @@ function parseStep(raw: unknown, where: string, index: number): VerifyStep | str
     args: args as string[],
     cwd,
     results,
+    coverage: coverage as string[],
     env: env as Record<string, string>,
   };
 }
@@ -180,8 +200,8 @@ function parseSteps(raw: unknown, where: string): VerifyStep[] | string {
     if (typeof step === "string") return step;
     steps.push(step);
   }
-  // key は 1 つの手順の並びの中で重ねない (後のものに番号を足す)
-  const used = new Set<string>();
+  // key は 1 つの手順の並びの中で重ねない (後のものに番号を足す)。コミットの記録の語 (cov= files= など) とも重ねない
+  const used = new Set<string>(RESERVED_KEYS);
   for (const step of steps) {
     let key = step.key;
     for (let n = 2; used.has(key); n++) key = `${step.key.slice(0, 14)}${n}`;

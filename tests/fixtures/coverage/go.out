@@ -1,0 +1,5 @@
+mode: set
+example.com/shop/calc/calc.go:4.32,5.14 1 1
+example.com/shop/calc/calc.go:5.14,6.15 1 0
+example.com/shop/calc/calc.go:8.2,9.22 2 1
+example.com/shop/calc/calc.go:12.24,14.2 1 0
