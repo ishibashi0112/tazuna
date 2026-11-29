@@ -13,8 +13,9 @@
  * ファイルの読み込み・コンパイルの失敗 (node --test は、そのファイルのパスを名前にした 1 件にする) だけを、
  * そのファイルに名前のある ID に結びつける
  */
-import { itemText, type CheckKind } from "./flow.ts";
+import { itemText, type CheckKind, type StoredItem } from "./flow.ts";
 import {
+  addedTestsOnly,
   checkKindsLabel,
   idsInName,
   storedCoverage,
@@ -150,11 +151,16 @@ export interface DesignInput {
   tests: string;
   premiseApproval: { by: string; at: string } | null;
   testsApproval: { by: string; at: string } | null;
-  /** 前回のテストの承認 (取り消した・古くなったものも)。テストの段で、それと同じテストの ID は落ちるかを確かめない */
-  previous: { rows: readonly StoredCoverageRow[]; files: readonly TestFileDigest[] } | null;
+  /**
+   * 前回のテストの承認 (取り消した・古くなったものも)。テストの段で、それと同じテストの ID は落ちるかを確かめない。
+   * items は承認したときの前提の行 (v0.36.0。前提を変えた ID は、テストが同じでも確かめる)
+   */
+  previous: { rows: readonly StoredCoverageRow[]; files: readonly TestFileDigest[]; items?: readonly StoredItem[] } | null;
   coverage: Coverage;
-  /** いまのテストのファイル (coverage.files の中身の sha256) */
+  /** いまのテストのファイル (coverage.files の中身の sha256 と行ごとの指紋) */
   files: readonly TestFileDigest[];
+  /** いまの前提の行 (storedItems) */
+  items?: readonly StoredItem[];
 }
 
 const mask = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
@@ -200,7 +206,22 @@ export function judgeAuto(row: CoverageRow, steps: readonly StepView[]): AutoRes
   return result("no-result", null, [], 0);
 }
 
-/** テストの段で、前回承認したときとこの ID のテスト (名前とファイルの中身) が同じか */
+/** その ID の前提の行 (業務ルール・場面の行と、その例の行) */
+export function itemLinesOf(items: readonly StoredItem[], id: string): string {
+  return JSON.stringify(
+    items
+      .filter((i) => i.id === id || i.id.startsWith(`${id} 例`))
+      .map((i) => [i.id, i.text])
+      .sort((a, b) => ((a[0] as string) < (b[0] as string) ? -1 : 1)),
+  );
+}
+
+/**
+ * テストの段で、前回承認したときとこの ID のテストが同じか (名前が同じで、ファイルの中身が同じか、新しいテストが足されただけ。
+ * 足した行のまとまりごとに、前回の承認に無かった名前の行があること)。
+ * 前提を承認し直したときは、その ID の前提の行も同じであること (v0.36.0。仕様を足したとき、前からある ID を確かめ直さない。
+ * 変えた ID はテストが同じでも確かめる)。行ごとの指紋の無い 0.35.0 以前の承認は、ファイルの中身が同じときだけ
+ */
 function keptSinceApproval(row: CoverageRow, input: DesignInput): boolean {
   const previous = input.previous;
   if (previous === null) return false;
@@ -208,9 +229,26 @@ function keptSinceApproval(row: CoverageRow, input: DesignInput): boolean {
   const before = previous.rows.find((r) => r.id === row.item.id);
   if (now === undefined || before === undefined || now.refs.length === 0) return false;
   if (JSON.stringify([...now.refs].sort()) !== JSON.stringify([...before.refs].sort())) return false;
-  const oldFiles = new Map(previous.files.map((f) => [f.path, f.sha256]));
-  const newFiles = new Map(input.files.map((f) => [f.path, f.sha256]));
-  return [...new Set([...row.tests, ...row.verifies].map((r) => r.path))].every((p) => oldFiles.get(p) !== undefined && oldFiles.get(p) === newFiles.get(p));
+  const itemsKnown = previous.items !== undefined && input.items !== undefined;
+  if (itemsKnown && itemLinesOf(previous.items ?? [], row.item.id) !== itemLinesOf(input.items ?? [], row.item.id)) return false;
+  const previousNames = new Set(previous.rows.flatMap((r) => r.refs));
+  const oldFiles = new Map(previous.files.map((f) => [f.path, f]));
+  const newFiles = new Map(input.files.map((f) => [f.path, f]));
+  return [...new Set([...row.tests, ...row.verifies].map((r) => r.path))].every((p) => {
+    const old = oldFiles.get(p);
+    const cur = newFiles.get(p);
+    if (old === undefined || cur === undefined) return false;
+    if (old.sha256 === cur.sha256) return true;
+    if (!itemsKnown || old.lines === undefined || cur.lines === undefined) return false;
+    // 足したまとまりの目印は、前回の承認に無かった名前の行 (新しいテストの名前)
+    const refLines = new Set(
+      input.coverage.rows
+        .flatMap((r) => [...r.tests, ...r.verifies])
+        .filter((r) => r.path === p && !previousNames.has(`${r.path}: ${r.label}`))
+        .map((r) => r.line),
+    );
+    return addedTestsOnly(old.lines, cur.lines, refLines);
+  });
 }
 
 function verdictOf(stage: CheckStage, row: CoverageRow, auto: AutoResult | null, kept: boolean): RowVerdict {

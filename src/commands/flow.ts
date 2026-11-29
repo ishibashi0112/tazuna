@@ -64,6 +64,7 @@ import {
   diffTests,
   findIdReferences,
   isVerifyPath,
+  lineHashes,
   storedCoverage,
   testsFingerprint,
   type Coverage,
@@ -126,6 +127,11 @@ export interface FlowDesign {
   testsApproval: TestsApproval | null;
   testsState: TestsStateKind;
   testsDiff: TestsDiff | null;
+  /**
+   * 前にテストを承認したときからの前提の変更 (仕様を足した・変えたとき。v0.36.0)。前提を承認し直してテストが古くなったときだけ。
+   * 0.35.0 以前のテストの承認には前提の行が無いので null
+   */
+  premiseSinceTests: PremiseDiff | null;
   /** 実装の段から記録の段へ進めた記録 (いまの前提とテストのときのもの。取り消した・古いものは null) */
   implemented: StageApproval | null;
   /** 記録の段から完了にした記録 (同じ) */
@@ -138,10 +144,14 @@ export interface ReferenceScan {
   refs: IdReference[];
   /** 名前を拾ったファイルの sha256 */
   digests: Map<string, string>;
+  /** 名前を拾ったファイルの行ごとの指紋 (行が多すぎるファイルには無い) */
+  lines: Map<string, string[]>;
   warning: string | null;
 }
 
 const REFERENCE_FILE_MAX_BYTES = 1024 * 1024;
+/** 行ごとの指紋を承認に残すファイルの行数の上限 (flow.json を大きくしすぎないため。超えたらファイルの中身が同じときだけ同じテスト) */
+const LINE_HASHES_MAX_LINES = 20_000;
 
 /** ID を探すファイル (テストのファイルと verify.md。確認用の SQL・状態ディレクトリ (履歴の写し) は見ない) */
 function isReferenceFile(path: string): boolean {
@@ -155,10 +165,16 @@ function isReferenceFile(path: string): boolean {
 export function scanIdReferences(root: string): ReferenceScan {
   const listed = listGitFiles(root);
   if (!listed.ok) {
-    return { refs: [], digests: new Map(), warning: `git の一覧を読めないため、テストのファイルを探していません (${listed.message})` };
+    return {
+      refs: [],
+      digests: new Map(),
+      lines: new Map(),
+      warning: `git の一覧を読めないため、テストのファイルを探していません (${listed.message})`,
+    };
   }
   const refs: IdReference[] = [];
   const digests = new Map<string, string>();
+  const lines = new Map<string, string[]>();
   for (const path of listed.files) {
     if (!isReferenceFile(path)) continue;
     let bytes: Buffer;
@@ -180,8 +196,10 @@ export function scanIdReferences(root: string): ReferenceScan {
     if (found.length === 0) continue;
     refs.push(...found);
     digests.set(path, sha256(bytes));
+    const hashes = lineHashes(text);
+    if (hashes.length <= LINE_HASHES_MAX_LINES) lines.set(path, hashes);
   }
-  return { refs, digests, warning: null };
+  return { refs, digests, lines, warning: null };
 }
 
 /** 確かめ方が自動か DB の ID (テストの段で AI が書くもの) が 1 つでもあるか */
@@ -227,7 +245,10 @@ export function attachPremises(
     const diff = approval !== null && approval.fingerprint !== fingerprint ? diffPremise(approval, premise) : null;
     const coverage = buildCoverage(premise, scan.refs, knownIds);
     if (scan.warning !== null) coverage.problems.push({ severity: "warning", message: scan.warning });
-    const testFiles = coverage.files.map((path) => ({ path, sha256: scan.digests.get(path) ?? "" }));
+    const testFiles: TestFileDigest[] = coverage.files.map((path) => {
+      const hashes = scan.lines.get(path);
+      return { path, sha256: scan.digests.get(path) ?? "", ...(hashes === undefined ? {} : { lines: hashes }) };
+    });
     const testsFp = testsFingerprint(testFiles);
     const testsApproval = record?.tests ?? null;
     const activeTests = testsApproval !== null && testsApproval.revokedAt === undefined ? testsApproval : null;
@@ -241,6 +262,31 @@ export function attachPremises(
             : "changed";
     const testsDiff =
       testsApproval !== null && testsState !== "approved" ? diffTests(testsApproval, storedCoverage(coverage), testFiles) : null;
+    const premiseSinceTests =
+      testsApproval?.items !== undefined && testsState === "outdated"
+        ? diffPremise({ items: testsApproval.items, purpose: premise.purpose, outOfScope: premise.outOfScope }, premise)
+        : null;
+    if (premiseSinceTests !== null && testsApproval !== null) {
+      // 前提を変えたのにテストが前に承認したまま (変えた前提にテストが合っていないかもしれない)
+      const oldFiles = new Map(testsApproval.files.map((f) => [f.path, f.sha256]));
+      const changedIds = [...new Set(premiseSinceTests.changed.map((id) => id.split(" ")[0] as string))];
+      for (const id of changedIds) {
+        const row = coverage.rows.find((r) => r.item.id === id);
+        const before = testsApproval.rows.find((r) => r.id === id);
+        if (row === undefined || row.item.retired || before === undefined || before.refs.length === 0) continue;
+        const now = storedCoverage({ ...coverage, rows: [row] })[0];
+        const sameNames = now !== undefined && JSON.stringify([...now.refs].sort()) === JSON.stringify([...before.refs].sort());
+        const sameFiles = [...new Set([...row.tests, ...row.verifies].map((r) => r.path))].every(
+          (path) => oldFiles.get(path) === scan.digests.get(path),
+        );
+        if (sameNames && sameFiles) {
+          coverage.problems.push({
+            severity: "warning",
+            message: `${id} は前提が変わりましたが、テスト・手順が前に承認したときのままです (変えた前提に合わせて直すか、直さなくてよい理由を AI に確かめます)`,
+          });
+        }
+      }
+    }
     // 実装の済んだ記録・完了の記録は、進めたときの前提とテストのままの間だけ効く
     const current = (a: StageApproval | null | undefined): StageApproval | null =>
       a === null || a === undefined || a.revokedAt !== undefined || a.premise !== fingerprint || a.tests !== testsFp ? null : a;
@@ -265,6 +311,7 @@ export function attachPremises(
       testsApproval,
       testsState,
       testsDiff,
+      premiseSinceTests,
       implemented,
       done,
       stage,
@@ -376,9 +423,17 @@ export function toDesignInput(d: FlowDesign): DesignInput {
     tests: d.testsFingerprint,
     premiseApproval: active(d.approval),
     testsApproval: stage === "tests" ? null : active(d.testsApproval),
-    previous: d.testsApproval === null ? null : { rows: d.testsApproval.rows, files: d.testsApproval.files },
+    previous:
+      d.testsApproval === null
+        ? null
+        : {
+            rows: d.testsApproval.rows,
+            files: d.testsApproval.files,
+            ...(d.testsApproval.items === undefined ? {} : { items: d.testsApproval.items }),
+          },
     coverage: d.coverage,
     files: d.testFiles,
+    items: storedItems(d.premise),
   };
 }
 
@@ -725,6 +780,15 @@ export function describeTestsForApproval(design: FlowDesign, check: DesignCheck 
   const lines: string[] = [];
   if (design.testsApproval !== null && design.testsDiff !== null) {
     lines.push(`前回の承認 (${formatTime(design.testsApproval.approvedAt)} ${design.testsApproval.by}) からの変更: ${describeTestsDiff(design.testsDiff)}`);
+    if (design.premiseSinceTests !== null) {
+      const p = design.premiseSinceTests;
+      const parts = [
+        ...(p.added.length > 0 ? [`増えた ${p.added.join(", ")}`] : []),
+        ...(p.changed.length > 0 ? [`変わった ${p.changed.join(", ")}`] : []),
+        ...(p.removed.length > 0 ? [`消えた ${p.removed.join(", ")}`] : []),
+      ];
+      if (parts.length > 0) lines.push(`前提の変更 (前回の承認から): ${parts.join(" / ")}。ほかの ID は前に承認したテストのままのはずです (= の印)`);
+    }
     lines.push("");
   }
   lines.push("ID ごとの確かめ方とテスト・手順 (✓ そろっている / ✗ 足りない / ? 確かめ方が未定):");
@@ -931,6 +995,7 @@ function recordTests(root: string, target: FlowDesign, now: Date, by: string, re
     files: target.testFiles,
     rows: storedCoverage(target.coverage),
     ...(redCheck === undefined ? {} : { redCheck }),
+    items: storedItems(target.premise),
   });
 }
 
@@ -1208,6 +1273,26 @@ export function describeApprovalHint(root: string): string | null {
   }
 }
 
+/** 仕様を足した・変えた後のテストの段で、AI に書いてもらう範囲 (<flow>)。純粋関数 */
+export function describePremiseSinceTests(diff: PremiseDiff): string[] {
+  const parts = [
+    ...(diff.added.length > 0 ? [`増えた ${diff.added.join(", ")}`] : []),
+    ...(diff.changed.length > 0 ? [`変わった ${diff.changed.join(", ")}`] : []),
+    ...(diff.removed.length > 0 ? [`消えた ${diff.removed.join(", ")}`] : []),
+  ];
+  if (parts.length === 0) return ["前にテストを承認したときから、業務ルール・場面・例の行は変わっていません (目的・やらないことだけが変わりました)。"];
+  return [
+    `前にテストを承認したときからの前提の変更: ${parts.join(" / ")}。`,
+    "増えた・変わった ID と例のテスト・手順だけを書いてください (廃止にした ID のテスト・手順は消します)。それ以外の ID の、前に承認したテスト・手順は変えません。増えた ID のテストは、新しいファイルに書くか、前からあるファイルの末尾にテストだけを足します (前からある行は変えず、import・定数・下準備を足すときは新しいファイルに)。",
+  ];
+}
+
+/** 前提を承認し直したが、前のテストの承認に前提の行が無い (0.35.0 以前) ときの <flow> の文 */
+const LEGACY_OUTDATED_LINES: readonly string[] = [
+  "前にテストを承認したときからの前提の変更: 記録がありません (前の版で承認したテスト)。表で足りないとある ID と例のテスト・手順だけを書いてください。",
+  "前に承認したテスト・手順は変えません。増えた ID のテストは、新しいファイルに書くか、前からあるファイルの末尾にテストだけを足します (前からある行は変えず、import・定数・下準備を足すときは新しいファイルに)。",
+];
+
 /**
  * パックの <flow> ブロック (今の段・ID ごとの確かめ方とテスト・変えてはいけないテスト)。記録の段なら、対象の設計書の
  * 文書の検査の指摘 (docsIssues) も載せる。純粋関数
@@ -1249,6 +1334,10 @@ export function renderFlowBlock(
     }
     if (d.stage !== "tests" && d.coverage.files.length > 0) {
       lines.push(`承認済みのテスト・手順 (${d.stage === "implement" ? "実装の段では変えない" : "変えない"}): ${d.coverage.files.join(", ")}`);
+    }
+    if (d.stage === "tests" && d.testsState === "outdated") {
+      // 0.35.0 以前のテストの承認には前提の行が無いので、増えた・変わった ID は表の「足りない」で見てもらう
+      lines.push(...(d.premiseSinceTests !== null ? describePremiseSinceTests(d.premiseSinceTests) : LEGACY_OUTDATED_LINES));
     }
   }
   if (stage === "record" && target !== null && docsIssues !== null) {

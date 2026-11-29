@@ -52,6 +52,11 @@ export interface TestsApproval {
    * 確かめずに承認したら null。0.32.0 以前の記録には無い
    */
   redCheck?: RedCheck | null;
+  /**
+   * 承認したときの前提の行 (storedItems。v0.36.0)。前提を承認し直した後のテストの段で、行の変わらない ID は
+   * 落ちるかを確かめ直さない。0.35.0 以前の記録には無い
+   */
+  items?: StoredItem[];
 }
 
 /** 今のコードで落ちるかの確認 (ID の並び) */
@@ -163,13 +168,16 @@ function readStageApproval(raw: unknown): StageApproval | null {
 
 function readTestsApproval(raw: unknown): TestsApproval | null {
   if (!isObject(raw)) return null;
-  const { fingerprint, approvedAt, by, premise, files, rows, revokedAt, redCheck } = raw;
+  const { fingerprint, approvedAt, by, premise, files, rows, revokedAt, redCheck, items } = raw;
   if (!isFingerprint(fingerprint) || !isFingerprint(premise) || typeof approvedAt !== "string" || typeof by !== "string") return null;
   if (!optionalString(revokedAt) || !Array.isArray(files) || !Array.isArray(rows)) return null;
   const digests: TestFileDigest[] = [];
   for (const f of files) {
     if (!isObject(f) || typeof f["path"] !== "string" || !isFingerprint(f["sha256"])) return null;
-    digests.push({ path: f["path"], sha256: f["sha256"] });
+    // 行ごとの指紋は形が合うときだけ使う (合わなければ、ファイルの中身が同じときだけ同じテストとみなす)
+    const lines = f["lines"];
+    const validLines = Array.isArray(lines) && lines.every((l) => typeof l === "string" && /^[0-9a-f]{8}$/.test(l));
+    digests.push({ path: f["path"], sha256: f["sha256"], ...(validLines ? { lines: lines as string[] } : {}) });
   }
   const stored: StoredCoverageRow[] = [];
   for (const r of rows) {
@@ -177,6 +185,10 @@ function readTestsApproval(raw: unknown): TestsApproval | null {
     stored.push({ id: r["id"], refs: r["refs"] });
   }
   const check = readRedCheck(redCheck);
+  const storedItems =
+    Array.isArray(items) && items.every((i) => isObject(i) && typeof i["id"] === "string" && typeof i["text"] === "string")
+      ? items.map((i) => ({ id: (i as Record<string, string>)["id"] as string, text: (i as Record<string, string>)["text"] as string }))
+      : undefined;
   return {
     fingerprint,
     approvedAt,
@@ -186,6 +198,7 @@ function readTestsApproval(raw: unknown): TestsApproval | null {
     rows: stored,
     ...(revokedAt === undefined ? {} : { revokedAt }),
     ...(check === undefined ? {} : { redCheck: check }),
+    ...(storedItems === undefined ? {} : { items: storedItems }),
   };
 }
 

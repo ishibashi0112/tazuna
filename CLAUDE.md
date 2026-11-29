@@ -582,6 +582,23 @@ npm の tazuna は 2026-11-01 時点で空き。
   10 回中 9 回が指摘 0、止まった 1 回は「〜」と「～」の見た目だけの違い → 手順文に例外を足して Haiku 3 回とも通過・過去の AI の文書 41 件・
   記録の回答に誤りを 10 通り入れて 9 通りを検出) は /mnt/project-files/flow-3a-eval/ (設計書 §17 の 2026-11-29)。テストは
   tests/docs-check.test.ts と tests/flow-record.test.ts
+- 途中で仕様を足す・変える (v0.36.0 / 2026-11-29、利用者の「途中で仕様が追加されることもあるが、そのフローは考慮されているか」から、
+  段階 3b より先に直すと利用者が選んだ): ①**段の検査** (core/flow-gate.ts の checkStage): changes.md のファイルがすべて前提を変える設計書
+  (premiseChanges) なら記録の段でも通す (premiseOnly。表とほかの文書・コードを混ぜたものは今までどおり段の外)。テスト・実装・完了の段は
+  もともと docs を通し、コード・テストと混ぜたものは mixedPremise。設計書を直すパックは `pack --mode design --design <名前>` でどの段でも作れる
+  (decideMode。`--design` だけではテスト・記録の段の設計書はその段のパック) ②**前からある ID を確かめ直さない** (core/flow-results.ts の
+  keptSinceApproval): テストの承認 (TestsApproval) に `items` (承認したときの storedItems) と files[].lines (core/flow-tests.ts の lineHashes:
+  行ごとの sha256 の先頭 8 桁。2 万行を超えるファイルは持たない) を残し、前提を承認し直した後のテストの段で、ID の前提の行 (itemLinesOf:
+  その ID と「ID 例n」の行) とテストの名前が同じで、ファイルが同じか addedTestsOnly (前の行がすべて順に残り、足したまとまりごとに前回の承認に
+  無かった名前の行があるか空行だけ) なら kept。前提を変えた ID はテストが同じでも確かめ、テストも前のままなら flow next に警告。
+  0.35.0 以前の承認 (items / lines なし) はファイルの中身が同じときだけ ③**`<flow>`** (commands/flow.ts の premiseSinceTests /
+  describePremiseSinceTests): テストの段で、前にテストを承認したときからの増えた・変わった・消えた ID と、その ID のテストだけを書かせる文。
+  テストの承認の画面にも同じ変更を出す ④**手順文 v19**: 文書の扱いの 4 をどの段・ユーザーが頼んだときにも広げ (設計書だけを直す。足す ID は
+  最大の番号の次から。継続判定は継続で、承認し直してから新しいチャットでテスト)、tests で「前提の変更」があれば増えた・変わった ID のテストだけ・
+  前からある行は変えず新しいファイルか末尾に (import・定数・下準備が要れば新しいファイル)、record と実装の段でユーザーが頼んだら設計書だけ。
+  AI 役での確かめは /mnt/project-files/flow-spec-add-eval/ (設計書 §17 の 2026-11-29。実装・記録の段で足すよう頼んだ 7 回とも設計書だけ・
+  R-5 / S-6 と例を最大の番号の次から・前からある ID は不変。テストの段 4 回とも新しいファイルに書き、前からある 9 ID が `=`。v18 の手順文では
+  2 回とも前からあるファイルの先頭に定数を足し、9 ID が「今のコードで通る」になった)。テストは tests/flow-spec-add.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -864,6 +881,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   手順文 v17・ひな型 v6。厳しさが標準なら例の無いルールの前提を承認しない)。
   v0.35.0: 2026-11-29 開発の流れの段階 3a (実装を済みにした設計書は記録の段: AI が業務ルール・場面・例を同じ ID のまま仕様書へ移し、
   テストと対象ファイルの章・引継ぎ書・決まり (RULES.md) を書く。`tazuna docs check` で文書を検査し、`flow next` で完了。手順文 v18・ひな型 v7)。
+  v0.36.0: 2026-11-29 途中で業務ルール・場面を足す・変える (どの段からでも設計書だけの changes.md を当て、承認し直すと足した・変えた ID の
+  テストだけを書く。前からある ID の承認済みのテストは確かめ直さない。手順文 v19)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

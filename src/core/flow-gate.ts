@@ -3,7 +3,8 @@
  *
  * changes.md が変えるファイルを今の段の決まりと比べる。段ごとに changes.md で変えてよいもの:
  *   前提: 文書 (docs/) / テスト: テストのファイル・動作検証の手順 (verify.md)・文書 / 実装: コード・文書 /
- *   記録 (v0.35.0。業務ルール・場面を仕様書へ移す): 文書だけ (設計書の前提も変えない) / 完了: 実装と同じ /
+ *   記録 (v0.35.0。業務ルール・場面を仕様書へ移す): 文書だけ (設計書の前提も変えない。前提だけを変える changes.md は
+ *   仕様の追加として当てる。v0.36.0) / 完了: 実装と同じ /
  *   quick (人が tazuna pack --quick を選んだ小さな変更): すべて
  * 確認用の SQL (checks/*.sql。ashiato query に渡す SELECT だけのもの) はどの段でもよい。
  * 前提 (業務ルール・場面) を変える changes.md は文書だけにする (手順文 v15 の「前提の変更」。人が承認し直す)。
@@ -133,8 +134,11 @@ export function checkStage(input: StageCheckInput): StageCheck {
   const allowed = ALLOWED[input.stage];
   const categorized = input.paths.map((path) => ({ path, category: classifyStagePath(path, input.docs) }));
   const outside = categorized.filter((c) => !allowed.includes(c.category));
-  // 記録の段は承認した前提を仕様書へ移すだけ (設計書の業務ルール・場面を変えると前提の段に戻ってしまう)
-  if (input.stage === "record") {
+  // 記録の段は承認した前提を仕様書へ移すだけ (記録のついでに設計書の業務ルール・場面を変えない)。ただし設計書の前提だけを
+  // 変える changes.md (仕様を足す・変える。v0.36.0) は当てる。前提の段に戻り、人が変わった所を見て承認し直すため
+  const premiseOnly =
+    (input.premiseChanges ?? []).length > 0 && input.paths.every((p) => (input.premiseChanges ?? []).includes(p));
+  if (input.stage === "record" && !premiseOnly) {
     for (const path of input.premiseChanges ?? []) {
       if (!outside.some((o) => o.path === path)) outside.push({ path, category: "docs" });
     }
@@ -158,7 +162,7 @@ function outsideReason(stage: GateStage, category: PathCategory): string {
   if (stage === "tests") return "テスト以外のコード。テストをユーザーが承認した後の、実装の段で出します";
   if (stage === "record") {
     return category === "docs"
-      ? "設計書の業務ルール・場面 (承認した前提)。記録の段では変えずに、仕様書へ同じ ID のまま移します"
+      ? "設計書の業務ルール・場面 (承認した前提)。記録の段では変えずに、仕様書へ同じ ID のまま移します (仕様を足す・変えるときは、設計書だけの changes.md にします)"
       : category === "test"
         ? "テストのファイル。記録の段では文書だけを変えます"
         : "コード。記録の段では文書だけを変えます (実装を直すときはユーザーが実装の段に戻します)";
@@ -170,7 +174,7 @@ const ALLOWED_TEXT: Readonly<Record<FlowStage, string>> = {
   premise: "設計書などの文書 (docs/) と確認用の SQL (checks/*.sql)",
   tests: "テストのファイル・動作検証の手順 (verify.md)・確認用の SQL (checks/*.sql)・文書 (docs/)",
   implement: "テスト以外のコード・文書 (docs/)・確認用の SQL (checks/*.sql)",
-  record: "文書 (docs/。設計書の業務ルール・場面は除く) と確認用の SQL (checks/*.sql)",
+  record: "文書 (docs/。設計書の業務ルール・場面は、設計書だけを直す changes.md のときだけ) と確認用の SQL (checks/*.sql)",
   done: "テスト以外のコード・文書 (docs/)・確認用の SQL (checks/*.sql)",
 };
 
@@ -181,7 +185,7 @@ const REQUEST_TEXT: Readonly<Record<FlowStage, string>> = {
   implement:
     "テストのファイルを含めない changes.md を出し直してください。承認済みのテストに誤りがある、またはテストを足す必要があると考えるなら、コードの変更を出さずに、どのテストのどこが・なぜ違うかだけを書いて回答を終えてください (ユーザーがテストの段に戻して直します)。",
   record:
-    "仕様書・引継ぎ書など文書だけの changes.md を出し直してください (設計書の業務ルール・場面は変えません)。コードやテスト、承認した前提に直す所が見つかったなら、変更を出さずに、どこが・なぜかだけを書いて回答を終えてください (ユーザーが前の段に戻して直します)。",
+    "仕様書・引継ぎ書など文書だけの changes.md を出し直してください (設計書の業務ルール・場面は変えません)。コードやテスト、承認した前提に直す所が見つかったなら、変更を出さずに、どこが・なぜかだけを書いて回答を終えてください (ユーザーが前の段に戻して直します)。ユーザーが業務ルール・場面を足す・変えるよう頼んだのなら、仕様書は変えずに設計書だけの changes.md にしてください。",
   done:
     "テストのファイルを含めない changes.md を出し直してください。承認済みのテストを直す必要があると考えるなら、コードの変更を出さずに、どのテストのどこが・なぜ違うかだけを書いて回答を終えてください。",
 };
