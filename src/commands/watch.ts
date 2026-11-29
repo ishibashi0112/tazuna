@@ -66,7 +66,12 @@ export interface WatchOptions {
   /** c でクリップボードに書く (既定は writeClipboardSync)。テスト用 (実行機のクリップボードを汚さないように) */
   writeClipboard?: (text: string) => ClipboardResult;
   /** v で行う検証 (既定は tazuna verify と同じ runVerify)。テスト用 */
-  verify?: (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => Promise<{ kind: string; pendingReview?: number }>;
+  verify?: (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => Promise<{
+    kind: string;
+    pendingReview?: number;
+    /** 開発の流れの ID ごとの結果の要約 (テストの段なら、落ちるのが正しい) */
+    flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean } | null;
+  }>;
   /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
   verifyAvailable?: boolean;
   /** n で行う承認 (既定は tazuna flow next と同じ runFlowNext)。テスト用 */
@@ -267,6 +272,34 @@ export function describeTakeover(
       `ここで続けるときは、もう一度 ${TOOL_NAME} watch を実行してください (あちらの watch が終了します)`,
     ],
   };
+}
+
+/** v の結果のターミナルのタイトル (時刻を除く)。テストの段では、新しいテストが今のコードで落ちるのが正しい結果。純粋関数 */
+export function describeVerifyTitle(result: {
+  kind: string;
+  pendingReview?: number;
+  flow?: { mode: "tests" | "implement"; red: number; checked: number; green: string[]; none: string[]; expectedRed: boolean } | null;
+}): string {
+  let kind = result.kind;
+  let flowNote = "";
+  const flow = result.flow ?? null;
+  if (flow !== null && flow.mode === "tests" && kind !== "interrupted" && (flow.expectedRed || kind === "passed")) {
+    kind = flow.green.length + flow.none.length > 0 ? "tests-not-red" : "tests-red";
+    flowNote = ` ${flow.red}/${flow.checked}`;
+  }
+  const titles: Record<string, string> = {
+    "tests-red": "✓ テストが今のコードで落ちる (n で承認)",
+    "tests-not-red": "! 落ちないテストあり (文面を貼る)",
+    passed: "✓ 検証 OK",
+    failed: "✗ 検証 NG (文面を貼る)",
+    interrupted: "– 検証を中断",
+    declined: "– 検証せず (定義の変更)",
+    "no-steps": "– 検証の手順なし",
+    "dry-run": "dry-run",
+  };
+  const pending = result.pendingReview ?? 0;
+  const pendingNote = (kind === "passed" || kind === "tests-red") && pending > 0 ? ` 要確認 ${pending}` : "";
+  return `${titles[kind] ?? "✗ 検証できず"}${flowNote}${pendingNote}`;
 }
 
 /** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド)、verify: v (検証)、flow: n (前提・テストの承認) を案内するか。純粋関数 */
@@ -578,26 +611,14 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     out("");
     out(`━━ ${clock(new Date())} 検証します (${rootOption === null ? `${TOOL_NAME} verify` : `${TOOL_NAME} verify --root ${quoted(root)}`})`);
     title("検証中");
-    let kind: string;
-    let pendingReview = 0;
+    let label: string;
     try {
-      const result = await runVerifyNow({ confirm: askInWatch, signal: stop.signal });
-      kind = result.kind === "approved" && "what" in result && result.what === "tests" ? "approved-tests" : result.kind;
-      pendingReview = result.pendingReview ?? 0;
+      label = describeVerifyTitle(await runVerifyNow({ confirm: askInWatch, signal: stop.signal }));
     } catch (e) {
       err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
-      kind = "error";
+      label = describeVerifyTitle({ kind: "error" });
     }
-    const titles: Record<string, string> = {
-      passed: "✓ 検証 OK",
-      failed: "✗ 検証 NG (文面を貼る)",
-      interrupted: "– 検証を中断",
-      declined: "– 検証せず (定義の変更)",
-      "no-steps": "– 検証の手順なし",
-      "dry-run": "dry-run",
-    };
-    const pendingNote = kind === "passed" && pendingReview > 0 ? ` 要確認 ${pendingReview}` : "";
-    title(`${titles[kind] ?? "✗ 検証できず"}${pendingNote} (${hhmm()})`);
+    title(`${label} (${hhmm()})`);
     if (values.bell) ringBell();
   };
 

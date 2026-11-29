@@ -323,10 +323,12 @@ describe.skipIf(!hasGit)("テストの段 (承認・取り消し・当てる前�
     const shown = output.join("");
     expect(shown).toContain("tests/受注入力.test.ts:2  R-1 締めた月の受注は修正できない");
     expect(shown).toContain("checks/受注.verify.md:3  S-1 受注を登録する");
+    // 記録 (既定) では、今のコードで落ちるかを確かめずに承認できる (コミットに red=unchecked と残る)
+    expect(shown).toContain("! 新しいテストが今のコードで落ちるかを、まだ確かめていません");
     const implement = only(root);
     expect(implement.stage).toBe("implement");
     expect(flowTrailerLines(root)).toEqual([
-      `Tazuna-Flow: 受注入力 stage=implement premise=${implement.fingerprint.slice(0, 12)} tests=${implement.testsFingerprint.slice(0, 12)}`,
+      `Tazuna-Flow: 受注入力 stage=implement premise=${implement.fingerprint.slice(0, 12)} tests=${implement.testsFingerprint.slice(0, 12)} red=unchecked`,
     ]);
     const stored = readFlowState(root).state.designs["docs/design/受注入力.md"]?.tests;
     expect(stored?.files.map((f) => f.path)).toEqual(["checks/受注.verify.md", "tests/受注入力.test.ts"]);
@@ -428,10 +430,12 @@ describe.skipIf(!hasGit)("テストの段 (承認・取り消し・当てる前�
   });
 
   it("標準の実装の段: 前提の変更とコードを混ぜた changes.md は当てない。quick のパックの後は段を分けない", async () => {
-    const root = project({ flow: { strictness: "standard" } });
+    // 標準ではテストが今のコードで落ちるかを確かめるまでテストを承認しないので、記録で承認してから標準にする
+    const root = project();
     await runFlowNext(root, undefined, yes);
     writeTests(root);
     await runFlowNext(root, undefined, yes);
+    writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, flow: { strictness: "standard" } }));
     output = [];
     const mixed = changesFile(
       ...codeChange("1", "1000"),

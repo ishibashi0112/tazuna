@@ -108,7 +108,48 @@ export function validateRecord(raw: unknown, id: string): VerifyRecord | null {
       if (a !== null && !(isObject(a) && typeof a["by"] === "string" && typeof a["at"] === "string")) return null;
     }
   }
+  const flow = raw["flow"];
+  if (flow !== undefined && !validFlowRecord(flow)) return null;
   return { ...(raw as unknown as VerifyRecord), review: review as VerifyRecord["review"] };
+}
+
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const isApprover = (v: unknown): boolean => v === null || (isObject(v) && typeof v["by"] === "string" && typeof v["at"] === "string");
+
+/** 開発の流れの ID ごとの結果 (v0.33.0) の形 */
+function validFlowRecord(flow: unknown): boolean {
+  if (!isObject(flow) || typeof flow["expectedRed"] !== "boolean" || !Array.isArray(flow["designs"])) return false;
+  const unexpected = flow["unexpected"];
+  if (!isObject(unexpected) || typeof unexpected["count"] !== "number" || !isStringArray(unexpected["names"])) return false;
+  if (!isStringArray(flow["codeChanged"])) return false;
+  for (const d of flow["designs"]) {
+    if (!isObject(d) || typeof d["design"] !== "string" || typeof d["premise"] !== "string" || typeof d["tests"] !== "string") return false;
+    if (d["stage"] !== "tests" && d["stage"] !== "implement" && d["stage"] !== "changed") return false;
+    if (!isApprover(d["premiseApproval"]) || !isApprover(d["testsApproval"]) || !isStringArray(d["changedFiles"])) return false;
+    if (typeof d["reapproval"] !== "boolean" || !Array.isArray(d["rows"])) return false;
+    for (const r of d["rows"]) {
+      if (!isObject(r) || typeof r["id"] !== "string" || typeof r["text"] !== "string" || typeof r["verdict"] !== "string") return false;
+      if (!isStringArray(r["kinds"]) || !isStringArray(r["refs"]) || typeof r["retired"] !== "boolean") return false;
+      const a = r["auto"];
+      if (a !== null && !(isObject(a) && typeof a["outcome"] === "string" && Array.isArray(a["cases"]))) return false;
+    }
+  }
+  return true;
+}
+
+/** 新しい順に最大 limit 件の記録 (読めない・形の違うものは飛ばす。開発の流れのテストの承認が、前の検証を探す) */
+export function recentVerifyRecords(root: string, limit: number): VerifyRecord[] {
+  const records: VerifyRecord[] = [];
+  for (const id of listRecordIds(root).reverse()) {
+    if (records.length >= limit) break;
+    try {
+      const record = validateRecord(JSON.parse(readFileSync(join(reportsDir(root), `${id}.json`), "utf8")), id);
+      if (record !== null) records.push(record);
+    } catch {
+      // 読めない記録は飛ばす
+    }
+  }
+  return records;
 }
 
 /** 直近の記録 (読めない・形の違うものは飛ばさず、そこで null。古い記録を新しいものと取り違えないため) */

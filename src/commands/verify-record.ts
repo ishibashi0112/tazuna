@@ -6,6 +6,7 @@ import { posix } from "node:path";
 import {
   approvedTrailer,
   describeVerifiedState,
+  isExpectedRed,
   matchVerifyRecord,
   pendingFlags,
   verifiedTrailer,
@@ -42,15 +43,15 @@ export function verifiedTrailerFor(root: string, commitPaths: readonly string[])
 }
 
 /**
- * 検証済みとしてコミットしてよいか (git.requireVerified)。検証したときと同じ中身で、すべて通り、人の確認がすべて
- * 承認済みなら null。そうでなければ理由
+ * 検証済みとしてコミットしてよいか (git.requireVerified)。検証したときと同じ中身で、すべて通り (開発の流れの
+ * テストの段で、新しいテストが正しく落ちたものを含む)、人の確認がすべて承認済みなら null。そうでなければ理由
  */
 export function unverifiedReason(trailer: VerifiedTrailer | null): string | null {
   if (trailer === null) return "このリポジトリにはまだ検証の記録がありません";
   const { state } = trailer;
   if (state.kind === "none") return "このコミットのファイルを tazuna verify で検証していません";
   if (state.kind === "stale") return `検証 (レポート ${state.record.id}) の後にファイルが変わっています`;
-  if (state.record.outcome !== "passed") return `検証 (レポート ${state.record.id}) が通っていません`;
+  if (state.record.outcome !== "passed" && !isExpectedRed(state.record)) return `検証 (レポート ${state.record.id}) が通っていません`;
   const pending = pendingFlags(state.record).length;
   if (pending > 0) return `人の確認が ${pending} か所、承認されていません (レポート ${state.record.id})`;
   return null;
