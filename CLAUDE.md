@@ -459,8 +459,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2 以降 (適用の関所・テストの紐付けの検査・途中からの導入の
-  手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0 (下記)。段階 2b 以降 (verify の失敗の確かめ・ID ごとの結果・
+  途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
   コードブロックの中は読まない)、前提 = 目的 (§1-1)・やらないこと (§1-2)・その行。指紋 (premiseFingerprint) は空白・空行・表の
@@ -478,6 +478,36 @@ npm の tazuna は 2026-11-01 時点で空き。
   (docs 連携の無い本文は版数の行だけ)。AI 役での v14 / v15 比較は設計書 §17 の 2026-11-28 (design で 5 件とも R / S を確かめ方つきで書き、
   必須の確認事項は増えず、実装で「ID: 」の行・verify.md の見出し・理由のコメントに ID が付いた)。変える場合も同じ方法
   (/mnt/project-files/procedure-v15-eval/ のスクリプト) で比べる。テストは tests/flow.test.ts
+- 開発の流れ・テストの段 (v0.32.0 / 2026-11-29、設計の段階 2a。利用者の「md で確実に管理できなければ SQLite でも」には、正本を md と
+  テストのコードに置き、対応表を毎回ファイルから作る方針で答えた (DB を持つと正本が 2 つになり、AI の書いたものと食い違う)):
+  ID のある設計書は 前提 → テスト → 実装 の段を進む (commands/flow.ts の FlowDesign.stage)。前提の段 = 前提が未承認か承認の後に変わった。
+  テストの段 = 前提は承認済みで、テストが未承認・承認の後に変わった (changed)・前提を承認し直して古い (outdated。承認したときの前提の指紋と違う)。
+  確かめ方が手動だけの設計書はテストの段を飛ばす (前提の承認と同時にテストも承認として記録)。
+  **ID を指すテスト** (core/flow-tests.ts の findIdReferences): git の一覧 (infra/git.ts の listGitFiles) のうち isTestPath と `*.verify.md`
+  (`.tazuna/`・`.petari/`・`checks/*.sql`・1MB 超・NUL・symlink は読まない)。テストのファイルはどの行でも `S-3` (後ろが空白・区切りの記号・
+  日本語のときだけ。`"S-1"` のテストのデータや `S-1.5` は拾わない) と `S3_` / `S3_R2_` (小文字も日本語も無い名前 `S3_BUCKET` は定数として除く)、
+  verify.md は見出しの行だけ (コードブロックの SQL のコメントは見ない)。対応表 (buildCoverage): 自動にはテスト、DB には verify.md が要り、
+  手動は設計書の行が確認の項目。足りない・確かめ方が決まっていない行は error でテストを承認しない。無い ID・廃止の ID を指すものは警告。
+  テストの指紋 (testsFingerprint) は ID を指すファイルの パス + sha256 の並び (ファイルの単位。2 つの設計書のテストが 1 つのファイルにあると
+  両方の承認が外れるため、手順文で設計書ごとに分けさせる)。ID は設計書をまたいで重ならないようにする (重なれば前提を承認しない)。
+  承認 (`flow next` の 2 回目) は flow.json の tests に指紋・ファイルごとの sha256・ID ごとの名前・前提の指紋を残し、承認し直すときに
+  diffTests で変わった所を見せる。`tazuna flow back` は 実装 → テスト (テストの承認を取り消す)、テスト → 前提 (両方)。取り消した承認は
+  revokedAt を付けて残す (変わった所を見せるのにだけ使う)。
+  **パック**: docs.ts の decideMode はテストの段の設計書があれば tests モード (`--mode tests` / `--design` でも)。手順文 v16 の tests モードは
+  ID ごとのテスト・verify.md だけを出させ (今のコードでは失敗するように・実装のコードは足さない・テストのファイルは設計書ごと・
+  「継続判定: テスト確定」)、テンプレートの末尾の `{{FLOW_SECTIONS}}` に実装の段 (承認済みのテストを変えない・食い違いは変更を出さずに
+  知らせる) と quick の節。`<flow>` (renderFlowBlock。伏せる) に今の段・ID ごとの確かめ方とテスト・変えてはいけないファイル。
+  `--quick` (--task 必須。design / tests / --design と併用不可) は段を分けない小さな変更。どの段のパックを作ったかを flow.json の
+  session に書く (--print-prompt では書かない)。
+  **当てる前の段の検査** (core/flow-gate.ts の checkStage。apply.ts の計画の前と後): 種類は docs (`docs/`・設計書 / 仕様書のディレクトリ・
+  引継ぎ書)・test (isTestPath と .verify.md)・check (`checks/*.sql`。いつでも可)・code。前提 = docs、テスト = docs + test、
+  実装 = docs + code、quick = 全部。段は chooseStage (session の設計書の今の段 > 前提の段 > テストの段 > 実装)。
+  前提 (表) を変える設計書の変更と code / test を混ぜたものは mixedPremise。厳しさは tazuna.config.json の `flow.strictness`
+  (`record` = 記録。既定、当てて履歴の manifest.flow と Tazuna-Flow の outside に残す / `standard` = 標準、buildStageReport を出して
+  何も当てない。日本語の 記録 / 標準 も可)。**changes.md が設定の flow を変えるものは厳しさによらず当てない** (flowSettingsChanged。
+  壊した JSON も flow があれば変えるとみなす)。コミット (commit-apply.ts) は使った回の manifest.flow (readApplyFlowRecord で形を確かめる) から
+  `Tazuna-Flow: <設計書名> stage=<当てたときの段> premise=<…> tests=<指紋 12 桁|unapproved|changed|outdated>[ outside=N]`。
+  手順文 v16 の AI 役の確かめ (/mnt/project-files/procedure-v16-eval/) は設計書 §17 の 2026-11-29。テストは tests/flow-stages.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -752,6 +782,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   コミットに Tazuna-Verified: / Tazuna-Approved: を書く。watch の v。git.requireVerified)。
   v0.31.0: 2026-11-28 開発の流れの段階 1 (設計書の業務ルール R-n・操作の場面 S-n と確かめ方、`tazuna flow next` で前提を承認するまで
   実装に進まない、手順文 v15・ひな型 v5、コミットに Tazuna-Flow:)。
+  v0.32.0: 2026-11-29 開発の流れの段階 2a (テストの段: AI が ID ごとのテストを書き、人が対応表を承認してから実装、`tazuna flow back`、
+  当てる前の段の検査 (記録 / 標準)、`pack --quick`、手順文 v16、Tazuna-Flow に stage / tests / outside)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

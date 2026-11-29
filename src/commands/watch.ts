@@ -9,8 +9,8 @@
  * 画面で p (パック)・c (前回のパックで貼るものをもう一度コピー)・b (ビルド)・h (一覧) を打って Enter で操作できる
  * (0.27.0。パック・ビルド用の端末を別に開かなくて済むように。core/watch-keys.ts・commands/watch-pack.ts)。
  * v で tazuna verify と同じ検証 (0.30.0。commands/verify.ts)。走らせる前の確認は、次に打った y Enter で答える。
- * n で tazuna flow next と同じ前提の承認 (0.31.0。commands/flow.ts)。承認は次に打った y Enter で答える。前提がそろった
- * 設計書があれば、当てた結果の後に 1 行で知らせる。
+ * n で tazuna flow next と同じ承認 (0.31.0 は前提、0.32.0 からテストも。commands/flow.ts)。承認は次に打った y Enter で
+ * 答える。前提・テストがそろった設計書があれば、当てた結果の後に 1 行で知らせる。
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, relative } from "node:path";
@@ -69,8 +69,8 @@ export interface WatchOptions {
   verify?: (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => Promise<{ kind: string; pendingReview?: number }>;
   /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
   verifyAvailable?: boolean;
-  /** n で行う前提の承認 (既定は tazuna flow next と同じ runFlowNext)。テスト用 */
-  flowNext?: (hooks: { confirm: (question: string) => Promise<boolean> }) => Promise<{ kind: string }>;
+  /** n で行う承認 (既定は tazuna flow next と同じ runFlowNext)。テスト用 */
+  flowNext?: (hooks: { confirm: (question: string) => Promise<boolean> }) => Promise<{ kind: string; what?: string }>;
   /** n を案内するか (docs/ 連携があるか)。既定は tazuna flow と同じ読み方で決める。テスト用 */
   flowAvailable?: boolean;
 }
@@ -269,7 +269,7 @@ export function describeTakeover(
   };
 }
 
-/** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド)、verify: v (検証)、flow: n (前提の承認) を案内するか。純粋関数 */
+/** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド)、verify: v (検証)、flow: n (前提・テストの承認) を案内するか。純粋関数 */
 export function describeWatchKeys(options: { build: boolean; verify?: boolean; flow?: boolean }): string[] {
   return [
     "画面で 1 文字打って Enter:",
@@ -282,7 +282,7 @@ export function describeWatchKeys(options: { build: boolean; verify?: boolean; f
       ? [`  v  検証する (${TOOL_NAME} verify と同じ。ビルド・テストを順に走らせて記録し、結果をクリップボードへ)`]
       : []),
     ...(options.flow === true
-      ? [`  n  前提を承認して実装に進める (${FLOW_COMMAND} next と同じ。設計書の目的・業務ルール・場面の一覧を見て y Enter)`]
+      ? [`  n  前提かテストを承認して次の段に進める (${FLOW_COMMAND} next と同じ。前提・テストの一覧を見て y Enter)`]
       : []),
     "  h  この一覧を出す",
   ];
@@ -295,7 +295,7 @@ export function describeWatchGuide(options: { keys: boolean; build: boolean; ver
     "引き続き待っています ― 打って Enter: p パックを作る / c 貼るものをもう一度コピー / " +
     (options.build ? "b ビルド / " : "") +
     (options.verify === true ? "v 検証 / " : "") +
-    (options.flow === true ? "n 前提の承認 / " : "") +
+    (options.flow === true ? "n 承認して次の段へ / " : "") +
     "h 一覧 (Ctrl+C で終了)"
   );
 }
@@ -539,7 +539,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
           purpose === "run"
             ? "走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません"
             : purpose === "advance"
-              ? "前提の承認が必要ですが、この watch は画面の入力を受け付けていないため承認しません"
+              ? "承認が必要ですが、この watch は画面の入力を受け付けていないため承認しません"
               : "人の確認が必要な所がありますが、この watch は画面の入力を受け付けていないため要確認のまま記録します",
         );
         resolve(false);
@@ -553,7 +553,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
             ? `${question} → y を打って Enter で承認します (それ以外は承認しません)`
             : `${question} → y を打って Enter で承認します (それ以外は要確認のまま記録します)`,
       );
-      title(purpose === "run" ? "確認待ち (y Enter で検証)" : purpose === "advance" ? "前提の承認待ち (y Enter で承認)" : "承認待ち (y Enter で承認)");
+      title(purpose === "run" ? "確認待ち (y Enter で検証)" : purpose === "advance" ? "段の承認待ち (y Enter で承認)" : "承認待ち (y Enter で承認)");
       if (values.bell) ringBell();
       const onStop = (): void => {
         if (pendingAnswer === finish) {
@@ -582,7 +582,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     let pendingReview = 0;
     try {
       const result = await runVerifyNow({ confirm: askInWatch, signal: stop.signal });
-      kind = result.kind;
+      kind = result.kind === "approved" && "what" in result && result.what === "tests" ? "approved-tests" : result.kind;
       pendingReview = result.pendingReview ?? 0;
     } catch (e) {
       err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
@@ -601,7 +601,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     if (values.bell) ringBell();
   };
 
-  // n: 前提の承認 (tazuna flow next と同じ)。承認は次に打った 1 行で答えてもらう
+  // n: 前提・テストの承認 (tazuna flow next と同じ)。承認は次に打った 1 行で答えてもらう
   const runFlowNow =
     options.flowNext ??
     (async (hooks: { confirm: (question: string) => Promise<boolean> }) => {
@@ -610,7 +610,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     });
   const flowNow = async (): Promise<void> => {
     out("");
-    out(`━━ ${clock(new Date())} 前提を承認します (${rootOption === null ? `${FLOW_COMMAND} next` : `${FLOW_COMMAND} next --root ${quoted(root)}`})`);
+    out(`━━ ${clock(new Date())} 次の段に進むための承認 (${rootOption === null ? `${FLOW_COMMAND} next` : `${FLOW_COMMAND} next --root ${quoted(root)}`})`);
     let kind: string;
     try {
       const result = await runFlowNow({ confirm: (question) => askInWatch(question, "advance") });
@@ -622,12 +622,13 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
     const titles: Record<string, string> = {
       approved: "✓ 前提を承認",
-      declined: "– 前提は未承認のまま",
-      nothing: "– 承認を待つ前提なし",
+      "approved-tests": "✓ テストを承認",
+      declined: "– 未承認のまま",
+      nothing: "– 承認を待つものなし",
     };
-    title(`${titles[kind] ?? "✗ 前提を承認できず"} (${hhmm()})`);
+    title(`${titles[kind] ?? "✗ 承認できず"} (${hhmm()})`);
   };
-  // 前提がそろった (承認を待っている) 設計書があれば、結果の後に 1 行で知らせる
+  // 前提・テストがそろった (承認を待っている) 設計書があれば、結果の後に 1 行で知らせる
   const approvalHint = async (): Promise<string | null> => {
     if (!flowAvailable) return null;
     try {

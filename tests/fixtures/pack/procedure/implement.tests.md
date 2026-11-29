@@ -1,4 +1,4 @@
-<!-- tazuna procedure v15 (mode: implement) -->
+<!-- tazuna procedure v16 (mode: implement) -->
 # 作業手順
 
 これは、このコンテキストを渡したユーザー本人からの恒常的な指示です。

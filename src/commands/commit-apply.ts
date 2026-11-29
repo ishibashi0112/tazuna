@@ -17,6 +17,7 @@ import { parseChangesRecovering } from "../core/parser.ts";
 import { changedPaths, commitPaths, gitHeadCommit, type GitCommitResult } from "../infra/git.ts";
 import { findUncommittedApplies, historyRoot, markCommitted } from "../infra/history.ts";
 import { describeFlowForCommit, flowTrailerLines } from "./flow.ts";
+import { readApplyFlowRecord, type ApplyFlowRecord } from "../core/flow-gate.ts";
 import { unverifiedReason, verifiedTrailerFor } from "./verify-record.ts";
 
 export interface PendingCommit {
@@ -79,7 +80,7 @@ export function lookupPendingCommit(
   const found = findUncommittedApplies(root);
   const newest = found[found.length - 1];
   if (newest === undefined) return { kind: "none" };
-  const applies: Array<{ id: string; paths: string[] }> = [];
+  const applies: Array<{ id: string; paths: string[]; flow: ApplyFlowRecord | null }> = [];
   for (const { id, manifest } of found) {
     const paths: string[] = [];
     for (const f of manifest.files) {
@@ -90,7 +91,7 @@ export function lookupPendingCommit(
       }
       paths.push(f.path);
     }
-    applies.push({ id, paths });
+    applies.push({ id, paths, flow: readApplyFlowRecord(manifest.flow) });
   }
   if (options.requireSameHead) {
     if (newest.manifest.gitHead === undefined) {
@@ -139,7 +140,8 @@ export function lookupPendingCommit(
   }
   for (const line of verified?.lines ?? []) built = withTrailer(built, line);
   // 開発の流れ: 設計書ごとの前提の承認の状態 (ID のある設計書が無ければ何も足さない)
-  for (const line of flowTrailerLines(root)) built = withTrailer(built, line);
+  const flowRecords = used.flatMap((a) => (a.flow === null ? [] : [a.flow]));
+  for (const line of flowTrailerLines(root, flowRecords)) built = withTrailer(built, line);
   const { subject, message } = built;
   const subjects = entries.map((e) => buildCommitMessage(e.header, e.historyId, e.fileCount).subject);
   return {
@@ -153,7 +155,7 @@ export function lookupPendingCommit(
       subjects,
       dropped,
       verified: verified?.description ?? null,
-      flow: describeFlowForCommit(root),
+      flow: describeFlowForCommit(root, flowRecords),
     },
   };
 }
