@@ -36,7 +36,7 @@ import { latestVerifyRecord } from "../src/infra/verify.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
 
-function design(): string {
+function design(examples: string[] = []): string {
   return doc(
     "<!-- slnmix design: status=ready blocking=0 deferred=0 -->",
     "# 受注入力 設計書 v0.2",
@@ -52,6 +52,7 @@ function design(): string {
     "| R-1 | 締めた月の受注は修正できない | 自動 |",
     "| R-2 | 数量が 0 以下のときは保存しない | 自動 |",
     "",
+    ...(examples.length === 0 ? [] : ["| 例 | 入力・状況 | 期待する結果 |", "|---|---|---|", ...examples, ""]),
     "### 1-5. 操作の場面",
     "",
     "| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |",
@@ -72,6 +73,17 @@ const TEST_FILE = doc(
   "",
 );
 const VERIFY_FILE = doc("# 受注の登録", "", "## S-1 受注を登録する", "", "```sql", "select 1;", "```", "");
+/** 例のある設計書 (厳しさが標準のときは例が要る) と、例ごとのテスト */
+const EXAMPLES = ["| R-1 例1 | 3 月を締めた後に 3 月の受注を直す | 直せない |", "| R-2 例1 | 数量 0 | 保存しない |", "| R-2 例2 | 数量 1 | 保存する |"];
+const EXAMPLE_TEST_FILE = doc(
+  'import { validate } from "../src/order.ts";',
+  'describe("受注入力", () => {',
+  '  it("R-1 例1 締めた月の受注は修正できない", () => {});',
+  '  it("R-2 例1・例2 数量が 0 以下のときは保存しない", () => {});',
+  '  it("S-1 受注を登録する", () => {});',
+  "});",
+  "",
+);
 
 const premise = parsePremise(design());
 const coverage = buildCoverage(
@@ -312,11 +324,11 @@ describe.skipIf(!hasGit)("tazuna verify と flow next (テストの段・実装�
     return r.stdout.toString("utf8");
   }
 
-  function project(config: Record<string, unknown> = {}, local: Record<string, unknown> = {}): string {
+  function project(config: Record<string, unknown> = {}, local: Record<string, unknown> = {}, designText: string = design()): string {
     const root = mkdtempSync(join(tmpdir(), "tazuna-flow-results-"));
     writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, ...config }));
     mkdirSync(join(root, "docs", "design"), { recursive: true });
-    writeFileSync(join(root, "docs", "design", "受注入力.md"), design());
+    writeFileSync(join(root, "docs", "design", "受注入力.md"), designText);
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "order.ts"), "export const limit = 1;\n");
     mkdirSync(join(root, ".tazuna"));
@@ -337,11 +349,11 @@ describe.skipIf(!hasGit)("tazuna verify と flow next (テストの段・実装�
     writeFileSync(join(root, "checks", "受注.verify.md"), VERIFY_FILE);
   };
   /** テストと手順を changes.md で当てる (tazuna commit がコミットするのは当てたファイル) */
-  const applyTests = async (root: string): Promise<void> => {
+  const applyTests = async (root: string, testFile: string = TEST_FILE): Promise<void> => {
     const drop = mkdtempSync(join(tmpdir(), "tazuna-flow-results-drop-"));
     const file = join(drop, "changes.md");
     const section = (path: string, body: string): string[] => [`### FILE: ${path} (create)`, "<<<<<<< CONTENT", ...body.split("\n").slice(0, -1), ">>>>>>> END", ""];
-    writeFileSync(file, doc("## CHANGES", "", "受注入力のテストを追加", "", ...section("tests/受注入力.test.ts", TEST_FILE), ...section("checks/受注.verify.md", VERIFY_FILE)));
+    writeFileSync(file, doc("## CHANGES", "", "受注入力のテストを追加", "", ...section("tests/受注入力.test.ts", testFile), ...section("checks/受注.verify.md", VERIFY_FILE)));
     expect(await applyCommand([file, "--root", root, "--yes"])).toBe(0);
   };
   const only = (root: string): FlowDesign => {
@@ -424,17 +436,17 @@ describe.skipIf(!hasGit)("tazuna verify と flow next (テストの段・実装�
   });
 
   it("標準: 落ちるかを確かめるまでテストを承認しない。すべて落ちれば何もコピーせず、コミットの記録は red で git.requireVerified も通す", async () => {
-    const root = project({ flow: { strictness: "standard" } }, { git: { requireVerified: true } });
-    await runFlowNext(root, undefined, approve());
-    await applyTests(root);
+    const root = project({ flow: { strictness: "standard" } }, { git: { requireVerified: true } }, design(EXAMPLES));
+    expect(await runFlowNext(root, undefined, approve())).toMatchObject({ kind: "approved", what: "premise" });
+    await applyTests(root, EXAMPLE_TEST_FILE);
     output = [];
     const refused = await runFlowNext(root, undefined, approve());
     expect(refused).toMatchObject({ kind: "error" });
     expect(refused.kind === "error" && refused.message).toContain("新しいテストが今のコードで落ちるかを、まだ確かめていません");
 
     testStep([
-      ["R-1 締めた月の受注は修正できない", "failed"],
-      ["R-2 数量が 0 以下のときは保存しない", "failed"],
+      ["R-1 例1 締めた月の受注は修正できない", "failed"],
+      ["R-2 例1・例2 数量が 0 以下のときは保存しない", "failed"],
       ["S-1 受注を登録する", "failed"],
     ]);
     output = [];

@@ -92,7 +92,10 @@ describe("parsePremise (設計書の業務ルール・場面の表)", () => {
     expect(premise.items[3]?.fields.map((f) => f.name)).toEqual(["場面", "前提", "操作", "期待する結果", "確かめ方"]);
     expect(premise.purpose).toEqual(["1. 受注を登録し、締めた月の受注を守る"]);
     expect(premise.outOfScope).toEqual(["- 出荷の指示は出荷画面に任せる"]);
-    expect(premise.problems).toEqual([]);
+    // 自動で確かめるルールに例が無いことは warning (厳しさが標準のときは承認しない)
+    expect(premise.problems).toEqual([expect.objectContaining({ severity: "warning", code: "missing-example" })]);
+    expect(premise.problems[0]?.message).toContain("例の無い業務ルールがあります: R-1, R-2");
+    expect(premise.examples).toEqual([]);
     expect(isFlowPremise(premise)).toBe(true);
   });
 
@@ -110,7 +113,8 @@ describe("parsePremise (設計書の業務ルール・場面の表)", () => {
         rules: ["| R-1 | 締めた月は直せない | 自動 |", "| R-1 | 二つ目 | 自動 |", "| R-2 | | |", "| R-3 | 確かめ方の無いルール | |"],
       }),
     );
-    expect(premise.problems.map((p) => p.severity)).toEqual(["error", "error", "warning"]);
+    expect(premise.problems.map((p) => p.severity)).toEqual(["error", "error", "warning", "warning"]);
+    expect(premise.problems[3]?.message).toContain("例の無い業務ルールがあります: R-1 (");
     expect(premise.problems[0]?.message).toContain("R-1 が 2 か所にあります");
     // 内蔵のひな型そのままは記入例が残っている
     const template = parsePremise(DOC_TEMPLATES.design);

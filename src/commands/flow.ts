@@ -26,6 +26,7 @@ import {
   describeCounts,
   describeDiff,
   diffPremise,
+  exampleText,
   flowDesignName,
   isFlowPremise,
   itemText,
@@ -34,6 +35,8 @@ import {
   storedItems,
   type Premise,
   type PremiseDiff,
+  type PremiseItem,
+  type PremiseProblem,
   type PremiseStateKind,
 } from "../core/flow.ts";
 import {
@@ -599,9 +602,20 @@ export function describePremiseForApproval(design: FlowDesign): string[] {
   }
   const rules = premise.items.filter((i) => i.kind === "rule");
   const scenarios = premise.items.filter((i) => i.kind === "scenario");
+  // 例はルール・場面の下に 1 行ずつ (人が値を見て、境目の読み違いに気づけるように)
+  const pushExamples = (item: PremiseItem): void => {
+    const indent = " ".repeat(item.id.length + 4);
+    for (const e of premise.examples.filter((x) => x.itemId === item.id)) {
+      lines.push(`${mark(e.id)}${indent}例${e.number}  ${e.retired ? "廃止" : exampleText(e)}`);
+    }
+  };
+  const orphans = premise.examples.filter((e) => !premise.items.some((i) => i.id === e.itemId));
   if (rules.length > 0) {
     lines.push("業務ルール:");
-    for (const item of rules) lines.push(`${mark(item.id)}${item.id}  ${itemText(item)}${item.check === null ? "" : `  [確かめ方: ${item.check === "" ? "未定" : item.check}]`}`);
+    for (const item of rules) {
+      lines.push(`${mark(item.id)}${item.id}  ${itemText(item)}${item.check === null ? "" : `  [確かめ方: ${item.check === "" ? "未定" : item.check}]`}`);
+      pushExamples(item);
+    }
   }
   if (scenarios.length > 0) {
     lines.push("操作の場面:");
@@ -612,8 +626,10 @@ export function describePremiseForApproval(design: FlowDesign): string[] {
       const indent = " ".repeat(item.id.length + 4);
       lines.push(`${mark(item.id)}${item.id}  ${first?.value ?? ""}${item.check === null ? "" : `  [確かめ方: ${item.check === "" ? "未定" : item.check}]`}`);
       for (const f of rest) lines.push(`${indent}${f.name}: ${f.value}`);
+      pushExamples(item);
     }
   }
+  for (const e of orphans) lines.push(`${mark(e.id)}${e.id}  ${exampleText(e)}  (${e.itemId} が表にありません)`);
   if (diff !== null && diff.removed.length > 0) lines.push(`(消えた ID: ${diff.removed.join(", ")}。やめたルール・場面は消さずに「廃止」と書くのが決まりです)`);
   return lines;
 }
@@ -725,8 +741,11 @@ async function approvePremise(root: string, target: FlowDesign, options: NextOpt
   out("");
   outEmphasis(`━━ ${fileName} の前提 (${target.entry.relativePath})`);
   for (const line of describePremiseForApproval(target)) out(line);
-  const errors = target.premise.problems.filter((p) => p.severity === "error");
-  const warnings = target.premise.problems.filter((p) => p.severity === "warning");
+  // 厳しさが標準なら、例の無い業務ルール (自動・DB で確かめるもの) は承認しない
+  const strict = readFlowSettings(root).settings.strictness === "standard";
+  const blocks = (p: PremiseProblem): boolean => p.severity === "error" || (strict && p.code === "missing-example");
+  const errors = target.premise.problems.filter(blocks);
+  const warnings = target.premise.problems.filter((p) => !blocks(p));
   if (errors.length > 0) {
     out("");
     for (const p of errors) err(`✗ ${p.message}`);
@@ -945,6 +964,13 @@ export function renderFlowBlock(designs: readonly FlowDesign[], stage: GateStage
       const missing = row.missing.length > 0 ? `(足りない: ${row.missing.map((k) => checkKindsLabel([k])).join("・")})` : "";
       const manual = refs.length === 0 && row.kinds.includes("manual") && row.missing.length === 0 ? "(手動。設計書の行が確認の項目)" : "";
       lines.push(`| ${row.item.id} | ${checkKindsLabel(row.kinds)} | ${[...refs, missing, manual].filter((s) => s !== "").join("<br>")} |`);
+      // 例ごとの行 (テストの段の AI が、どの例のテストが足りないかを見られるように)
+      for (const e of row.examples) {
+        const text = exampleText(e.example).replace(/\|/g, "\\|");
+        const exampleRefs = e.refs.map((r) => `${r.path}: ${r.label}`.replace(/\|/g, "\\|"));
+        const state = e.example.retired ? "廃止" : e.missing ? "(足りない: テスト・手順)" : exampleRefs.length === 0 ? "(手動。例の行が確認の項目)" : "";
+        lines.push(`| ${e.example.id} | ${text} | ${[...exampleRefs, state].filter((x) => x !== "").join("<br>")} |`);
+      }
     }
     if (d.stage === "implement" && d.coverage.files.length > 0) {
       lines.push(`承認済みのテスト・手順 (実装の段では変えない): ${d.coverage.files.join(", ")}`);

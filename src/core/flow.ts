@@ -7,6 +7,10 @@
  *
  * 表は「最初の列が R-1 / S-1 の形の行」だけを読む (どの章にあってもよい。見出しの名前で列を読む)。
  * R / S の行が 1 つも無い設計書は枠組みの外 (今までどおり状態行だけで扱う)。
+ *
+ * 業務ルールの例 (v0.34.0、段階 2c): 最初の列が「R-1 例2」の形の行は、その業務ルールの具体的な値の例
+ * (入力・状況 → 期待する結果)。人は例を読んで、ルールの読み違い (以上か超えるか など) に気づく。例も前提に入り、
+ * テストは例ごとに書く (flow-tests.ts)。例の無い設計書の指紋は 0.33.0 までと同じ
  * ファイル I/O はしない (状態の読み書きは infra/flow.ts)
  */
 import { createHash } from "node:crypto";
@@ -36,6 +40,21 @@ export interface PremiseItem {
 export interface PremiseProblem {
   severity: "error" | "warning";
   message: string;
+  /** 例の無い業務ルール (厳しさが標準のときは承認しない) */
+  code?: "missing-example";
+}
+
+/** 業務ルール (場面にも書ける) の例。「R-1 例2」の行 */
+export interface PremiseExample {
+  /** 「R-1 例2」(半角にそろえ、先頭の 0 を外したもの) */
+  id: string;
+  /** 例の付いた業務ルール・場面の ID */
+  itemId: string;
+  number: number;
+  /** 最初の列を除いた列 (見出しの順) */
+  fields: PremiseField[];
+  retired: boolean;
+  line: number;
 }
 
 export interface Premise {
@@ -44,6 +63,8 @@ export interface Premise {
   /** やらないことの章の行 */
   outOfScope: string[];
   items: PremiseItem[];
+  /** 業務ルールの例 (設計書の順) */
+  examples: PremiseExample[];
   /** 承認の前に見せるもの。error があれば承認しない (同じ ID が 2 つ・ひな型のまま・中身が空) */
   problems: PremiseProblem[];
 }
@@ -54,6 +75,10 @@ export type CheckKind = "auto" | "db" | "manual";
 export const CHECK_KIND_LABELS: Readonly<Record<CheckKind, string>> = { auto: "自動", db: "DB", manual: "手動" };
 
 const ID_CELL = /^([RS])-(\d{1,4})$/;
+const EXAMPLE_CELL = /^([RS])-(\d{1,4})\s*例\s*(\d{1,3})$/;
+
+/** 「R-1 例2」(例の ID の書き方) */
+export const exampleId = (itemId: string, number: number): string => `${itemId} 例${number}`;
 /** ひな型の残り (<業務ルール…> のように、山かっこの中に日本語がある) */
 const PLACEHOLDER = /<[^<>\n]*[^\x00-\x7f][^<>\n]*>/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -161,6 +186,7 @@ function sectionLines(lines: readonly string[], matches: (title: string) => bool
 export function parsePremise(content: string): Premise {
   const lines = visibleLines(content);
   const items: PremiseItem[] = [];
+  const examples: PremiseExample[] = [];
   const problems: PremiseProblem[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!isTableLine(lines[i] as string) || !isSeparatorRow(lines[i + 1] ?? "")) continue;
@@ -169,14 +195,21 @@ export function parsePremise(content: string): Premise {
     for (; j < lines.length && isTableLine(lines[j] as string); j++) {
       const cells = splitTableRow(lines[j] as string);
       const idCell = (cells[0] ?? "").replace(/\*\*/g, "").normalize("NFKC").trim();
-      const m = ID_CELL.exec(idCell);
-      if (m === null) continue;
-      const id = `${m[1]}-${Number.parseInt(m[2] as string, 10)}`;
       const fields: PremiseField[] = [];
       for (let k = 1; k < Math.max(header.length, cells.length); k++) {
         const name = header[k] ?? `列 ${k + 1}`;
         fields.push({ name: name === "" ? `列 ${k + 1}` : name, value: cells[k] ?? "" });
       }
+      const ex = EXAMPLE_CELL.exec(idCell);
+      if (ex !== null) {
+        const itemId = `${ex[1]}-${Number.parseInt(ex[2] as string, 10)}`;
+        const number = Number.parseInt(ex[3] as string, 10);
+        examples.push({ id: exampleId(itemId, number), itemId, number, fields, retired: fields.some((f) => f.value.startsWith("廃止")), line: j + 1 });
+        continue;
+      }
+      const m = ID_CELL.exec(idCell);
+      if (m === null) continue;
+      const id = `${m[1]}-${Number.parseInt(m[2] as string, 10)}`;
       const checkField = fields.find((f) => f.name.includes("確かめ方"));
       items.push({
         id,
@@ -206,12 +239,85 @@ export function parsePremise(content: string): Premise {
       problems.push({ severity: "warning", message: `${item.id} (${item.line} 行目) の確かめ方が決まっていません (自動 / DB / 手動 と、何で確かめるか)` });
     }
   }
+  problems.push(...exampleProblems(items, examples));
   const purpose = sectionLines(lines, (title) => PURPOSE_HEADING.test(title));
   const outOfScope = sectionLines(lines, (title) => OUT_OF_SCOPE_HEADING.test(title));
   if (items.length > 0 && [...purpose, ...outOfScope].some((line) => PLACEHOLDER.test(line))) {
     problems.push({ severity: "error", message: "目的かやらないことに、ひな型の記入例 (<…>) が残っています" });
   }
-  return { purpose, outOfScope, items, problems };
+  return { purpose, outOfScope, items, examples, problems };
+}
+
+/**
+ * 数の値 (「1,000,000」「9999」「100 万」「1.5」) を、桁区切りを外した文字列にする。英字に続く数字 (C008・v2)・
+ * 日付・時刻の一部 (2026-03-15・10:30)・番号 (§1-4・例2・第 3)・「4 つの項目」の数は値とみなさない
+ */
+export function numbersIn(text: string): string[] {
+  const values: string[] = [];
+  const pattern = /(?<![A-Za-z0-9_.,:\/§例第-]\s?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\d:\/-]|\s?つ)\s*(万|億)?/g;
+  for (const m of text.normalize("NFKC").matchAll(pattern)) {
+    const digits = (m[1] as string).replace(/,/g, "");
+    const fraction = m[2] ?? "";
+    const unit = m[3];
+    let value = `${digits}${fraction}`;
+    if (unit !== undefined && fraction === "") value = (BigInt(digits) * (unit === "万" ? 10_000n : 100_000_000n)).toString();
+    if (!values.includes(value)) values.push(value);
+  }
+  return values;
+}
+
+/** 例の表の確かめ (ID の無い例・重なり・ひな型のまま・例の無い業務ルール・ルールの値ちょうどの例) */
+function exampleProblems(items: readonly PremiseItem[], examples: readonly PremiseExample[]): PremiseProblem[] {
+  const problems: PremiseProblem[] = [];
+  const ids = new Set(items.map((i) => i.id));
+  const seen = new Map<string, number>();
+  for (const ex of examples) {
+    const first = seen.get(ex.id);
+    if (first !== undefined) {
+      problems.push({ severity: "error", message: `${ex.id} が 2 か所にあります (${first} 行目と ${ex.line} 行目)。例の番号はルールごとに 1 つずつ振ってください` });
+      continue;
+    }
+    seen.set(ex.id, ex.line);
+    if (!ids.has(ex.itemId)) {
+      problems.push({ severity: "error", message: `${ex.id} (${ex.line} 行目) の ${ex.itemId} が業務ルール・場面の表にありません` });
+    } else if (ex.fields.every((f) => f.value === "")) {
+      problems.push({ severity: "error", message: `${ex.id} (${ex.line} 行目) の中身が空です` });
+    } else if (ex.fields.some((f) => PLACEHOLDER.test(f.value))) {
+      problems.push({ severity: "error", message: `${ex.id} (${ex.line} 行目) にひな型の記入例 (<…>) が残っています` });
+    }
+  }
+  const live = (itemId: string): PremiseExample[] => examples.filter((e) => e.itemId === itemId && !e.retired);
+  const rules = items.filter((i) => i.kind === "rule" && !i.retired);
+  const without = rules.filter((r) => live(r.id).length === 0 && classifyCheck(r.check).some((k) => k !== "manual"));
+  if (without.length > 0) {
+    problems.push({
+      severity: "warning",
+      code: "missing-example",
+      message: `例の無い業務ルールがあります: ${[...new Set(without.map((r) => r.id))].join(", ")} (具体的な値の例 (「${exampleId(without[0]?.id ?? "R-1", 1)}」の行) があると、ルールの読み違いに承認の前に気づけます。境目のあるルールは、境目ちょうどの値とその両側の例を書きます)`,
+    });
+  }
+  // 「1,000,000 円を超える」のようにルールに値があるのに、その値ちょうどの例が無い (以上か超えるかの読み違いが見えない)
+  for (const rule of rules) {
+    const mine = live(rule.id);
+    if (mine.length === 0) continue;
+    const ruleText = rule.fields.filter((f) => !f.name.includes("確かめ方")).map((f) => f.value).join(" ");
+    const exampleNumbers = new Set(mine.flatMap((e) => numbersIn(e.fields.map((f) => f.value).join(" "))));
+    const missing = numbersIn(ruleText).filter((n) => !exampleNumbers.has(n));
+    if (missing.length > 0) {
+      problems.push({
+        severity: "warning",
+        message: `${rule.id} のルールにある値 ${missing.join("・")} ちょうどの例がありません (境目ちょうどの扱い (以上か超えるか など) を例で決めると、読み違いに気づけます)`,
+      });
+    }
+  }
+  return problems;
+}
+
+/** 例の 1 行の表示 (「数量 9999 → 受け付ける」。列が 2 つでなければ「見出し: 値」を並べる) */
+export function exampleText(example: PremiseExample): string {
+  const body = example.fields.filter((f) => f.value !== "");
+  if (body.length === 2) return `${(body[0] as PremiseField).value} → ${(body[1] as PremiseField).value}`;
+  return body.map((f) => `${f.name}: ${f.value}`).join(" / ");
 }
 
 /** 業務ルール・場面の行があるか (無ければ枠組みの外) */
@@ -223,6 +329,8 @@ export function premiseFingerprint(premise: Premise): string {
     purpose: premise.purpose,
     outOfScope: premise.outOfScope,
     items: premise.items.map((item) => [item.id, item.fields.map((f) => [f.name, f.value])]),
+    // 例の無い設計書の指紋は 0.33.0 までと同じにする (承認を外さない)
+    ...(premise.examples.length > 0 ? { examples: premise.examples.map((e) => [e.id, e.fields.map((f) => [f.name, f.value])]) } : {}),
   });
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -249,6 +357,8 @@ export function classifyCheck(check: string | null): CheckKind[] {
 export interface PremiseCounts {
   rules: number;
   scenarios: number;
+  /** 例 (廃止を除く) */
+  examples: number;
   retired: number;
   checks: Record<CheckKind, number>;
   /** 確かめ方が空・種類の分からないもの (廃止を除く) */
@@ -256,7 +366,14 @@ export interface PremiseCounts {
 }
 
 export function countPremise(premise: Premise): PremiseCounts {
-  const counts: PremiseCounts = { rules: 0, scenarios: 0, retired: 0, checks: { auto: 0, db: 0, manual: 0 }, unchecked: 0 };
+  const counts: PremiseCounts = {
+    rules: 0,
+    scenarios: 0,
+    examples: premise.examples.filter((e) => !e.retired).length,
+    retired: 0,
+    checks: { auto: 0, db: 0, manual: 0 },
+    unchecked: 0,
+  };
   for (const item of premise.items) {
     if (item.retired) {
       counts.retired++;
@@ -278,7 +395,8 @@ export function describeCounts(counts: PremiseCounts): string {
     .filter((kind) => counts.checks[kind] > 0)
     .map((kind) => `${CHECK_KIND_LABELS[kind]} ${counts.checks[kind]}`);
   if (counts.unchecked > 0) checks.push(`未定 ${counts.unchecked}`);
-  return `業務ルール ${counts.rules} / 場面 ${counts.scenarios}${retired}。確かめ方: ${checks.length === 0 ? "なし" : checks.join("・")}`;
+  const examples = counts.examples > 0 ? ` / 例 ${counts.examples}` : "";
+  return `業務ルール ${counts.rules} / 場面 ${counts.scenarios}${examples}${retired}。確かめ方: ${checks.length === 0 ? "なし" : checks.join("・")}`;
 }
 
 /** 承認したときに残す 1 項目 (後で変わった所を見せるため) */
@@ -287,8 +405,10 @@ export interface StoredItem {
   text: string;
 }
 
-export const storedItems = (premise: Premise): StoredItem[] =>
-  premise.items.map((item) => ({ id: item.id, text: `${itemText(item)}${item.check === null ? "" : ` [確かめ方: ${item.check}]`}` }));
+export const storedItems = (premise: Premise): StoredItem[] => [
+  ...premise.items.map((item) => ({ id: item.id, text: `${itemText(item)}${item.check === null ? "" : ` [確かめ方: ${item.check}]`}` })),
+  ...premise.examples.map((e) => ({ id: e.id, text: exampleText(e) })),
+];
 
 export interface PremiseDiff {
   added: string[];

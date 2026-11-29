@@ -36,7 +36,7 @@ import { flowStatePath, readFlowState, recordFlowSession } from "../src/infra/fl
 const doc = (...lines: string[]): string => lines.join("\n");
 
 /** ひな型 v5 の章立てで書いた設計書 */
-function design(extra: { rules?: string[]; scenarios?: string[] } = {}): string {
+function design(extra: { rules?: string[]; scenarios?: string[]; examples?: string[] } = {}): string {
   return doc(
     "<!-- slnmix design: status=ready blocking=0 deferred=0 -->",
     "# 受注入力 設計書 v0.2",
@@ -51,6 +51,7 @@ function design(extra: { rules?: string[]; scenarios?: string[] } = {}): string 
     "|---|---|---|",
     ...(extra.rules ?? ["| R-1 | 締めた月の受注は修正できない | 自動 |", "| R-2 | 数量が 0 以下のときは保存しない | 自動 |"]),
     "",
+    ...(extra.examples === undefined ? [] : ["| 例 | 入力・状況 | 期待する結果 |", "|---|---|---|", ...extra.examples, ""]),
     "### 1-5. 操作の場面",
     "",
     "| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |",
@@ -72,6 +73,7 @@ const TEST_FILE = doc(
   "",
 );
 const VERIFY_FILE = doc("# 受注の登録", "", "## S-1 受注を登録する", "", "```sql", "-- S-2 これは見出しではない", "select 1;", "```", "");
+const STAGE_EXAMPLES = ["| R-1 例1 | 3 月を締めた後に 3 月の受注を直す | 直せない |", "| R-2 例1 | 数量 0 | 保存しない |"];
 
 describe("findIdReferences (テストの名前・手順の見出しから ID を拾う)", () => {
   it("テストのファイルは S-3 / S3_ の形をどの行でも拾い、引用符の中を名前にする", () => {
@@ -98,7 +100,7 @@ describe("findIdReferences (テストの名前・手順の見出しから ID を
 
   it("verify.md は見出しの行だけを拾い、コードブロックの中のコメントは見出しにしない", () => {
     const refs = findIdReferences("checks/受注.verify.md", VERIFY_FILE + "S-3 は本文なので拾わない\n");
-    expect(refs).toEqual([{ id: "S-1", path: "checks/受注.verify.md", line: 3, kind: "verify", label: "S-1 受注を登録する" }]);
+    expect(refs).toEqual([{ id: "S-1", path: "checks/受注.verify.md", line: 3, kind: "verify", label: "S-1 受注を登録する", examples: [] }]);
   });
 });
 
@@ -249,11 +251,11 @@ describe.skipIf(!hasGit)("テストの段 (承認・取り消し・当てる前�
     return r.stdout.toString("utf8");
   }
 
-  function project(config: Record<string, unknown> = {}): string {
+  function project(config: Record<string, unknown> = {}, designText: string = design()): string {
     const root = mkdtempSync(join(tmpdir(), "tazuna-stages-"));
     writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, ...config }));
     mkdirSync(join(root, "docs", "design"), { recursive: true });
-    writeFileSync(join(root, "docs", "design", "受注入力.md"), design());
+    writeFileSync(join(root, "docs", "design", "受注入力.md"), designText);
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src", "order.ts"), "export const limit = 1;\n");
     mkdirSync(join(root, ".tazuna"));
@@ -406,8 +408,9 @@ describe.skipIf(!hasGit)("テストの段 (承認・取り消し・当てる前�
   });
 
   it("標準: 段の外の変更があれば何も当てず、出し直しを頼むレポートを出す。テストだけなら当てる", async () => {
-    const root = project({ flow: { strictness: "standard" } });
-    await runFlowNext(root, undefined, yes);
+    // 標準では、自動で確かめる業務ルールに例が無いと前提を承認しない
+    const root = project({ flow: { strictness: "standard" } }, design({ examples: STAGE_EXAMPLES }));
+    expect(await runFlowNext(root, undefined, yes)).toMatchObject({ kind: "approved", what: "premise" });
     output = [];
     const mixed = changesFile(
       ...codeChange("1", "2"),
