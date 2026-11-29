@@ -1,6 +1,7 @@
 /**
  * 開発の流れ (tazuna flow) の承認の記録。状態ディレクトリの flow.json (v0.31.0。v0.32.0 でテストの承認・
- * 取り消し・パックの段を足した。形の番号は 1 のまま (足した項目は無くてもよい))。
+ * 取り消し・パックの段を、v0.35.0 で実装の済んだ記録 (implemented) と完了の記録 (done) を足した。形の番号は 1 のまま
+ * (足した項目は無くてもよい))。
  *
  * changes.md は状態ディレクトリを変更できない (0.22.1) ので、AI の回答が承認を書くことはない。
  * ただし状態ディレクトリはリポジトリに同梱され得る非信頼入力なので、読んだものは形を確かめてから使う
@@ -29,6 +30,11 @@ export interface PremiseApproval {
   outOfScope: string[];
   /** tazuna flow back で取り消した日時 (取り消した承認は承認なしとして扱い、変わった所を見せるのにだけ使う) */
   revokedAt?: string;
+  /**
+   * 承認したときのプロジェクトの決まり (RULES.md。v0.35.0)。次に承認するとき、変わった所を見せる (前提の指紋には入れない)。
+   * 無ければ null。0.34.0 以前の記録には無い
+   */
+  rules?: { sha256: string; lines: string[] } | null;
 }
 
 export interface TestsApproval {
@@ -63,12 +69,35 @@ export interface RedCheck {
   blocked: string[];
 }
 
+/**
+ * 実装の段から記録の段へ (implemented)、記録の段から完了へ (done) 進めた記録 (v0.35.0)。
+ * 進めたときの前提とテストの指紋が今と同じ間だけ効く (前提かテストが変われば、その段に戻る)
+ */
+export interface StageApproval {
+  approvedAt: string;
+  by: string;
+  premise: string;
+  tests: string;
+  /** 確かめた tazuna verify の記録の ID (implemented。確かめずに進めたら null) / done では null */
+  report: string | null;
+  /**
+   * implemented: 確かめ方が自動の ID がすべて通ったか (確かめ方が自動の ID が無ければ true)。
+   * done: 文書の検査で直すもの (error) が無かったか
+   */
+  ok: boolean;
+  /** done: 文書の検査の指摘の数 (implemented では 0) */
+  issues: number;
+  revokedAt?: string;
+}
+
 export interface FlowDesignState {
   premise: PremiseApproval | null;
   /** 前の承認 (新しいものが後) */
   history: Array<{ fingerprint: string; approvedAt: string; by: string }>;
   tests: TestsApproval | null;
   testsHistory: Array<{ fingerprint: string; approvedAt: string; by: string }>;
+  implemented: StageApproval | null;
+  done: StageApproval | null;
 }
 
 /** 最後に tazuna pack が作ったパックの段 (当てる前の検査が使う。quick は pack --quick) */
@@ -96,7 +125,7 @@ const optionalString = (value: unknown): value is string | undefined => value ==
 
 function readApproval(raw: unknown): PremiseApproval | null {
   if (!isObject(raw)) return null;
-  const { fingerprint, approvedAt, by, items, purpose, outOfScope, revokedAt } = raw;
+  const { fingerprint, approvedAt, by, items, purpose, outOfScope, revokedAt, rules } = raw;
   if (!isFingerprint(fingerprint) || typeof approvedAt !== "string" || typeof by !== "string" || !optionalString(revokedAt)) return null;
   if (!isStringArray(purpose) || !isStringArray(outOfScope) || !Array.isArray(items)) return null;
   const stored: StoredItem[] = [];
@@ -104,7 +133,32 @@ function readApproval(raw: unknown): PremiseApproval | null {
     if (!isObject(item) || typeof item["id"] !== "string" || typeof item["text"] !== "string") return null;
     stored.push({ id: item["id"], text: item["text"] });
   }
-  return { fingerprint, approvedAt, by, items: stored, purpose, outOfScope, ...(revokedAt === undefined ? {} : { revokedAt }) };
+  // 決まりの記録は表示にだけ使う (形が違えば無かったものとして扱う)
+  const storedRules =
+    rules === undefined
+      ? undefined
+      : isObject(rules) && isFingerprint(rules["sha256"]) && isStringArray(rules["lines"])
+        ? { sha256: rules["sha256"], lines: rules["lines"] }
+        : null;
+  return {
+    fingerprint,
+    approvedAt,
+    by,
+    items: stored,
+    purpose,
+    outOfScope,
+    ...(revokedAt === undefined ? {} : { revokedAt }),
+    ...(storedRules === undefined ? {} : { rules: storedRules }),
+  };
+}
+
+function readStageApproval(raw: unknown): StageApproval | null {
+  if (!isObject(raw)) return null;
+  const { approvedAt, by, premise, tests, report, ok, issues, revokedAt } = raw;
+  if (typeof approvedAt !== "string" || typeof by !== "string" || !isFingerprint(premise) || !isFingerprint(tests)) return null;
+  if ((report !== null && typeof report !== "string") || typeof ok !== "boolean" || !optionalString(revokedAt)) return null;
+  if (typeof issues !== "number" || !Number.isInteger(issues) || issues < 0) return null;
+  return { approvedAt, by, premise, tests, report, ok, issues, ...(revokedAt === undefined ? {} : { revokedAt }) };
 }
 
 function readTestsApproval(raw: unknown): TestsApproval | null {
@@ -155,7 +209,7 @@ const readHistory = (raw: unknown): Array<{ fingerprint: string; approvedAt: str
         .map((h) => ({ fingerprint: h.fingerprint, approvedAt: h.approvedAt, by: h.by }))
     : [];
 
-const GATE_STAGES: readonly GateStage[] = ["premise", "tests", "implement", "quick"];
+const GATE_STAGES: readonly GateStage[] = ["premise", "tests", "implement", "record", "done", "quick"];
 
 function readSession(raw: unknown): FlowSession | null {
   if (!isObject(raw)) return null;
@@ -193,6 +247,8 @@ export function readFlowState(root: string): { state: FlowState; warning: string
       history: readHistory(value["history"]),
       tests: value["tests"] === undefined || value["tests"] === null ? null : readTestsApproval(value["tests"]),
       testsHistory: readHistory(value["testsHistory"]),
+      implemented: value["implemented"] === undefined || value["implemented"] === null ? null : readStageApproval(value["implemented"]),
+      done: value["done"] === undefined || value["done"] === null ? null : readStageApproval(value["done"]),
     };
   }
   state.session = readSession(raw["session"]);
@@ -208,7 +264,7 @@ function writeFlowState(root: string, state: FlowState): void {
   renameSync(temp, path);
 }
 
-const blankDesign = (): FlowDesignState => ({ premise: null, history: [], tests: null, testsHistory: [] });
+const blankDesign = (): FlowDesignState => ({ premise: null, history: [], tests: null, testsHistory: [], implemented: null, done: null });
 
 const pushHistory = (
   history: Array<{ fingerprint: string; approvedAt: string; by: string }>,
@@ -240,21 +296,33 @@ export function recordTestsApproval(root: string, designPath: string, approval: 
   writeFlowState(root, state);
 }
 
+/** 実装の段から記録の段へ進めた (implemented)、記録の段から完了にした (done) ことを記録する */
+export function recordStageApproval(root: string, designPath: string, what: "implemented" | "done", approval: StageApproval): void {
+  const { state } = readFlowState(root);
+  const current = state.designs[designPath] ?? blankDesign();
+  state.designs[designPath] = { ...current, [what]: approval };
+  writeFlowState(root, state);
+}
+
 /**
- * 承認を取り消す (tazuna flow back)。tests は テストの承認だけ、premise は前提とテストの両方 (前の段から承認し直す)。
+ * 承認を取り消す (tazuna flow back)。to は戻す先の段で、その段より後の承認をすべて取り消す
+ * (record: 完了 / implement: 実装の済んだ記録と完了 / tests: それとテストの承認 / premise: それと前提の承認)。
  * 取り消した承認は revokedAt を付けて残す (承認し直すとき、変わった所を見せる)
  */
-export function revokeApproval(root: string, designPath: string, what: "tests" | "premise", at: Date): void {
+export function revokeApproval(root: string, designPath: string, to: "premise" | "tests" | "implement" | "record", at: Date): void {
   const { state } = readFlowState(root);
   const current = state.designs[designPath];
   if (current === undefined) return;
   const stamp = at.toISOString();
   const next: FlowDesignState = { ...current };
-  if (current.tests !== null && current.tests.revokedAt === undefined) {
+  const revoke = (a: StageApproval | null): StageApproval | null => (a === null || a.revokedAt !== undefined ? a : { ...a, revokedAt: stamp });
+  next.done = revoke(current.done);
+  if (to !== "record") next.implemented = revoke(current.implemented);
+  if ((to === "tests" || to === "premise") && current.tests !== null && current.tests.revokedAt === undefined) {
     next.tests = { ...current.tests, revokedAt: stamp };
     next.testsHistory = pushHistory(current.testsHistory, current.tests);
   }
-  if (what === "premise" && current.premise !== null && current.premise.revokedAt === undefined) {
+  if (to === "premise" && current.premise !== null && current.premise.revokedAt === undefined) {
     next.premise = { ...current.premise, revokedAt: stamp };
     next.history = pushHistory(current.history, current.premise);
   }

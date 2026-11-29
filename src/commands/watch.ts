@@ -315,7 +315,7 @@ export function describeWatchKeys(options: { build: boolean; verify?: boolean; f
       ? [`  v  検証する (${TOOL_NAME} verify と同じ。ビルド・テストを順に走らせて記録し、結果をクリップボードへ)`]
       : []),
     ...(options.flow === true
-      ? [`  n  前提かテストを承認して次の段に進める (${FLOW_COMMAND} next と同じ。前提・テストの一覧を見て y Enter)`]
+      ? [`  n  承認して次の段に進める (${FLOW_COMMAND} next と同じ。前提・テストの一覧、テストの結果、仕様書への記録を見て y Enter)`]
       : []),
     "  h  この一覧を出す",
   ];
@@ -622,7 +622,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     if (values.bell) ringBell();
   };
 
-  // n: 前提・テストの承認 (tazuna flow next と同じ)。承認は次に打った 1 行で答えてもらう
+  // n: 前提・テスト・実装・記録の承認 (tazuna flow next と同じ)。承認は次に打った 1 行で答えてもらう
   const runFlowNow =
     options.flowNext ??
     (async (hooks: { confirm: (question: string) => Promise<boolean> }) => {
@@ -635,7 +635,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     let kind: string;
     try {
       const result = await runFlowNow({ confirm: (question) => askInWatch(question, "advance") });
-      kind = result.kind;
+      kind = result.kind === "approved" && result.what !== undefined && result.what !== "premise" ? `approved-${result.what}` : result.kind;
       if (result.kind === "error" && "message" in result && typeof result.message === "string") err(`${TOOL_NAME}: ${result.message}`);
     } catch (e) {
       err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
@@ -644,6 +644,8 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     const titles: Record<string, string> = {
       approved: "✓ 前提を承認",
       "approved-tests": "✓ テストを承認",
+      "approved-implemented": "✓ 実装を済みに (記録の段へ)",
+      "approved-done": "✓ 完了",
       declined: "– 未承認のまま",
       nothing: "– 承認を待つものなし",
     };

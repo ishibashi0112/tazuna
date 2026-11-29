@@ -31,6 +31,7 @@ import {
   DOC_KINDS,
   DOC_TEMPLATES,
   DOC_TEMPLATES_DIR,
+  RULES_FILE_NAME,
   type DocKind,
 } from "./assets/docTemplates.ts";
 import { FLOW_COMMAND } from "../brand.ts";
@@ -84,6 +85,8 @@ export interface DocsResolution {
   design: DocEntry[];
   spec: DocEntry[];
   handoff?: DocEntry | undefined;
+  /** プロジェクトの決まり (引継ぎ書と同じディレクトリの RULES.md。v0.35.0) */
+  rules?: DocEntry | undefined;
   /** 種別ごとのひな型(docs/templates/<kind>.md があればその内容、なければ内蔵) */
   templates: Record<DocKind, { content: string; source: "builtin" | "file" }>;
   diagnostics: ParseDiagnostic[];
@@ -184,6 +187,12 @@ function readDir(
   return entries;
 }
 
+/** プロジェクトの決まりのパス (ルート相対。引継ぎ書と同じディレクトリの RULES.md) */
+export function rulesPath(config: DocsConfig): string {
+  const dir = path.posix.dirname(toPosix(config.handoff));
+  return dir === "." ? RULES_FILE_NAME : `${dir}/${RULES_FILE_NAME}`;
+}
+
 /**
  * @param rootDir ルート(.sln / .vbproj のあるディレクトリ)の絶対パス
  */
@@ -208,6 +217,14 @@ export function resolveDocs(
     };
   }
 
+  let rules: DocEntry | undefined;
+  const rulesRelative = rulesPath(config);
+  const rulesAbs = path.resolve(rootDir, ...rulesRelative.split("/"));
+  const rulesContent = deps.readTextFile(rulesAbs);
+  if (rulesContent !== undefined) {
+    rules = { kind: "rules", relativePath: rulesRelative, absolutePath: rulesAbs, content: rulesContent };
+  }
+
   const templates = {} as DocsResolution["templates"];
   for (const kind of DOC_KINDS) {
     const overridePath = path.resolve(rootDir, ...`${DOC_TEMPLATES_DIR}/${kind}.md`.split("/"));
@@ -221,6 +238,9 @@ export function resolveDocs(
   const result: DocsResolution = { config, design, spec, templates, diagnostics };
   if (handoff !== undefined) {
     result.handoff = handoff;
+  }
+  if (rules !== undefined) {
+    result.rules = rules;
   }
   return result;
 }
@@ -288,6 +308,16 @@ function testsTask(entry: DocEntry): string {
     return `設計書 ${entry.relativePath} のテストは、ユーザーが承認した後に変わりました(${entry.testsChange})。<flow> の対応表を見て、足りないテスト・手順を足し、変わったテストが業務ルール・場面のとおりかを確かめてください。実装のコードは変えません。`;
   }
   return `設計書 ${entry.relativePath} の業務ルール(R-n)と操作の場面(S-n)のうち、確かめ方が自動のものにテストを、DB のものに動作検証の手順(verify.md)を書く。テストの名前と手順の見出しの先頭に ID を付ける。実装のコードは変えない(テストをユーザーが承認してから、実装の段で書きます)。`;
+}
+
+/** 記録の段の既定タスク */
+function recordTask(entry: DocEntry, specPath: string): string {
+  return `設計書 ${entry.relativePath} の実装はテストが通り、ユーザーが記録の段に進めました。業務ルール(例を含む)と操作の場面を同じ ID と例の番号のまま仕様書(${specPath})へ移し、テストの章に ID ごとのテスト・確認の項目を、対象ファイルの章にこの機能を実装したファイルを書き、<flow> の「文書の検査」の指摘を直し、引継ぎ書を書き直す。文書だけを変え、コードとテストは変えない。`;
+}
+
+/** 設計書と同じファイル名の仕様書のパス */
+function specPathFor(docs: DocsResolution, design: DocEntry): string {
+  return `${docs.config.spec}/${path.posix.basename(design.relativePath)}`;
 }
 
 /**
@@ -361,11 +391,45 @@ export function decideMode(
       },
     };
   }
+  // 記録の段: 実装の済んだ設計書の業務ルール・場面を仕様書へ移す (--design で設計書を選べる)
+  const recording = docs.design.filter((d) => d.stage === "record");
+  const autoRecord =
+    explicit === undefined &&
+    drafts.length === 0 &&
+    testing.length === 0 &&
+    (designTarget === undefined ? recording.length > 0 : designTarget.entry?.stage === "record");
+  if (explicit === "record" || autoRecord) {
+    const candidates = designTarget?.entry !== undefined ? [designTarget.entry] : recording;
+    if (designTarget !== undefined && designTarget.entry === undefined) {
+      return { kind: "error", message: `--design の設計書が見つかりません: ${input.designArg ?? ""}` };
+    }
+    const entry = candidates.length === 1 ? candidates[0] : undefined;
+    if (entry === undefined || entry.stage !== "record") {
+      const why =
+        candidates.length > 1
+          ? `記録の段の設計書が複数あります。--design <名前> で対象を指定してください: ${candidates.map((d) => d.relativePath).join(", ")}`
+          : entry === undefined
+            ? `記録の段の設計書がありません(実装の段でテストが通ったら ${FLOW_COMMAND} next で記録の段に進めます)`
+            : entry.stage === undefined
+              ? `${entry.relativePath} には業務ルール・場面の ID がないため、記録の段はありません`
+              : `${entry.relativePath} は${STAGE_LABELS[entry.stage]}の段です(記録の段は、実装の段でテストが通ってから ${FLOW_COMMAND} next で進めます)`;
+      return { kind: "error", message: why };
+    }
+    return {
+      kind: "decided",
+      decision: {
+        mode: "record",
+        reason: `${explicit === "record" ? "指定" : "自動"}: ${entry.relativePath} が記録の段`,
+        currentDesign: entry,
+        defaultTask: recordTask(entry, specPathFor(docs, entry)),
+      },
+    };
+  }
   if (explicit !== undefined && explicit !== "design") {
     if (designTarget !== undefined) {
       return {
         kind: "error",
-        message: `--design は --mode design / tests(または --mode 省略)でのみ使えます。`,
+        message: `--design は --mode design / tests / record(または --mode 省略)でのみ使えます。`,
       };
     }
     const decision: ModeDecision = {
@@ -417,14 +481,18 @@ export function decideMode(
       },
     };
   }
-  if (docs.design.length === 0 || wantsDesign) {
+  // 開発の流れの設計書がすべて完了した (記録まで済んだ) ら、次は新しい設計書から
+  const allDone = docs.design.length > 0 && docs.design.every((d) => d.stage === "done");
+  if (docs.design.length === 0 || wantsDesign || allDone) {
     return {
       kind: "decided",
       decision: {
         mode: "design",
         reason: wantsDesign
           ? "指定: 新しい設計書を作成"
-          : "自動: 設計書がないため新規作成",
+          : allDone
+            ? "自動: 設計書がすべて完了したため新規作成(小さな修正は --quick)"
+            : "自動: 設計書がないため新規作成",
         defaultTask: designTask(undefined, undefined),
       },
     };
@@ -454,14 +522,32 @@ const SPEC_MISSING_TASK =
 export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): string[] {
   // テストの段は文書を作らない (仕様書・引継ぎ書は実装の段で)
   if (mode === "tests") return [];
+  // プロジェクトの決まりは、設計の始めと記録の段で作ってもらう (いつもの実装の回答には混ぜない)
+  const rulesNote =
+    docs.rules === undefined && (mode === "design" || mode === "record")
+      ? [
+          `プロジェクトの決まり(kind="rules")はまだありません。${mode === "design" ? "設計確定のとき" : "この回答"}の changes.md で ${rulesPath(docs.config)} を <template kind="rules"> の章立てで create してください(パックのコードと設定から読み取れる事実だけ。分からない章は「未確認」)。`,
+        ]
+      : [];
   if (mode === "design") {
     // 設計中は仕様書の初版を「設計確定時」に作る。ただし既存機能の改修なら、
     // 設計書より先に改修対象の現状の仕様書(as-is)を起こしてもらう
     return docs.spec.length === 0
       ? [
           `仕様書(kind="spec")はまだありません。依頼が既存の画面・機能の改修なら、設計書より先に、改修対象の画面・機能に限った現状の仕様書(as-is)を ${docs.config.spec}/<画面名>.md として <template kind="spec"> の章立てで create してください(コードから読み取れる振る舞いのみ。不明は「未確認」)。新規の画面・機能なら設計確定時に初版を作ります。`,
+          ...rulesNote,
         ]
-      : [];
+      : rulesNote;
+  }
+  if (mode === "record") {
+    const notes: string[] = [];
+    if (docs.spec.length === 0) {
+      notes.push(`仕様書(kind="spec")はまだありません。この回答で <template kind="spec"> の章立てで create してください。`);
+    }
+    if (docs.handoff === undefined) {
+      notes.push(`引継ぎ書(kind="handoff")はまだありません。この回答で ${docs.config.handoff} を create してください。`);
+    }
+    return [...notes, ...rulesNote];
   }
   const notes: string[] = [];
   if (docs.spec.length === 0) {
@@ -504,26 +590,44 @@ function renderDoc(entry: DocEntry, transform: (text: string) => string): string
   return `<doc ${attrs.join(" ")}>\n${body}\n</doc>`;
 }
 
-/** パックに入れる文書(全文書)。design → spec → handoff の順 */
+/** パックに入れる文書(全文書)。design → spec → rules → handoff の順 */
 export function allDocs(docs: DocsResolution): DocEntry[] {
-  return [...docs.design, ...docs.spec, ...(docs.handoff === undefined ? [] : [docs.handoff])];
+  return [
+    ...docs.design,
+    ...docs.spec,
+    ...(docs.rules === undefined ? [] : [docs.rules]),
+    ...(docs.handoff === undefined ? [] : [docs.handoff]),
+  ];
 }
 
 /**
- * 本文用テキストに入れる文書。design モードは対象の設計書(新規なら空)、
+ * 本文用テキストに入れる文書。プロジェクトの決まり(あれば。どのモードでも)の後に、
+ * design / tests モードは対象の設計書(新規なら空)、record モードは対象の設計書と同じ名前の仕様書と引継ぎ書、
  * それ以外は引継ぎ書(なければ空)。
  */
 export function promptDocs(docs: DocsResolution, decision: ModeDecision): DocEntry[] {
+  const rules = docs.rules === undefined ? [] : [docs.rules];
   if (decision.mode === "design" || decision.mode === "tests") {
-    return decision.currentDesign === undefined ? [] : [decision.currentDesign];
+    return [...rules, ...(decision.currentDesign === undefined ? [] : [decision.currentDesign])];
   }
-  return docs.handoff === undefined ? [] : [docs.handoff];
+  if (decision.mode === "record" && decision.currentDesign !== undefined) {
+    const specPath = specPathFor(docs, decision.currentDesign);
+    const spec = docs.spec.find((s) => s.relativePath.toLowerCase() === specPath.toLowerCase());
+    return [...rules, decision.currentDesign, ...(spec === undefined ? [] : [spec]), ...(docs.handoff === undefined ? [] : [docs.handoff])];
+  }
+  return [...rules, ...(docs.handoff === undefined ? [] : [docs.handoff])];
 }
 
-/** 本文用テキストに入れるひな型の種別。design モードは design + spec、tests モードはなし、他は handoff + spec */
-export function promptTemplateKinds(mode: ProcedureMode): DocKind[] {
+/**
+ * 本文用テキストに入れるひな型の種別。design モードは design + spec、tests モードはなし、record モードは spec + handoff、
+ * 他は handoff + spec。design / record モードで決まり(RULES.md)が無ければ rules も
+ */
+export function promptTemplateKinds(mode: ProcedureMode, docs?: DocsResolution): DocKind[] {
   if (mode === "tests") return [];
-  return mode === "design" ? ["design", "spec"] : ["handoff", "spec"];
+  const rules: DocKind[] = docs !== undefined && docs.rules === undefined && (mode === "design" || mode === "record") ? ["rules"] : [];
+  if (mode === "design") return ["design", "spec", ...rules];
+  if (mode === "record") return ["spec", "handoff", ...rules];
+  return ["handoff", "spec"];
 }
 
 /**
@@ -536,11 +640,11 @@ export function renderDocsBlock(
   notes: readonly string[] = [],
 ): string {
   const header = [
-    "プロジェクトの文書(docs/)。kind: design = 設計書(開発の進め方)、spec = 仕様書(実装済みの振る舞いの正本)、handoff = 引継ぎ書(前のチャットからの申し送り)。",
+    `プロジェクトの文書(docs/)。kind: design = 設計書(開発の進め方)、spec = 仕様書(実装済みの振る舞いの正本)、handoff = 引継ぎ書(前のチャットからの申し送り)${entries.some((e) => e.kind === "rules") ? "、rules = プロジェクトの決まり(コードとテストが従う決まり)" : ""}。`,
     "文書の更新は changes.md で出す(パスは path 属性)。設計書の status / blocking / deferred は 1 行目の状態行から。",
     ...(entries.some((e) => e.premise !== undefined)
       ? [
-          `設計書の premise は、目的・やらないこと・業務ルール(R-n)・場面(S-n)をユーザーが承認したか(approved = 承認済み / unapproved = 未承認 / changed = 承認の後に変わった。${FLOW_COMMAND} next で承認する)。stage は開発の流れの段(premise = 前提 / tests = テスト / implement = 実装。<flow> を参照)。`,
+          `設計書の premise は、目的・やらないこと・業務ルール(R-n)・場面(S-n)をユーザーが承認したか(approved = 承認済み / unapproved = 未承認 / changed = 承認の後に変わった。${FLOW_COMMAND} next で承認する)。stage は開発の流れの段(premise = 前提 / tests = テスト / implement = 実装 / record = 記録 / done = 完了。<flow> を参照)。`,
         ]
       : []),
     ...notes.map((n) => `- ${n}`),
@@ -578,6 +682,7 @@ export function describeDocs(docs: DocsResolution): string {
     `設計書 ${docs.design.length} 件${designs.length > 0 ? `(${designs.join(", ")})` : ""}`,
     `仕様書 ${docs.spec.length} 件`,
     docs.handoff === undefined ? "引継ぎ書なし" : "引継ぎ書あり",
+    ...(docs.rules === undefined ? [] : ["決まりあり"]),
   ];
   const overridden = DOC_KINDS.filter((k) => docs.templates[k].source === "file");
   if (overridden.length > 0) {

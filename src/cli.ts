@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "verify", "flow", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
+const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
 
 function version(): string {
@@ -38,10 +38,12 @@ Usage:
                         通った後、テストを弱める変更・DB への書き込みなど人が見る所を出して
                         承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ。開発の流れのテストの
                         段では、新しいテストが今のコードで落ちるかを業務ルール・場面の ID ごとに確かめる
-  ${T} flow           設計書ごとの段 (前提 / テスト / 実装)・承認の状態・ID ごとのテスト。flow next で、
-                        前提 (目的・業務ルール R-n・場面 S-n) か、テストの対応表を見て承認し、次の段に
-                        進める。flow back で 1 つ前の段に戻す (承認の後に変われば承認し直すまで前の段。
-                        コミットに Tazuna-Flow:)
+  ${T} flow           設計書ごとの段 (前提 / テスト / 実装 / 記録 / 完了)・承認の状態・ID ごとのテスト。
+                        flow next で、前提 (目的・業務ルール R-n・場面 S-n)、テストの対応表、テストの結果、
+                        仕様書への記録を見て承認し、次の段に進める。flow back で 1 つ前の段に戻す
+                        (承認の後に変われば承認し直すまで前の段。コミットに Tazuna-Flow:)
+  ${T} docs check     docs/ の文書を検査する (ひな型の章・記入指示の残り・大きさ・仕様書の業務ルールと
+                        場面の ID とテストのつながり・対象ファイル)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
 
@@ -115,6 +117,10 @@ export async function main(argv: string[]): Promise<number> {
     case "verify": {
       const { verifyCommand } = await import("./commands/verify.ts");
       return verifyCommand(rest);
+    }
+    case "docs": {
+      const { docsCommand } = await import("./commands/docs.ts");
+      return docsCommand(rest);
     }
     case "flow": {
       const { flowCommand } = await import("./commands/flow.ts");

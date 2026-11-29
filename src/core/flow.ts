@@ -113,8 +113,21 @@ export function splitTableRow(line: string): string[] {
   return cells.map((c) => collapse(c));
 }
 
-const isTableLine = (line: string): boolean => line.trim().startsWith("|");
-const isSeparatorRow = (line: string): boolean => /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line.trim());
+export const isTableLine = (line: string): boolean => line.trim().startsWith("|");
+export const isSeparatorRow = (line: string): boolean => /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(line.trim());
+
+/** 表の最初の列の ID (「R-1」は業務ルール・場面、「R-1 例2」は例。どちらでもなければ null)。** と全角はそろえる */
+export function readIdCell(cell: string): { kind: "item"; id: string } | { kind: "example"; id: string; itemId: string; number: number } | null {
+  const text = cell.replace(/\*\*/g, "").normalize("NFKC").trim();
+  const ex = EXAMPLE_CELL.exec(text);
+  if (ex !== null) {
+    const itemId = `${ex[1]}-${Number.parseInt(ex[2] as string, 10)}`;
+    const number = Number.parseInt(ex[3] as string, 10);
+    return { kind: "example", id: exampleId(itemId, number), itemId, number };
+  }
+  const m = ID_CELL.exec(text);
+  return m === null ? null : { kind: "item", id: `${m[1]}-${Number.parseInt(m[2] as string, 10)}` };
+}
 
 /** HTML コメントとコードブロックを空行に置き換えた行 (行番号は保つ) */
 function visibleLines(content: string): string[] {

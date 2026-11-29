@@ -3,6 +3,7 @@
  *
  * changes.md が変えるファイルを今の段の決まりと比べる。段ごとに changes.md で変えてよいもの:
  *   前提: 文書 (docs/) / テスト: テストのファイル・動作検証の手順 (verify.md)・文書 / 実装: コード・文書 /
+ *   記録 (v0.35.0。業務ルール・場面を仕様書へ移す): 文書だけ (設計書の前提も変えない) / 完了: 実装と同じ /
  *   quick (人が tazuna pack --quick を選んだ小さな変更): すべて
  * 確認用の SQL (checks/*.sql。ashiato query に渡す SELECT だけのもの) はどの段でもよい。
  * 前提 (業務ルール・場面) を変える changes.md は文書だけにする (手順文 v15 の「前提の変更」。人が承認し直す)。
@@ -14,16 +15,18 @@
 import { TOOL_NAME } from "../brand.ts";
 import { isTestPath } from "./verify-flags.ts";
 
-export type FlowStage = "premise" | "tests" | "implement";
+export type FlowStage = "premise" | "tests" | "implement" | "record" | "done";
 /** 当てる前の検査で使う段 (quick は人が選んだ小さな変更で、段を分けない) */
 export type GateStage = FlowStage | "quick";
 
-export const FLOW_STAGES: readonly FlowStage[] = ["premise", "tests", "implement"];
+export const FLOW_STAGES: readonly FlowStage[] = ["premise", "tests", "implement", "record", "done"];
 
 export const STAGE_LABELS: Readonly<Record<GateStage, string>> = {
   premise: "前提",
   tests: "テスト",
   implement: "実装",
+  record: "記録",
+  done: "完了",
   quick: "quick (小さな変更)",
 };
 
@@ -81,6 +84,8 @@ export interface DocsLocations {
   dirs: readonly string[];
   /** 引継ぎ書 (ルート相対) */
   handoff: string;
+  /** プロジェクトの決まり (ルート相対。docs/ の外に置いたとき) */
+  rules?: string;
 }
 
 const lower = (s: string): string => s.toLowerCase();
@@ -90,7 +95,9 @@ export function classifyStagePath(path: string, docs: DocsLocations): PathCatego
   const p = path.replace(/\\/g, "/");
   if (/^checks\/[^/]+\.sql$/i.test(p)) return "check";
   if (/\.verify\.md$/i.test(p)) return "test";
-  if (under(p, "docs") || docs.dirs.some((d) => under(p, d)) || lower(p) === lower(docs.handoff)) return "docs";
+  if (under(p, "docs") || docs.dirs.some((d) => under(p, d)) || lower(p) === lower(docs.handoff) || (docs.rules !== undefined && lower(p) === lower(docs.rules))) {
+    return "docs";
+  }
   return isTestPath(p) ? "test" : "code";
 }
 
@@ -98,6 +105,8 @@ const ALLOWED: Readonly<Record<GateStage, readonly PathCategory[]>> = {
   premise: ["docs", "check"],
   tests: ["docs", "test", "check"],
   implement: ["docs", "code", "check"],
+  record: ["docs", "check"],
+  done: ["docs", "code", "check"],
   quick: ["docs", "test", "check", "code"],
 };
 
@@ -124,7 +133,13 @@ export function checkStage(input: StageCheckInput): StageCheck {
   const allowed = ALLOWED[input.stage];
   const categorized = input.paths.map((path) => ({ path, category: classifyStagePath(path, input.docs) }));
   const outside = categorized.filter((c) => !allowed.includes(c.category));
-  const premiseChanged = (input.premiseChanges ?? []).length > 0 && input.stage !== "quick";
+  // 記録の段は承認した前提を仕様書へ移すだけ (設計書の業務ルール・場面を変えると前提の段に戻ってしまう)
+  if (input.stage === "record") {
+    for (const path of input.premiseChanges ?? []) {
+      if (!outside.some((o) => o.path === path)) outside.push({ path, category: "docs" });
+    }
+  }
+  const premiseChanged = (input.premiseChanges ?? []).length > 0 && input.stage !== "quick" && input.stage !== "record";
   const mixedPremise = premiseChanged
     ? categorized.filter((c) => c.category === "code" || c.category === "test").filter((c) => !outside.some((o) => o.path === c.path))
     : [];
@@ -141,6 +156,13 @@ function outsideReason(stage: GateStage, category: PathCategory): string {
       : "コード。前提をユーザーが承認した後 (テストの段・実装の段) で出します";
   }
   if (stage === "tests") return "テスト以外のコード。テストをユーザーが承認した後の、実装の段で出します";
+  if (stage === "record") {
+    return category === "docs"
+      ? "設計書の業務ルール・場面 (承認した前提)。記録の段では変えずに、仕様書へ同じ ID のまま移します"
+      : category === "test"
+        ? "テストのファイル。記録の段では文書だけを変えます"
+        : "コード。記録の段では文書だけを変えます (実装を直すときはユーザーが実装の段に戻します)";
+  }
   return "テストのファイル。ユーザーが承認したテストは、実装の段では変えられません";
 }
 
@@ -148,6 +170,8 @@ const ALLOWED_TEXT: Readonly<Record<FlowStage, string>> = {
   premise: "設計書などの文書 (docs/) と確認用の SQL (checks/*.sql)",
   tests: "テストのファイル・動作検証の手順 (verify.md)・確認用の SQL (checks/*.sql)・文書 (docs/)",
   implement: "テスト以外のコード・文書 (docs/)・確認用の SQL (checks/*.sql)",
+  record: "文書 (docs/。設計書の業務ルール・場面は除く) と確認用の SQL (checks/*.sql)",
+  done: "テスト以外のコード・文書 (docs/)・確認用の SQL (checks/*.sql)",
 };
 
 const REQUEST_TEXT: Readonly<Record<FlowStage, string>> = {
@@ -156,6 +180,10 @@ const REQUEST_TEXT: Readonly<Record<FlowStage, string>> = {
     "テスト・手順だけの changes.md を出し直してください。テストが呼ぶメソッドや画面の部品がまだ無くても、コードは足さずにテストだけを書きます (実装の段で作ります)。",
   implement:
     "テストのファイルを含めない changes.md を出し直してください。承認済みのテストに誤りがある、またはテストを足す必要があると考えるなら、コードの変更を出さずに、どのテストのどこが・なぜ違うかだけを書いて回答を終えてください (ユーザーがテストの段に戻して直します)。",
+  record:
+    "仕様書・引継ぎ書など文書だけの changes.md を出し直してください (設計書の業務ルール・場面は変えません)。コードやテスト、承認した前提に直す所が見つかったなら、変更を出さずに、どこが・なぜかだけを書いて回答を終えてください (ユーザーが前の段に戻して直します)。",
+  done:
+    "テストのファイルを含めない changes.md を出し直してください。承認済みのテストを直す必要があると考えるなら、コードの変更を出さずに、どのテストのどこが・なぜ違うかだけを書いて回答を終えてください。",
 };
 
 /** 段の検査で止めたときのレポート (AI に貼る)。純粋関数 */
@@ -168,7 +196,7 @@ export function buildStageReport(input: { stage: FlowStage; design: string | nul
     "## 今の段",
     "",
     `今は「${STAGE_LABELS[stage]}」の段です${where}。この段の changes.md に含めてよいのは、${ALLOWED_TEXT[stage]}です。`,
-    "段はユーザーが承認して進めます (前提 → テスト → 実装)。",
+    "段はユーザーが承認して進めます (前提 → テスト → 実装 → 記録)。",
   ];
   if (check.outside.length > 0) {
     parts.push("", "## この段で変えられないファイル", "");
@@ -210,7 +238,7 @@ export interface ApplyFlowRecord {
   outside: string[];
 }
 
-const GATE_STAGE_VALUES: readonly string[] = ["premise", "tests", "implement", "quick"];
+const GATE_STAGE_VALUES: readonly string[] = ["premise", "tests", "implement", "record", "done", "quick"];
 
 /** manifest の flow を読む (非信頼入力。形が違えば null) */
 export function readApplyFlowRecord(raw: unknown): ApplyFlowRecord | null {

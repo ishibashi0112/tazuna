@@ -38,7 +38,8 @@ import {
   type TaskResolution,
 } from "../pack/procedureFile.ts";
 import { DOC_TEMPLATES_DIR } from "../pack/assets/docTemplates.ts";
-import { attachPremises, chooseStage, renderFlowBlock } from "./flow.ts";
+import { attachPremises, chooseStage, docsIssuesForDesign, implementReady, renderFlowBlock } from "./flow.ts";
+import { describeDocsCounts } from "../core/docs-check.ts";
 import { STAGE_LABELS, type GateStage } from "../core/flow-gate.ts";
 import { describeCoverageCounts } from "../core/flow-tests.ts";
 import { recordFlowSession } from "../infra/flow.ts";
@@ -103,11 +104,12 @@ export const PACK_USAGE = `使い方:
       --no-instruction  規約文(<instruction>)を出さない
       --task <file|text>  依頼内容を <task> として同梱する。ファイルが存在すれば
                         読み込み、なければ文字列として扱う
-      --mode <full|plan|implement|design|tests>
+      --mode <full|plan|implement|design|tests|record>
                         作業手順(<procedure>)のモード(既定: full。docs 連携時は
-                        文書の状態と開発の流れの段から自動選択。tests はテストの段)
+                        文書の状態と開発の流れの段から自動選択。tests はテストの段、
+                        record は記録の段 (業務ルール・場面を仕様書へ移す))
       --design <名前|file>
-                        design / tests モードで対象の設計書を指定
+                        design / tests / record モードで対象の設計書を指定
       --quick           小さな変更として、開発の流れの段 (前提 → テスト → 実装) を
                         分けずにテストと実装を 1 つの changes.md で出させる(--task 必須。
                         次の ${PACK_COMMAND} まで、当てる前の段の検査をしない)
@@ -275,8 +277,8 @@ export function packCommand(argv: string[]): number {
       err("--quick には --task で変更の内容を書いてください(小さな変更として段を分けずに進めた記録になります)。");
       return 1;
     }
-    if (explicitMode === "design" || explicitMode === "tests" || values.design !== undefined) {
-      err("--quick は実装のモード(full / plan / implement)で使います(--mode design / tests・--design とは使えません)。");
+    if (explicitMode === "design" || explicitMode === "tests" || explicitMode === "record" || values.design !== undefined) {
+      err("--quick は実装のモード(full / plan / implement)で使います(--mode design / tests / record・--design とは使えません)。");
       return 1;
     }
   }
@@ -545,6 +547,8 @@ export function packCommand(argv: string[]): number {
             ? `テスト: ${name} はテストの段です (${describeCoverageCounts(design.coverage)})。AI がテスト・手順を書き、${FLOW_COMMAND} next で承認すると実装 (full) になります`
             : `テスト: ${name} のテスト・手順はそろっています。${FLOW_COMMAND} next で一覧を確かめて承認すると、次のパックから実装 (full) になります`,
         );
+      } else if (design.stage === "implement" && implementReady(rootDir, design).ready && design.coverage.rows.some((r) => r.kinds.includes("auto"))) {
+        err(`実装: ${name} の承認したテストはすべて通りました。${FLOW_COMMAND} next で実装を済みにすると、次のパックから記録の段 (仕様書へ ID のまま移す) になります`);
       }
     }
     // --quick: 段を分けずにテストと実装を 1 つの changes.md で (次のパックまで当てる前の段の検査をしない)
@@ -564,7 +568,12 @@ export function packCommand(argv: string[]): number {
       const current = decided.decision.currentDesign;
       const chosen = chooseStage(flow.designs, current === undefined ? null : current.relativePath, values.quick);
       flowStage = chosen.stage;
-      const block = renderFlowBlock(flow.designs, chosen.stage, chosen.design);
+      const docsIssues =
+        chosen.stage === "record" && chosen.design !== null
+          ? docsIssuesForDesign(rootDir, { docs, designs: flow.designs, refs: flow.refs }, chosen.design)
+          : null;
+      if (docsIssues !== null) err(`文書の検査: ${describeDocsCounts(docsIssues)} (<flow> に載せます)`);
+      const block = renderFlowBlock(flow.designs, chosen.stage, chosen.design, docsIssues);
       flowBlock = values["no-mask"] ? block : maskCredentials(block, { vbSource: false, strict }).content;
       err(`開発の流れ: ${STAGE_LABELS[chosen.stage]}の段${chosen.design === null ? "" : ` (${path.posix.basename(chosen.design.entry.relativePath)})`}`);
       // 当てる前の段の検査が、このパックの設計書と quick を使う (changes.md は状態ディレクトリを変えられない)
@@ -589,8 +598,8 @@ export function packCommand(argv: string[]): number {
             transform: (text: string) => maskCredentials(text, { vbSource: false, strict }).content,
           }),
     };
-  } else if (explicitMode === "design" || explicitMode === "tests" || values.design !== undefined) {
-    err(`--mode design / tests / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
+  } else if (explicitMode === "design" || explicitMode === "tests" || explicitMode === "record" || values.design !== undefined) {
+    err(`--mode design / tests / record / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
     return 1;
   }
   err(`モード: ${mode}(${modeReason})`);

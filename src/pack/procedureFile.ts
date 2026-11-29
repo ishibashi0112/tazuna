@@ -390,10 +390,10 @@ export function buildPromptText(
   }
   if (tail.docs !== undefined) {
     const docs = promptDocs(tail.docs.docs, tail.docs.decision);
-    const kinds = promptTemplateKinds(tail.docs.decision.mode);
+    const kinds = promptTemplateKinds(tail.docs.decision.mode, tail.docs.docs);
     header.push(
       docs.length > 0
-        ? `添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書)があります。このうち今回の作業で読む・更新する文書を以下の <docs> に再掲します(内容は添付と同じ)。`
+        ? `添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書${tail.docs.docs.rules === undefined ? "" : " / 決まり"})があります。このうち今回の作業で読む・更新する文書を以下の <docs> に再掲します(内容は添付と同じ)。`
         : "添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書)があります(まだない場合は空です)。",
       ...(kinds.length > 0 ? [`続く <templates> は文書のひな型です。`] : []),
     );

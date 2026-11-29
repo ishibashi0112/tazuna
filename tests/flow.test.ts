@@ -164,6 +164,7 @@ function docsWith(entries: Array<Partial<DocEntry> & { relativePath: string; con
       design: { content: "", source: "builtin" },
       spec: { content: "", source: "builtin" },
       handoff: { content: "", source: "builtin" },
+      rules: { content: "", source: "builtin" },
     },
     diagnostics: [],
   };
@@ -222,7 +223,7 @@ describe("watch の n (前提の承認)", () => {
   it("n Enter は flow。一覧と案内の行は docs/ 連携があるときだけ n を出す", () => {
     expect(interpretWatchInput(["n"])).toEqual({ kind: "command", command: "flow" });
     expect(interpretWatchInput(["Ｎ"])).toEqual({ kind: "command", command: "flow" });
-    expect(describeWatchKeys({ build: false, flow: true }).join("\n")).toContain("n  前提かテストを承認して次の段に進める");
+    expect(describeWatchKeys({ build: false, flow: true }).join("\n")).toContain("n  承認して次の段に進める (tazuna flow next と同じ。前提・テストの一覧、テストの結果、仕様書への記録を見て y Enter)");
     expect(describeWatchKeys({ build: false }).join("\n")).not.toContain("前提");
     expect(describeWatchGuide({ keys: true, build: false, flow: true })).toContain("n 承認して次の段へ / ");
   });
@@ -377,7 +378,7 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
       verifyAvailable: false,
       writeClipboard: () => ({ ok: true }),
     });
-    await waitFor(() => text().includes("n  前提かテストを承認して次の段に進める"), "keys");
+    await waitFor(() => text().includes("n  承認して次の段に進める"), "keys");
     writeFileSync(
       join(downloads, "changes.md"),
       doc(
