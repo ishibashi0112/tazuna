@@ -11,11 +11,20 @@
  * 業務ルールの例 (v0.34.0、段階 2c): 最初の列が「R-1 例2」の形の行は、その業務ルールの具体的な値の例
  * (入力・状況 → 期待する結果)。人は例を読んで、ルールの読み違い (以上か超えるか など) に気づく。例も前提に入り、
  * テストは例ごとに書く (flow-tests.ts)。例の無い設計書の指紋は 0.33.0 までと同じ
+ *
+ * 区分 (v0.39.0、段階 4「途中からの導入」): 「区分」の列があれば、行ごとに 新規 (これから作る)・変更 (今の振る舞いを変える)・
+ * 現状 (今の振る舞いを変えずに守る) を読む。現状の行のテストは、テストの段で今のコードで通るのが正しい (flow-results.ts)。
+ * 列の無い設計書は今までと同じ (どの行も新規と同じ扱い)
  * ファイル I/O はしない (状態の読み書きは infra/flow.ts)
  */
 import { createHash } from "node:crypto";
 
 export type PremiseKind = "rule" | "scenario";
+
+/** 区分の列の値。新規 = これから作る、変更 = 今の振る舞いを変える、現状 = 今の振る舞いを変えずに守る */
+export type ItemOrigin = "new" | "change" | "as-is";
+
+export const ITEM_ORIGIN_LABELS: Readonly<Record<ItemOrigin, string>> = { new: "新規", change: "変更", "as-is": "現状" };
 
 export interface PremiseField {
   /** 表の見出し (例: 期待する結果) */
@@ -33,9 +42,14 @@ export interface PremiseItem {
   check: string | null;
   /** やめたもの (どれかの列が「廃止」で始まる) */
   retired: boolean;
+  /** 区分 (列が無い・空・読めなければ null = 新規と同じ扱い) */
+  origin: ItemOrigin | null;
   /** 設計書の行番号 (1 から) */
   line: number;
 }
+
+/** 今の振る舞いを変えずに守る行 (区分が現状)。テストの段では、今のコードでテストが通るのが正しい */
+export const isAsIs = (item: Pick<PremiseItem, "origin" | "retired">): boolean => item.origin === "as-is" && !item.retired;
 
 export interface PremiseProblem {
   severity: "error" | "warning";
@@ -83,6 +97,19 @@ export const exampleId = (itemId: string, number: number): string => `${itemId} 
 const PLACEHOLDER = /<[^<>\n]*[^\x00-\x7f][^<>\n]*>/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 /** 「### 1-1. 目的」「## 目的」(「目的と責務」は含まない) */
+/** 「区分」の列 (確かめ方と同じく、業務ルールの文には数えない) */
+export const isOriginField = (name: string): boolean => name.normalize("NFKC").includes("区分");
+
+/** 区分の列の値を読む。空・廃止は null、読めない値は undefined */
+function readOrigin(value: string): ItemOrigin | null | undefined {
+  const text = value.replace(/\*\*/g, "").normalize("NFKC").trim();
+  if (text === "" || text.startsWith("廃止")) return null;
+  if (text.startsWith("現状")) return "as-is";
+  if (text.startsWith("変更")) return "change";
+  if (text.startsWith("新規") || text.startsWith("追加")) return "new";
+  return undefined;
+}
+
 const PURPOSE_HEADING = /^(?:\d+(?:-\d+)*\.?\s*)?目的\s*$/;
 const OUT_OF_SCOPE_HEADING = /^(?:\d+(?:-\d+)*\.?\s*)?やらないこと/;
 
@@ -224,12 +251,18 @@ export function parsePremise(content: string): Premise {
       if (m === null) continue;
       const id = `${m[1]}-${Number.parseInt(m[2] as string, 10)}`;
       const checkField = fields.find((f) => f.name.includes("確かめ方"));
+      const originField = fields.find((f) => isOriginField(f.name));
+      const origin = originField === undefined ? null : readOrigin(originField.value);
+      if (origin === undefined) {
+        problems.push({ severity: "warning", message: `${id} (${j + 1} 行目) の区分「${originField?.value ?? ""}」が読めません (新規 / 変更 / 現状 のどれか。読めない行は新規として扱います)` });
+      }
       items.push({
         id,
         kind: m[1] === "R" ? "rule" : "scenario",
         fields,
         check: checkField === undefined ? null : checkField.value,
         retired: fields.some((f) => f.value.startsWith("廃止")),
+        origin: origin ?? null,
         line: j + 1,
       });
     }
@@ -243,7 +276,7 @@ export function parsePremise(content: string): Premise {
     } else {
       seen.set(item.id, item.line);
     }
-    const body = item.fields.filter((f) => !f.name.includes("確かめ方"));
+    const body = item.fields.filter((f) => !f.name.includes("確かめ方") && !isOriginField(f.name));
     if (body.every((f) => f.value === "")) {
       problems.push({ severity: "error", message: `${item.id} (${item.line} 行目) の中身が空です` });
     } else if (item.fields.some((f) => PLACEHOLDER.test(f.value))) {
@@ -313,7 +346,7 @@ function exampleProblems(items: readonly PremiseItem[], examples: readonly Premi
   for (const rule of rules) {
     const mine = live(rule.id);
     if (mine.length === 0) continue;
-    const ruleText = rule.fields.filter((f) => !f.name.includes("確かめ方")).map((f) => f.value).join(" ");
+    const ruleText = rule.fields.filter((f) => !f.name.includes("確かめ方") && !isOriginField(f.name)).map((f) => f.value).join(" ");
     const exampleNumbers = new Set(mine.flatMap((e) => numbersIn(e.fields.map((f) => f.value).join(" "))));
     const missing = numbersIn(ruleText).filter((n) => !exampleNumbers.has(n));
     if (missing.length > 0) {
@@ -348,12 +381,13 @@ export function premiseFingerprint(premise: Premise): string {
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
-/** 1 行の表示 (承認の一覧・変わった所の比較に使う) */
+/** 1 行の表示 (承認の一覧・変わった所の比較に使う)。区分があれば先頭に「(現状) 」など */
 export function itemText(item: PremiseItem): string {
-  return item.fields
-    .filter((f) => f.value !== "" && !f.name.includes("確かめ方"))
+  const body = item.fields
+    .filter((f) => f.value !== "" && !f.name.includes("確かめ方") && !isOriginField(f.name))
     .map((f, index) => (item.kind === "rule" && index === 0 ? f.value : `${f.name}: ${f.value}`))
     .join(" / ");
+  return item.origin === null || item.retired ? body : `(${ITEM_ORIGIN_LABELS[item.origin]}) ${body}`;
 }
 
 /** 確かめ方の種類 (「自動 (受注のテスト) + DB」→ auto と db)。どれにも当たらなければ空 */
@@ -376,6 +410,8 @@ export interface PremiseCounts {
   checks: Record<CheckKind, number>;
   /** 確かめ方が空・種類の分からないもの (廃止を除く) */
   unchecked: number;
+  /** 区分が現状のもの (廃止を除く) */
+  asIs: number;
 }
 
 export function countPremise(premise: Premise): PremiseCounts {
@@ -386,6 +422,7 @@ export function countPremise(premise: Premise): PremiseCounts {
     retired: 0,
     checks: { auto: 0, db: 0, manual: 0 },
     unchecked: 0,
+    asIs: 0,
   };
   for (const item of premise.items) {
     if (item.retired) {
@@ -394,6 +431,7 @@ export function countPremise(premise: Premise): PremiseCounts {
     }
     if (item.kind === "rule") counts.rules++;
     else counts.scenarios++;
+    if (isAsIs(item)) counts.asIs++;
     const kinds = classifyCheck(item.check);
     if (kinds.length === 0) counts.unchecked++;
     for (const kind of kinds) counts.checks[kind]++;
@@ -409,7 +447,8 @@ export function describeCounts(counts: PremiseCounts): string {
     .map((kind) => `${CHECK_KIND_LABELS[kind]} ${counts.checks[kind]}`);
   if (counts.unchecked > 0) checks.push(`未定 ${counts.unchecked}`);
   const examples = counts.examples > 0 ? ` / 例 ${counts.examples}` : "";
-  return `業務ルール ${counts.rules} / 場面 ${counts.scenarios}${examples}${retired}。確かめ方: ${checks.length === 0 ? "なし" : checks.join("・")}`;
+  const asIs = counts.asIs > 0 ? `。うち現状 (今の振る舞いを守る) ${counts.asIs}` : "";
+  return `業務ルール ${counts.rules} / 場面 ${counts.scenarios}${examples}${retired}${asIs}。確かめ方: ${checks.length === 0 ? "なし" : checks.join("・")}`;
 }
 
 /** 承認したときに残す 1 項目 (後で変わった所を見せるため) */

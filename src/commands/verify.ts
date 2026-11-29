@@ -61,6 +61,7 @@ import {
   buildReportMarkdown,
   buildStepFailureText,
   buildSuccessText,
+  FAILURE_REQUEST,
   formatDuration,
   RECORD_FORMAT,
   recordOutcome,
@@ -68,6 +69,7 @@ import {
   type ReviewedFlag,
   type ReviewRecord,
   type StepRecord,
+  TESTS_STAGE_FAILURE_REQUEST,
   type VerifyRecord,
 } from "../core/verify-report.ts";
 import {
@@ -1091,8 +1093,14 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   const testsMode = summary?.mode === "tests";
   const notRed = summary === null ? [] : [...summary.green, ...summary.none];
   out("");
+  const pinnedNote =
+    summary !== null && summary.asIs > 0 ? `、区分が現状の ID が通る ${summary.pinned.length} / ${summary.asIs}` : "";
   if (record.outcome === "interrupted") {
     outEmphasis("– 検証を中断しました");
+  } else if (testsMode && (summary?.misread.length ?? 0) > 0) {
+    outEmphasis(
+      `✗ テストの段: 区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで落ちました (${summary?.misread.join(", ") ?? ""})。現状のテストは今のコードで通るはずです (テストか前提の読み違い)`,
+    );
   } else if (testsMode && notRed.length > 0 && (record.outcome === "passed" || flow?.expectedRed === true)) {
     outEmphasis(`! テストの段: 今のコードで落ちない ID があります (${notRed.join(", ")})。落ちた ID ${summary?.red ?? 0} / ${summary?.checked ?? 0}`);
   } else if (testsMode && (summary?.blocked.length ?? 0) > 0) {
@@ -1100,7 +1108,10 @@ export async function runVerify(root: string, rootOption: string | undefined, op
       `✗ テストの段: 検証「${failed?.name ?? ""}」が結果を出す前に失敗したため、テストが今のコードで落ちるかを確かめられませんでした (${summary?.blocked.join(", ") ?? ""})`,
     );
   } else if (testsMode && flow?.expectedRed === true) {
-    outEmphasis(`✓ テストの段: 新しいテストが今のコードで落ちることを確かめました (落ちた ID ${summary?.red ?? 0} / ${summary?.checked ?? 0})`);
+    outEmphasis(`✓ テストの段: 新しいテストが今のコードで落ちることを確かめました (落ちた ID ${summary?.red ?? 0} / ${summary?.checked ?? 0}${pinnedNote})`);
+    out(`  次は ${TOOL_NAME} flow next (watch の画面では n) で、テストの一覧を承認します`);
+  } else if (testsMode && record.outcome === "passed" && summary !== null && summary.checked === 0 && summary.pinned.length > 0) {
+    outEmphasis(`✓ テストの段: 区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで通ることを確かめました (${summary.pinned.length} / ${summary.asIs})`);
     out(`  次は ${TOOL_NAME} flow next (watch の画面では n) で、テストの一覧を承認します`);
   } else if (record.outcome === "passed") {
     outEmphasis(`✓ すべての検証が通りました (${steps.length} つ・${formatDuration(finishedAt.getTime() - startedAt.getTime())})`);
@@ -1123,7 +1134,10 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     // テストの段: 落ちるのが正しい。正しくない失敗 (今までのテストが壊れた・ビルドの失敗) は文面と段の注意、
     // 落ちなかった ID があれば見直しの依頼、すべて落ちたなら何もコピーしない (次は人の承認)
     const redText = buildRedCheckText(flow);
-    const failure = record.outcome === "failed" && !flow.expectedRed ? withNote(failureText) : null;
+    const failure =
+      record.outcome === "failed" && !flow.expectedRed
+        ? withNote(failureText?.replace(FAILURE_REQUEST, TESTS_STAGE_FAILURE_REQUEST) ?? null)
+        : null;
     clip = failure !== null ? { text: failure, kind: "failure" } : redText !== null ? { text: redText, kind: "redcheck" } : null;
   } else if (record.outcome === "passed") {
     clip = { text: buildSuccessText(record), kind: "success" };

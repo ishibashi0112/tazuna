@@ -113,6 +113,11 @@ export const PACK_USAGE = `使い方:
       --quick           小さな変更として、開発の流れの段 (前提 → テスト → 実装) を
                         分けずにテストと実装を 1 つの changes.md で出させる(--task 必須。
                         次の ${PACK_COMMAND} まで、当てる前の段の検査をしない)
+      --adopt <名前|file>
+                        すでにある設計書・画面を開発の流れに乗せる design モード。
+                        業務ルール・場面の ID の無い設計書には §1-4・§1-5 を区分
+                        (新規 / 変更 / 現状) つきで足させ、無い名前なら今の振る舞いを
+                        守る設計書 (区分はすべて現状) を作らせる(設計書だけを出させる)
       --init-docs       docs/ 連携だけを設定する(${INIT_COMMAND} に含まれる)
       --init-config     .sln の無いプロジェクト向けの ${CONFIG_FILE_NAME}
                         (kind: "generic"。拡張子を見て include / exclude を書く)
@@ -230,6 +235,7 @@ export function packCommand(argv: string[]): number {
       "print-prompt": { type: "boolean", default: false },
       "no-clip": { type: "boolean", default: false },
       quick: { type: "boolean", default: false },
+      adopt: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: true,
@@ -271,6 +277,12 @@ export function packCommand(argv: string[]): number {
   if (explicitMode !== "implement" && values.plan !== undefined) {
     err("--plan は --mode implement でのみ使えます。");
     return 1;
+  }
+  if (values.adopt !== undefined) {
+    if (values.quick || values.design !== undefined || (explicitMode !== undefined && explicitMode !== "design")) {
+      err("--adopt は、--quick・--design・design 以外の --mode とは使えません(--adopt が対象の設計書を指定し、design モードで設計書だけを出させます)。");
+      return 1;
+    }
   }
   if (values.quick) {
     if (values.task === undefined) {
@@ -555,6 +567,7 @@ export function packCommand(argv: string[]): number {
     const decided = decideMode(docs, {
       ...(explicitMode === undefined ? (values.quick ? { explicitMode: "full" as const } : {}) : { explicitMode }),
       ...(values.design === undefined ? {} : { designArg: values.design }),
+      ...(values.adopt === undefined ? {} : { explicitMode: "design" as const, designArg: values.adopt, adopt: true }),
     });
     if (decided.kind === "error") {
       err(decided.message);
@@ -566,7 +579,11 @@ export function packCommand(argv: string[]): number {
     const strict = !values["no-strict-mask"];
     if (flow.designs.length > 0) {
       const current = decided.decision.currentDesign;
-      const chosen = chooseStage(flow.designs, current === undefined ? null : current.relativePath, values.quick);
+      // --adopt は前提の段 (設計書だけ) として扱う (ほかの設計書の段で当てる前の検査をしない)
+      const chosen =
+        values.adopt !== undefined
+          ? { stage: "premise" as const, design: flow.designs.find((d) => d.entry.relativePath === current?.relativePath) ?? null }
+          : chooseStage(flow.designs, current === undefined ? null : current.relativePath, values.quick);
       flowStage = chosen.stage;
       const docsIssues =
         chosen.stage === "record" && chosen.design !== null
@@ -598,8 +615,8 @@ export function packCommand(argv: string[]): number {
             transform: (text: string) => maskCredentials(text, { vbSource: false, strict }).content,
           }),
     };
-  } else if (explicitMode === "design" || explicitMode === "tests" || explicitMode === "record" || values.design !== undefined) {
-    err(`--mode design / tests / record / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
+  } else if (explicitMode === "design" || explicitMode === "tests" || explicitMode === "record" || values.design !== undefined || values.adopt !== undefined) {
+    err(`--mode design / tests / record / --design / --adopt には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
     return 1;
   }
   err(`モード: ${mode}(${modeReason})`);
@@ -652,8 +669,10 @@ export function packCommand(argv: string[]): number {
       db: dbSchema === undefined ? false : dbSchema.hasData === true ? "data" : true,
       layout,
       languages: sources.map((source) => source.parseResult.language),
-      // 開発の流れ: 実装の段 (承認済みのテストを変えない) か quick。前提の段・テストの段はモードの本文に書いてある
-      ...(flowStage === "quick"
+      // 開発の流れ: 実装の段 (承認済みのテストを変えない) か quick か adopt。前提の段・テストの段はモードの本文に書いてある
+      ...(values.adopt !== undefined && docs !== undefined
+        ? { flow: "adopt" as const }
+        : flowStage === "quick"
         ? { flow: "quick" as const }
         : flowStage === "implement" && (mode === "full" || mode === "plan" || mode === "implement")
           ? { flow: "implement" as const }

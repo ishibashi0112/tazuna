@@ -20,12 +20,14 @@
  * 承認の後の状態はコミットに Tazuna-Flow: の行で残す (flowTrailerLines。業務ルール・場面の ID のある設計書が
  * 1 つも無いリポジトリでは書かない)
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
-import { blocksStrict, describeDocsCounts, describeDocsIssues, issuesForDesign, type DocsIssue } from "../core/docs-check.ts";
+import { blocksStrict, describeDocsCounts, describeDocsIssues, issuesForDesign, readSpecIds, type DocsIssue } from "../core/docs-check.ts";
+import { parseVerifyConfig, selectSteps } from "../core/verify-config.ts";
+import { readGlobalVerify } from "../infra/config.ts";
 import {
   countPremise,
   describeCounts,
@@ -33,8 +35,11 @@ import {
   diffPremise,
   exampleText,
   flowDesignName,
+  isAsIs,
   isFlowPremise,
+  isOriginField,
   itemText,
+  ITEM_ORIGIN_LABELS,
   parsePremise,
   premiseFingerprint,
   storedItems,
@@ -55,6 +60,7 @@ import {
   type FlowSettings,
   type FlowStage,
   type GateStage,
+  type Strictness,
 } from "../core/flow-gate.ts";
 import {
   buildCoverage,
@@ -523,19 +529,60 @@ export function findRedCheck(root: string, d: FlowDesign): { report: string; che
   return null;
 }
 
-/** 承認に残す確認の結果 (確かめる ID だけ) */
-function redCheckOf(found: { report: string; check: DesignCheck } | null, targets: readonly string[]): RedCheck | null {
+/** 区分が現状の ID (廃止を除く) */
+const asIsIdsOf = (d: FlowDesign): Set<string> => new Set(d.premise.items.filter(isAsIs).map((i) => i.id));
+
+/**
+ * 承認に残す確認の結果 (確かめる ID だけ)。区分が現状か (asIsIds) は、記録したときではなく今の設計書で決める
+ * (同じテストのまま区分だけを変えた設計書で、前の記録の「通る」を読み違えないように)
+ */
+export function redCheckOf(
+  found: { report: string; check: DesignCheck } | null,
+  targets: readonly string[],
+  asIsIds: ReadonlySet<string> = new Set(),
+): RedCheck | null {
   if (found === null) return null;
-  const rows = found.check.rows.filter((r) => targets.includes(r.id));
-  const ids = (v: string): string[] => rows.filter((r) => r.verdict === v).map((r) => r.id);
+  const rows = found.check.rows
+    .filter((r) => targets.includes(r.id))
+    .map((r) => {
+      const passed = r.verdict === "green" || r.verdict === "pinned";
+      const failed = r.verdict === "red" || r.verdict === "misread";
+      if (asIsIds.has(r.id)) return { id: r.id, verdict: passed ? "pinned" : failed ? "misread" : r.verdict };
+      return { id: r.id, verdict: passed ? "green" : failed ? "red" : r.verdict };
+    });
+  const ids = (v: string, asIs: boolean): string[] => rows.filter((r) => r.verdict === v && asIsIds.has(r.id) === asIs).map((r) => r.id);
+  const asIs = rows.filter((r) => asIsIds.has(r.id)).map((r) => r.id);
   return {
     report: found.report,
-    checked: rows.map((r) => r.id),
-    red: ids("red"),
-    green: ids("green"),
-    none: ids("none"),
-    blocked: ids("blocked"),
+    checked: rows.filter((r) => !asIsIds.has(r.id)).map((r) => r.id),
+    red: ids("red", false),
+    green: ids("green", false),
+    none: [...ids("none", false), ...ids("none", true)],
+    blocked: [...ids("blocked", false), ...ids("blocked", true)],
+    ...(asIs.length > 0 ? { asIs, pinned: ids("pinned", true), misread: ids("misread", true) } : {}),
   };
+}
+
+/** 確かめた結果の 1 行 (flow status と承認の画面) */
+/** 今のコードでの確かめの呼び方。区分が現状の ID は落ちるのではなく通るのが正しい */
+function redCheckSubject(targets: readonly string[], asIs: ReadonlySet<string>): string {
+  const asIsCount = targets.filter((id) => asIs.has(id)).length;
+  if (asIsCount === 0) return "新しいテストが今のコードで落ちるか";
+  if (asIsCount === targets.length) return "区分が現状のテストが今のコードで通るか";
+  return "新しいテストが今のコードで落ちるか (区分が現状のテストは通るか)";
+}
+
+function describeRedCheck(check: RedCheck): string {
+  const parts: string[] = [];
+  if (check.checked.length > 0) parts.push(`確かめた ID ${check.checked.length} のうち ${check.red.length} が落ちる`);
+  if (check.green.length > 0) parts.push(`通る ${check.green.join(", ")}`);
+  if (check.asIs !== undefined && check.asIs.length > 0) {
+    parts.push(`区分が現状の ID ${check.asIs.length} のうち ${check.pinned?.length ?? 0} が通る`);
+    if ((check.misread?.length ?? 0) > 0) parts.push(`現状なのに落ちる ${check.misread?.join(", ") ?? ""}`);
+  }
+  if (check.none.length > 0) parts.push(`結果なし ${check.none.join(", ")}`);
+  if (check.blocked.length > 0) parts.push(`確かめられない ${check.blocked.join(", ")}`);
+  return `${parts.join("、")} (レポート ${check.report})`;
 }
 
 /**
@@ -612,8 +659,11 @@ function redToken(d: FlowDesign): string {
   const check = d.testsApproval.redCheck;
   if (check === undefined) return "";
   if (check === null) return " red=unchecked";
-  if (check.checked.length === 0) return "";
-  return ` red=${check.red.length}/${check.checked.length}${check.blocked.length > 0 ? ` blocked=${check.blocked.length}` : ""}`;
+  // 区分が現状の ID は分けて数える (` pinned=3/3`: 現状の 3 つの ID のうち 3 つが今のコードで通った)
+  const asIs = check.asIs ?? [];
+  const pinned = asIs.length > 0 ? ` pinned=${check.pinned?.length ?? 0}/${asIs.length}` : "";
+  if (check.checked.length === 0) return pinned;
+  return ` red=${check.red.length}/${check.checked.length}${check.blocked.length > 0 ? ` blocked=${check.blocked.length}` : ""}${pinned}`;
 }
 
 /**
@@ -723,11 +773,13 @@ function printStatus(lookup: Extract<FlowLookup, { kind: "found" }>, root: strin
     for (const line of describeFlowDesign(design)) out(`  ${line}`);
     const targets = redCheckTargets(design);
     if (targets.length > 0) {
-      const check = redCheckOf(findRedCheck(root, design), targets);
+      const asIs = asIsIdsOf(design);
+      const check = redCheckOf(findRedCheck(root, design), targets, asIs);
+      const subject = redCheckSubject(targets, asIs).replace(/^新しいテストが|^区分が現状のテストが/, "");
       out(
         check === null
-          ? `    今のコードで落ちるか: まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)`
-          : `    今のコードで落ちるか: 確かめた ID ${check.checked.length} のうち ${check.red.length} が落ちる${check.green.length > 0 ? `、通る ${check.green.join(", ")}` : ""}${check.none.length > 0 ? `、結果なし ${check.none.join(", ")}` : ""}${check.blocked.length > 0 ? `、確かめられない ${check.blocked.join(", ")}` : ""} (レポート ${check.report})`,
+          ? `    ${subject}: まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)`
+          : `    ${subject}: ${describeRedCheck(check)}`,
       );
     }
     if (design.stage !== "premise") {
@@ -737,7 +789,9 @@ function printStatus(lookup: Extract<FlowLookup, { kind: "found" }>, root: strin
   }
   const outside = docs.design.filter((entry) => !designs.some((d) => d.entry === entry));
   for (const entry of outside) {
-    out(`  ${basename(entry.relativePath)}  業務ルール・場面の ID なし (状態行だけで扱います。表の最初の列に R-1 / S-1 の ID を振ると、前提を承認して進める流れに入ります)`);
+    out(
+      `  ${basename(entry.relativePath)}  業務ルール・場面の ID なし (状態行だけで扱います。${PACK_COMMAND} --adopt ${fileStemOf(entry.relativePath)} で、区分つきの業務ルール・場面を足して開発の流れに入れられます)`,
+    );
   }
   if (designs.length > 0) {
     const { settings } = readFlowSettings(root);
@@ -818,10 +872,11 @@ export function describePremiseForApproval(design: FlowDesign): string[] {
     lines.push("操作の場面:");
     for (const item of scenarios) {
       // 場面の名前を ID の行に、前提・操作・期待する結果を 1 つずつ下の行に (人が上から読めるように)
-      const body = item.fields.filter((f) => f.value !== "" && !f.name.includes("確かめ方"));
+      const body = item.fields.filter((f) => f.value !== "" && !f.name.includes("確かめ方") && !isOriginField(f.name));
       const [first, ...rest] = body;
       const indent = " ".repeat(item.id.length + 4);
-      lines.push(`${mark(item.id)}${item.id}  ${first?.value ?? ""}${item.check === null ? "" : `  [確かめ方: ${item.check === "" ? "未定" : item.check}]`}`);
+      const origin = item.origin === null || item.retired ? "" : `(${ITEM_ORIGIN_LABELS[item.origin]}) `;
+      lines.push(`${mark(item.id)}${item.id}  ${origin}${first?.value ?? ""}${item.check === null ? "" : `  [確かめ方: ${item.check === "" ? "未定" : item.check}]`}`);
       for (const f of rest) lines.push(`${indent}${f.name}: ${f.value}`);
       pushExamples(item);
     }
@@ -857,7 +912,16 @@ export function describeTestsForApproval(design: FlowDesign, check: DesignCheck 
     for (const line of rest) lines.push(line);
     const result = check?.rows.find((r) => r.id === row.item.id);
     if (result !== undefined && result.auto !== null) {
-      const mark = result.verdict === "red" ? "✓" : result.verdict === "kept" ? "=" : result.verdict === "blocked" ? "?" : "!";
+      const mark =
+        result.verdict === "red" || result.verdict === "pinned"
+          ? "✓"
+          : result.verdict === "misread"
+            ? "✗"
+            : result.verdict === "kept"
+              ? "="
+              : result.verdict === "blocked"
+                ? "?"
+                : "!";
       lines.push(`      今のコードで: ${mark} ${verdictLabel(result)}`);
     }
   }
@@ -1086,21 +1150,37 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
   out("");
   for (const p of warnings) out(`! ${p.message}`);
   if (warnings.length > 0) out("");
-  const redCheck = targets.length === 0 ? undefined : redCheckOf(found, targets);
+  const asIsIds = asIsIdsOf(target);
+  const subject = redCheckSubject(targets, asIsIds);
+  const redCheck = targets.length === 0 ? undefined : redCheckOf(found, targets, asIsIds);
   const green = redCheck?.green ?? [];
   const none = redCheck?.none ?? [];
   const blocked = redCheck?.blocked ?? [];
+  const misread = redCheck?.misread ?? [];
+  const pinned = redCheck?.pinned ?? [];
   if (targets.length > 0 && redCheck === null) {
     if (strictness !== "record") {
       return {
         kind: "error",
-        message: `新しいテストが今のコードで落ちるかを、まだ確かめていません。${TOOL_NAME} verify (watch の画面では v) を走らせてから承認してください (厳しさ: ${STRICTNESS_LABELS[strictness]})`,
+        message: `${subject}を、まだ確かめていません。${TOOL_NAME} verify (watch の画面では v) を走らせてから承認してください (厳しさ: ${STRICTNESS_LABELS[strictness]})`,
       };
     }
-    out(`! 新しいテストが今のコードで落ちるかを、まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)。確かめずに承認すると、コミットに red=unchecked と残ります`);
+    out(`! ${subject}を、まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)。確かめずに承認すると、コミットに red=unchecked と残ります`);
   } else if (redCheck !== null && redCheck !== undefined) {
-    if (green.length === 0 && none.length === 0 && blocked.length === 0) {
-      out(`✓ 新しいテストが今のコードで落ちることを確かめ済みです (落ちた ID ${redCheck.red.length} / ${redCheck.checked.length}、レポート ${redCheck.report})`);
+    if (green.length === 0 && none.length === 0 && blocked.length === 0 && misread.length === 0) {
+      const pinnedNote = (redCheck.asIs?.length ?? 0) > 0 ? `、区分が現状の ID が通る ${pinned.length} / ${redCheck.asIs?.length ?? 0}` : "";
+      out(
+        redCheck.checked.length === 0
+          ? `✓ 区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで通ることを確かめ済みです (${pinned.length} / ${redCheck.asIs?.length ?? 0}、レポート ${redCheck.report})`
+          : `✓ 新しいテストが今のコードで落ちることを確かめ済みです (落ちた ID ${redCheck.red.length} / ${redCheck.checked.length}${pinnedNote}、レポート ${redCheck.report})`,
+      );
+    }
+    if (misread.length > 0) {
+      const message =
+        `区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで落ちています: ${misread.join(", ")} (レポート ${redCheck.report})。` +
+        "現状のテストは今のコードで通るはずなので、テストか前提 (業務ルール・場面・例) が今の振る舞いを読み違えています。verify がコピーした失敗の文面を AI チャットに貼ってください";
+      if (strictness !== "record") return { kind: "error", message: `${message} (厳しさ: ${STRICTNESS_LABELS[strictness]})` };
+      out(`! ${message}`);
     }
     if (green.length > 0) {
       out(
@@ -1128,6 +1208,7 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
     `テストが場面の意味どおりに確かめているか (名前と、必要なら中身) を見て承認してください。承認すると、次の ${PACK_COMMAND} から実装の段 (full) になり、実装の段の changes.md ではこれらのファイルを変えられません`,
   );
   const caveats = [
+    ...(misread.length > 0 ? [`現状なのに今のコードで落ちる ${misread.join(", ")} を含めて`] : []),
     ...(green.length > 0 ? [`${green.join(", ")} を今の振る舞いを守るテストとして`] : []),
     ...(none.length > 0 || blocked.length > 0 ? [`${[...blocked, ...none].join(", ")} は落ちるかを確かめないまま`] : []),
   ];
@@ -1408,23 +1489,34 @@ export function renderFlowBlock(
       lines.push(`前提 (目的・やらないこと・業務ルール・場面) は${d.state === "changed" ? "承認の後に変わり、承認し直すのを待っています" : "まだ承認されていません"}。`);
       continue;
     }
-    lines.push("| ID | 確かめ方 | テスト・手順 |", "|---|---|---|");
+    // 区分の列は、設計書に区分がある (途中から入れた) ときだけ (無い設計書の <flow> は 0.38.0 と同じ)
+    const withOrigin = d.premise.items.some((i) => i.origin !== null && !i.retired);
+    lines.push(withOrigin ? "| ID | 区分 | 確かめ方 | テスト・手順 |" : "| ID | 確かめ方 | テスト・手順 |", withOrigin ? "|---|---|---|---|" : "|---|---|---|");
+    const originCell = (item: PremiseItem): string => (withOrigin ? ` ${item.origin === null ? "" : ITEM_ORIGIN_LABELS[item.origin]} |` : "");
     for (const row of d.coverage.rows) {
       if (row.item.retired) {
-        lines.push(`| ${row.item.id} | 廃止 | |`);
+        lines.push(`| ${row.item.id} |${withOrigin ? " |" : ""} 廃止 | |`);
         continue;
       }
       const refs = [...row.tests, ...row.verifies].map((r) => `${r.path}: ${r.label}`.replace(/\|/g, "\\|"));
       const missing = row.missing.length > 0 ? `(足りない: ${row.missing.map((k) => checkKindsLabel([k])).join("・")})` : "";
       const manual = refs.length === 0 && row.kinds.includes("manual") && row.missing.length === 0 ? "(手動。設計書の行が確認の項目)" : "";
-      lines.push(`| ${row.item.id} | ${checkKindsLabel(row.kinds)} | ${[...refs, missing, manual].filter((s) => s !== "").join("<br>")} |`);
+      lines.push(`| ${row.item.id} |${originCell(row.item)} ${checkKindsLabel(row.kinds)} | ${[...refs, missing, manual].filter((s) => s !== "").join("<br>")} |`);
       // 例ごとの行 (テストの段の AI が、どの例のテストが足りないかを見られるように)
       for (const e of row.examples) {
         const text = exampleText(e.example).replace(/\|/g, "\\|");
         const exampleRefs = e.refs.map((r) => `${r.path}: ${r.label}`.replace(/\|/g, "\\|"));
         const state = e.example.retired ? "廃止" : e.missing ? "(足りない: テスト・手順)" : exampleRefs.length === 0 ? "(手動。例の行が確認の項目)" : "";
-        lines.push(`| ${e.example.id} | ${text} | ${[...exampleRefs, state].filter((x) => x !== "").join("<br>")} |`);
+        lines.push(`| ${e.example.id} |${withOrigin ? " |" : ""} ${text} | ${[...exampleRefs, state].filter((x) => x !== "").join("<br>")} |`);
       }
+    }
+    const asIs = d.premise.items.filter(isAsIs).map((i) => i.id);
+    if (asIs.length > 0 && (d.stage === "tests" || d.stage === "implement")) {
+      lines.push(
+        d.stage === "tests"
+          ? `区分が現状の ID (${asIs.join(", ")}) は、今の振る舞いを変えずに守るものです。テストは今のコードを読んで、今のコードで通るように書きます (新規・変更の ID のテストとは別のファイルに)。`
+          : `区分が現状の ID (${asIs.join(", ")}) は、今の振る舞いを変えずに守るものです。実装の変更でそのテストを落とさないでください。`,
+      );
     }
     if (d.stage !== "tests" && d.coverage.files.length > 0) {
       lines.push(`承認済みのテスト・手順 (${d.stage === "implement" ? "実装の段では変えない" : "変えない"}): ${d.coverage.files.join(", ")}`);
@@ -1446,11 +1538,140 @@ export function renderFlowBlock(
   return `<flow>\n${lines.join("\n")}\n</flow>\n`;
 }
 
+const fileStemOf = (relativePath: string): string => basename(relativePath).replace(/\.md$/i, "");
+
+/** flow adopt に渡すもの (純粋関数 describeAdoption の入力) */
+export interface AdoptionState {
+  designDir: string;
+  /** ID のある設計書 (ファイル名と段) */
+  inFlow: Array<{ name: string; stage: string }>;
+  /** ID の無い設計書 (ファイル名・状態行の status) */
+  outside: Array<{ name: string; status: string | null }>;
+  specDir: string;
+  /** 仕様書 (ファイル名・業務ルール / 場面の ID の数) */
+  specs: Array<{ name: string; ids: number }>;
+  rules: string | null;
+  /** verify の手順 (steps が 0 = PC ごとの設定にこのリポジトリの手順が無い。error は設定を読めなかったとき) */
+  verify: { steps: number; tests: boolean; coverage: boolean; configPath: string; error: string | null };
+  strictness: Strictness;
+}
+
+/**
+ * 途中から開発の流れに入れるときの案内 (tazuna flow adopt)。今の状態と、勧める順。純粋関数
+ * (段階 4。まず記録の厳しさで 2〜4 週間使い、これから変える画面から 1 つずつ --adopt で入れる)
+ */
+export function describeAdoption(s: AdoptionState): string[] {
+  const lines: string[] = ["今の状態:"];
+  const designs = s.inFlow.length + s.outside.length;
+  lines.push(`  設計書 (${s.designDir}/): ${designs === 0 ? "なし" : `${designs} (業務ルール・場面の ID あり ${s.inFlow.length}・なし ${s.outside.length})`}`);
+  for (const d of s.inFlow) lines.push(`    ID あり: ${d.name} (${d.stage}の段)`);
+  for (const d of s.outside) lines.push(`    ID なし: ${d.name}${d.status === null ? "" : ` (${d.status})`}`);
+  const specIds = s.specs.filter((x) => x.ids > 0).length;
+  lines.push(`  仕様書 (${s.specDir}/): ${s.specs.length === 0 ? "なし" : `${s.specs.length} (業務ルール・場面の ID あり ${specIds})`}`);
+  lines.push(`  決まり: ${s.rules ?? "なし (記録の段で AI が作ります)"}`);
+  lines.push(
+    s.verify.steps === 0
+      ? `  検証 (${TOOL_NAME} verify): PC ごとの設定に、このリポジトリの手順がありません${s.verify.error === null ? "" : ` (${s.verify.error})`}`
+      : `  検証 (${TOOL_NAME} verify): 手順 ${s.verify.steps} つ (テストの結果${s.verify.tests ? "あり" : "なし"}・カバレッジ${s.verify.coverage ? "あり" : "なし"})`,
+  );
+  lines.push(`  厳しさ: ${STRICTNESS_LABELS[s.strictness]} (${STRICTNESS_DESCRIPTIONS[s.strictness]})`);
+  lines.push("", "勧める順:");
+  let n = 0;
+  const step = (text: string, ...more: string[]): void => {
+    n++;
+    lines.push(`  ${n}. ${text}`);
+    for (const m of more) lines.push(`     ${m}`);
+  };
+  if (!s.verify.tests) {
+    step(
+      `テストを走らせる検証の手順を、PC ごとの設定 (${s.verify.configPath}) の verify に書きます (テストの結果のファイルを results に)`,
+      "業務ルール・場面のテストが、今のコードで落ちる・通るを ID ごとに確かめるのに使います",
+    );
+  }
+  if (s.strictness === "record") {
+    step(
+      "2〜4 週間は厳しさ「記録」のまま使います (段の外の変更も当てて、コミットの Tazuna-Flow: に残すだけ)",
+      "段の外の変更がどれくらいあるか (outside=N) を見てから、tazuna.config.json の flow.strictness を standard (標準) にします",
+    );
+  }
+  const changeTargets = s.outside.filter((d) => d.status !== null);
+  if (changeTargets.length > 0) {
+    step(
+      "作りかけ・改修中の設計書から 1 つずつ入れます (区分つきの業務ルール・場面を足す design モードのパック):",
+      ...changeTargets.slice(0, 5).map((d) => `${PACK_COMMAND} --adopt ${fileStemOf(d.name)}`),
+      ...(changeTargets.length > 5 ? [`ほか ${changeTargets.length - 5}`] : []),
+      "実装済みの振る舞いは区分「現状」(テストは今のコードで通るのが正しい)、まだのものは「新規」になります",
+    );
+  }
+  step(
+    "設計書の無い画面は、これから変えるときに、先に今の振る舞いを守る設計書を作ります:",
+    `${PACK_COMMAND} --adopt <画面の名前>  (区分はすべて「現状」。テストを承認すれば、その後の改修で壊したときに分かります)`,
+    "全部の画面を一度に入れる必要はありません",
+  );
+  step(
+    `入れた設計書は、いつもどおり ${FLOW_COMMAND} next で前提を承認 → テストの段 → 実装 → 記録 → 完了 と進めます`,
+    "改修の設計書では、変更が触れる今の振る舞いも「現状」の行で書かれます (変更で壊していないかをテストで確かめるため)",
+  );
+  return lines;
+}
+
+/** flow adopt: 今の状態を集める */
+function adoptionState(lookup: Extract<FlowLookup, { kind: "found" }>, root: string): AdoptionState {
+  const { docs, designs } = lookup;
+  const outside = docs.design.filter((entry) => !designs.some((d) => d.entry === entry));
+  let verify: AdoptionState["verify"];
+  let configPath = "";
+  const none = (error: string | null): AdoptionState["verify"] => ({ steps: 0, tests: false, coverage: false, configPath, error });
+  try {
+    const read = readGlobalVerify(root);
+    configPath = read.path;
+    const parsed = parseVerifyConfig(read.raw);
+    if (!parsed.ok) {
+      verify = none(parsed.message);
+    } else {
+      let realRoot = root;
+      try {
+        realRoot = realpathSync(root);
+      } catch {
+        // そのまま比べる
+      }
+      const steps = parsed.config === null ? [] : selectSteps(parsed.config, [root, realRoot], process.platform).steps;
+      verify =
+        steps.length === 0
+          ? none(null)
+          : {
+              steps: steps.length,
+              tests: steps.some((st) => st.kind === "command" && st.results !== null),
+              coverage: steps.some((st) => st.kind === "command" && st.coverage.length > 0),
+              configPath,
+              error: null,
+            };
+    }
+  } catch (e) {
+    verify = none(e instanceof Error ? e.message : String(e));
+  }
+  return {
+    designDir: docs.config.design,
+    inFlow: designs.map((d) => ({ name: basename(d.entry.relativePath), stage: STAGE_LABELS[d.stage] })),
+    outside: outside.map((entry) => ({ name: basename(entry.relativePath), status: entry.status?.status ?? null })),
+    specDir: docs.config.spec,
+    specs: docs.spec.map((entry) => {
+      const ids = readSpecIds(entry.relativePath, entry.content);
+      return { name: basename(entry.relativePath), ids: ids.items.length };
+    }),
+    rules: docs.rules?.relativePath ?? null,
+    verify,
+    strictness: readFlowSettings(root).settings.strictness,
+  };
+}
+
 const HELP = `使い方:
   ${FLOW_COMMAND} [status]            設計書ごとの段 (前提 / テスト / 実装 / 記録 / 完了)、承認の状態、ID ごとのテスト・手順
   ${FLOW_COMMAND} next [<設計書>]      承認を待っているもの (前提の一覧、テストの一覧、テストの結果、仕様書への記録) を見せ、
                                     y で承認して次の段に進める (watch の画面では n Enter)
   ${FLOW_COMMAND} back [<設計書>]      1 つ前の段に戻す (その段より後の承認を取り消す)
+  ${FLOW_COMMAND} adopt               すでにあるプロジェクトに途中から入れるときの、今の状態と勧める順
+                                    (設計書・仕様書・決まり・検証の手順・厳しさ)
 オプション:
   --root <dir>   プロジェクトのルート (既定はカレントから探す)
 段の外の変更を止めるには、tazuna.config.json に "flow": { "strictness": "standard" } と書きます (既定は記録だけ)。
@@ -1485,6 +1706,22 @@ export async function flowCommand(argv: string[]): Promise<number> {
     }
     return printStatus(lookup, root);
   }
+  if (sub === "adopt") {
+    if (rest.length > 0) {
+      err(HELP);
+      return 1;
+    }
+    const lookup = lookupFlow(root);
+    if (lookup.kind === "no-docs") {
+      err(`${TOOL_NAME}: ${lookup.message}`);
+      return 1;
+    }
+    for (const warning of lookup.warnings) err(`${TOOL_NAME}: ${warning}`);
+    out(`途中から開発の流れに入れる (${FLOW_COMMAND} adopt)`);
+    out("");
+    for (const line of describeAdoption(adoptionState(lookup, root))) out(line);
+    return 0;
+  }
   if (sub === "next" || sub === "back") {
     if (rest.length > 1) {
       err(HELP);
@@ -1498,7 +1735,7 @@ export async function flowCommand(argv: string[]): Promise<number> {
     }
     return result.kind === "declined" ? 1 : 0;
   }
-  err(`${TOOL_NAME}: ${FLOW_COMMAND} のサブコマンドは status / next / back です: ${sub}`);
+  err(`${TOOL_NAME}: ${FLOW_COMMAND} のサブコマンドは status / next / back / adopt です: ${sub}`);
   err(HELP);
   return 1;
 }

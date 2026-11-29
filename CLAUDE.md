@@ -459,8 +459,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0、段階 3c (変えた行がテストで動いたか) は v0.38.0 (下記)。
-  段階 4 (途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0、段階 3c (変えた行がテストで動いたか) は v0.38.0、段階 4 (途中からの導入・区分) は v0.39.0 (下記)): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
   コードブロックの中は読まない)、前提 = 目的 (§1-1)・やらないこと (§1-2)・その行。指紋 (premiseFingerprint) は空白・空行・表の
@@ -662,6 +661,42 @@ npm の tazuna は 2026-11-01 時点で空き。
   テストの通る余計な振る舞いを別の行に足した 8 通りはすべて挙げ、見つけない形 4 通り) は /mnt/project-files/flow-3c-eval/ (設計書 §17 の 2026-11-29)。
   ツールの実際の出力 (node・vitest の lcov / Clover・coverage.py の Cobertura / lcov・coverlet の VB.NET・Go) は tests/fixtures/coverage/。
   JaCoCo は書式の説明から作ったもの。.NET Framework の VB (OpenCover / AltCover) は未確認。手順文は変えていない。テストは tests/coverage.test.ts
+- 開発の流れ・途中からの導入 (v0.39.0 / 2026-11-29、設計の段階 4): ①**区分** (core/flow.ts の ItemOrigin。ひな型 v8 の §1-4・§1-5 の
+  「区分」の列。見出しに「区分」を含む列を NFKC で読み、値の先頭が 現状 → as-is・変更 → change・新規 / 追加 → new、空・廃止 → null、
+  ほかは警告して null)。PremiseItem.origin、isAsIs (現状で廃止でない)。区分の列は業務ルールの文に数えない (isOriginField。docs-check の
+  shortText・承認の画面の場面の行・例の値の確かめも)。itemText は区分があれば先頭に「(現状) 」など (**列の無い設計書の表示・指紋は
+  0.38.0 と同じ**。列があれば区分も指紋に入る = 区分を変えれば承認し直す)。describeCounts に「うち現状 N」
+  ②**判定** (core/flow-results.ts): テストの段の現状の ID は、通れば pinned (正しい: 今の振る舞いを固定した)、落ちれば misread
+  (テストか前提の読み違い。ファイルごとの失敗も misread で、落ちるはずのテストと別のファイルに分けさせる)、結果なし・blocked は今までどおり。
+  CheckRow.asIs。misread は ID に結びつかない失敗に数えず (attributable)、expectedRed にもしない。summarizeFlow の checked は現状を除き、
+  asIs・pinned・misread を足す。stageFailureNote は現状があれば「現状の ID は通るのが正しい」、misread があれば 3 つの直し方
+  (今のコードに合わせてテストだけ / 別のファイルへ / 前提が違えば答えるだけ)。buildRedCheckText は現状の結果なしだけを入れる
+  (pinned は入れない)。実装の段は区分によらず ok / ng
+  ③**承認と記録** (commands/flow.ts): redCheckOf(found, targets, asIsIds) は**今の設計書の区分で**分ける (同じテストのまま区分だけを
+  変えた設計書で、前の記録の「通る」を読み違えない)。RedCheck に asIs / pinned / misread (現状の ID があるときだけ。infra/flow.ts は
+  形が違えば外す)。misread が残れば標準・厳格はテストを承認しない (記録は警告して問いに「現状なのに今のコードで落ちる …を含めて」)。
+  Tazuna-Flow の ` red=R/N` の分母は現状を除き、` pinned=P/M` を足す (すべて現状なら pinned だけ)。verify の端末 (misread の ✗・すべて現状が
+  通った ✓)・watch の v のタイトル (tests-pinned)・flow status / 承認の画面の 1 行 (describeRedCheck)。`<flow>` は区分のある設計書だけ
+  区分の列と、テスト・実装の段の「区分が現状の ID は…」の 1 行
+  ④**pack --adopt <名前>** (pack.ts + docs.ts の decideMode の adopt): design モード。ID の無い設計書なら currentDesign (adoptTask:
+  区分つきの §1-4・§1-5 を足す)、無い名前なら newDesignPath (今の振る舞いを守る設計書。区分はすべて現状)、ID のある設計書は断る
+  (--mode design --design を案内)。--quick・--design・design 以外の --mode とは使えない。`<flow>` の段は前提 (ほかの設計書の段で検査しない)。
+  手順文の {{FLOW_SECTIONS}} に adopt の節 (設計書だけ。仕様書・引継ぎ書も作らない。実装済みかはパックのコードで確かめ、確かめられなければ新規 +
+  確認事項。不具合に見えても現状のまま書いて確認事項に)
+  ⑤**手順文 v20**: design の本文に区分の付け方 (改修では、変更が触れる・壊してはいけない今の振る舞いを現状の行で。値も今のコードでそうなるもの)、
+  tests に現状の ID のテスト (今のコードで通るように・新規・変更と別のファイル・既存のテストは中身を変えずに名前に ID)、record に「区分の列は仕様書に
+  移さない」。docs/ 連携の無い本文は版数の行だけ
+  ⑥**tazuna flow adopt** (describeAdoption は純粋): 設計書 (ID あり / なし)・仕様書の ID・決まり・PC ごとの設定の verify (手順の数・results・coverage。
+  readGlobalVerify + parseVerifyConfig + selectSteps。commands/verify.ts は flow.ts を import するので使わない)・厳しさを出し、勧める順 (検証の手順を書く →
+  2〜4 週間は記録 → ID の無い設計書ごとに --adopt → 設計書の無い画面は変えるときに --adopt)。flow status の ID の無い設計書の行も --adopt を案内。
+  ⑦**AI 役の確かめで直したもの**: 結果の名前の ID は、入れ子のスイートの名前のうちテストの名前に近い方から ID のある最初の部分だけ
+  (core/flow-tests.ts の caseIdsInName。describe「S-4 〜 S-6」の中の S-5 の失敗が S-4・S-6 にも数えられ、今のコードで通る S-6 を「落ちる」と出した。
+  0.33.0 から)。テストの段の失敗の文面は末尾の依頼 (verify-report.ts の FAILURE_REQUEST「期待値を今の動きに合わせず実装を直す」) を
+  TESTS_STAGE_FAILURE_REQUEST に替える (現状のテストは今のコードに合わせて直すのが正しく、段の注意と食い違う)。flow status・テストの承認の
+  「今のコードで落ちるか」は、すべて現状なら「通るか」(redCheckSubject)。AI 役での確かめ (改修の設計で v19 は 2 回とも現状の行を書かず、v20 は 3 回とも
+  書いた・--adopt 5 回は設計書だけ・テストの段 5 回で現状の ID がすべて今のコードで通り新規は落ちた・読み違いの 2 通目 4 回はテストの誤りならテストだけ、
+  設計書の誤りなら changes.md なしで食い違いを名指し) は /mnt/project-files/flow-4-eval/ (設計書 §17 の 2026-11-29)。
+  テストは tests/flow-adopt.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -951,6 +986,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   廃止・無い ID を指すコメントを挙げ、verify の報告に足したコメントの割合)。
   v0.38.0: 2026-11-29 開発の流れの段階 3c (verify の手順に coverage を書くと、AI が足した・変えた行のうちどのテストも通らなかった行を人の確認に出す。
   lcov・Cobertura・Clover・JaCoCo・Go。コミットに cov= / nocov=、厳格の flow next は未承認の人の確認が残れば実装を済みにしない)。
+  v0.39.0: 2026-11-29 開発の流れの段階 4 (設計書の業務ルール・場面に区分 (新規・変更・現状)。現状の ID のテストはテストの段でも今のコードで通るのが正しい。
+  `pack --adopt <名前>` で途中から入れる、`tazuna flow adopt` で今の状態と勧める順。手順文 v20・ひな型 v8。コミットに pinned=)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

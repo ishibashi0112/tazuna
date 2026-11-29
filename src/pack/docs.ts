@@ -34,7 +34,7 @@ import {
   RULES_FILE_NAME,
   type DocKind,
 } from "./assets/docTemplates.ts";
-import { FLOW_COMMAND } from "../brand.ts";
+import { FLOW_COMMAND, PACK_COMMAND } from "../brand.ts";
 import { PREMISE_STATE_LABELS, type PremiseStateKind } from "../core/flow.ts";
 import { STAGE_LABELS, type FlowStage } from "../core/flow-gate.ts";
 import type { ProcedureMode } from "./assets/procedure.ts";
@@ -262,6 +262,8 @@ export interface ModeDecisionInput {
   explicitMode?: ProcedureMode | undefined;
   /** --design(設計書のファイル名または新しい設計書の名前) */
   designArg?: string | undefined;
+  /** --adopt (v0.39.0): designArg の設計書を開発の流れに乗せる (design モード) */
+  adopt?: boolean | undefined;
 }
 
 export type ModeDecisionResult =
@@ -300,6 +302,14 @@ function designTask(entry: DocEntry | undefined, newPath: string | undefined): s
   }
   const where = newPath ?? "docs/design/<画面名または機能名>.md";
   return `新しい設計書を作成する(${where})。ユーザーの依頼内容と受領資料をもとに <template kind="design"> の章立てで初版を書き、確認事項を挙げる。`;
+}
+
+/** --adopt の既定タスク (区分の無い設計書に業務ルール・場面を足す / 今の振る舞いを守る設計書を作る) */
+function adoptTask(entry: DocEntry | undefined, newPath: string | undefined): string {
+  if (entry !== undefined) {
+    return `設計書 ${entry.relativePath} を開発の流れに乗せる。すでに決まっていることから §1-4 業務ルール(例を含む)と §1-5 操作の場面の表を、区分(パックのコードに実装済みなら現状、まだなら新規、実装済みの振る舞いを変えるなら変更)・ID・確かめ方つきで足す。設計書だけを変える。`;
+  }
+  return `今の振る舞いを守る設計書を作る(${newPath ?? "docs/design/<画面名または機能名>.md"})。パックのコードから読み取れるこの画面・機能の振る舞いを、§1-4 業務ルール(例を含む)と §1-5 操作の場面に区分「現状」で書き、確かめ方を付ける。設計書だけを作る。`;
 }
 
 /** テストの段の既定タスク */
@@ -342,6 +352,7 @@ export function decideMode(
 
   // --design が指すもの(既存なら継続、なければ新規)
   let designTarget: { entry?: DocEntry; newPath?: string } | undefined;
+  const option = input.adopt === true ? "--adopt" : "--design";
   if (input.designArg !== undefined) {
     const found = findDesign(docs, input.designArg);
     if (found !== undefined) {
@@ -349,10 +360,28 @@ export function decideMode(
     } else {
       const stem = fileStem(toPosix(input.designArg));
       if (stem === "" || stem.includes("/")) {
-        return { kind: "error", message: `--design の名前が不正です: ${input.designArg}` };
+        return { kind: "error", message: `${option} の名前が不正です: ${input.designArg}` };
       }
       designTarget = { newPath: `${docs.config.design}/${stem}.md` };
     }
+  }
+  if (input.adopt === true) {
+    if (designTarget === undefined) return { kind: "error", message: "--adopt には設計書の名前を指定してください" };
+    const entry = designTarget.entry;
+    if (entry?.stage !== undefined) {
+      return {
+        kind: "error",
+        message: `${entry.relativePath} にはすでに業務ルール・場面の ID があり、開発の流れの中にあります (${STAGE_LABELS[entry.stage]}の段)。業務ルール・場面を足す・変えるときは ${PACK_COMMAND} --mode design --design ${fileStem(entry.relativePath)} を使います`,
+      };
+    }
+    const decision: ModeDecision = {
+      mode: "design",
+      reason: entry !== undefined ? `指定: ${entry.relativePath} を開発の流れに乗せる` : `指定: ${designTarget.newPath} で今の振る舞いを守る`,
+      defaultTask: adoptTask(entry, designTarget.newPath),
+    };
+    if (entry !== undefined) decision.currentDesign = entry;
+    if (designTarget.newPath !== undefined) decision.newDesignPath = designTarget.newPath;
+    return { kind: "decided", decision };
   }
 
   const explicit = input.explicitMode;

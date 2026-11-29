@@ -72,6 +72,13 @@ export interface RedCheck {
   none: string[];
   /** ビルド・テストの手順が結果を出す前に失敗して確かめられなかった ID (0.33.0 の開発中の記録には無い) */
   blocked: string[];
+  /**
+   * 区分が現状の ID (v0.39.0。checked には入れない) と、そのうち今のコードで通った ID・落ちた ID。
+   * 現状の ID が無ければ付けない
+   */
+  asIs?: string[];
+  pinned?: string[];
+  misread?: string[];
 }
 
 /**
@@ -209,7 +216,10 @@ function readRedCheck(raw: unknown): RedCheck | null | undefined {
   const { checked, red, green, none } = raw;
   const blocked = raw["blocked"] ?? [];
   if (!isStringArray(checked) || !isStringArray(red) || !isStringArray(green) || !isStringArray(none) || !isStringArray(blocked)) return null;
-  return { report: raw["report"], checked, red, green, none, blocked };
+  const { asIs, pinned, misread } = raw;
+  const asIsPart =
+    isStringArray(asIs) && isStringArray(pinned) && isStringArray(misread) && asIs.length > 0 ? { asIs, pinned, misread } : {};
+  return { report: raw["report"], checked, red, green, none, blocked, ...asIsPart };
 }
 
 const readHistory = (raw: unknown): Array<{ fingerprint: string; approvedAt: string; by: string }> =>

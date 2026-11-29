@@ -172,6 +172,20 @@ export function idsInName(name: string): string[] {
   return ids;
 }
 
+/**
+ * 結果のテストの名前 (入れ子のスイートの名前を「 > 」でつないだもの) の ID。テストの名前に近い方から、ID のある最初の部分の
+ * ID だけを使う (describe「S-1 〜 S-3 今の場面」の中の「S-2 …」は S-2 のテストで、S-1・S-3 のものではない)。
+ * ID の無いテストの名前は、それを囲むスイートの ID のもの (describe「R-1 数量」の中の「例2 …」)
+ */
+export function caseIdsInName(name: string): string[] {
+  const parts = name.split(" > ");
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const ids = idsInName(parts[i] as string);
+    if (ids.length > 0) return ids;
+  }
+  return [];
+}
+
 export interface ExampleCoverage {
   example: PremiseExample;
   /** 名前にこの例の番号を書いたテスト・手順 */
