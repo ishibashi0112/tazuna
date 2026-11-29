@@ -63,6 +63,7 @@ import {
   type TestFileDigest,
   type TestsDiff,
 } from "../core/flow-tests.ts";
+import { buildDesignCheck, verdictLabel, type CheckStage, type DesignCheck, type DesignInput } from "../core/flow-results.ts";
 import { isTestPath } from "../core/verify-flags.ts";
 import { sha256 } from "../infra/files.ts";
 import {
@@ -72,8 +73,10 @@ import {
   revokeApproval,
   type FlowSession,
   type PremiseApproval,
+  type RedCheck,
   type TestsApproval,
 } from "../infra/flow.ts";
+import { recentVerifyRecords } from "../infra/verify.ts";
 import { gitUserName, listGitFiles } from "../infra/git.ts";
 import { confirm as confirmOnTerminal } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
@@ -328,6 +331,82 @@ export function chooseStage(
   return { stage: target?.stage ?? "implement", design: target ?? null };
 }
 
+/** verify の判定で使う段 (テストが未承認・古い → テストの段、承認済み → 実装の段、承認の後に変わった → changed) */
+const checkStageOf = (d: FlowDesign): CheckStage =>
+  d.testsState === "approved" ? "implement" : d.testsState === "changed" ? "changed" : "tests";
+
+/** verify の判定に渡す設計書の情報 (前提を承認したものだけ) */
+export function toDesignInput(d: FlowDesign): DesignInput {
+  const active = (a: { approvedAt: string; by: string; revokedAt?: string } | null): { by: string; at: string } | null =>
+    a === null || a.revokedAt !== undefined ? null : { by: a.by, at: a.approvedAt };
+  const stage = checkStageOf(d);
+  return {
+    design: d.entry.relativePath,
+    stage,
+    premise: d.fingerprint,
+    tests: d.testsFingerprint,
+    premiseApproval: active(d.approval),
+    testsApproval: stage === "tests" ? null : active(d.testsApproval),
+    previous: d.testsApproval === null ? null : { rows: d.testsApproval.rows, files: d.testsApproval.files },
+    coverage: d.coverage,
+    files: d.testFiles,
+  };
+}
+
+/**
+ * tazuna verify が ID ごとの結果にまとめる設計書 (前提を承認したもの) と、文書の置き場。
+ * 業務ルール・場面の ID のある設計書が無い・前提を承認したものが無い・読めないときは null (今までの verify のまま)
+ */
+export function flowVerifyInputs(root: string): { inputs: DesignInput[]; docs: DocsLocations } | null {
+  try {
+    const lookup = lookupFlow(root);
+    if (lookup.kind !== "found") return null;
+    const inputs = lookup.designs.filter((d) => d.state === "approved").map(toDesignInput);
+    if (inputs.length === 0) return null;
+    return { inputs, docs: { dirs: [lookup.docs.config.design, lookup.docs.config.spec], handoff: lookup.docs.config.handoff } };
+  } catch {
+    return null;
+  }
+}
+
+/** 落ちるかを確かめる ID (確かめ方が自動で、前に承認したテストのままでないもの)。テストの段の設計書だけ */
+export function redCheckTargets(d: FlowDesign): string[] {
+  if (checkStageOf(d) !== "tests") return [];
+  return buildDesignCheck(toDesignInput(d), [])
+    .rows.filter((r) => r.auto !== null && r.verdict !== "kept")
+    .map((r) => r.id);
+}
+
+/** 探す前の検証の記録の数 */
+const RED_CHECK_RECORDS = 30;
+
+/**
+ * いまのテスト (指紋が同じもの) で、テストの段の tazuna verify を走らせた直近の結果。無ければ null。
+ * 記録は状態ディレクトリの非信頼入力なので、形を確かめたもの (infra/verify.ts の validateRecord) だけを使う
+ */
+export function findRedCheck(root: string, d: FlowDesign): { report: string; check: DesignCheck } | null {
+  for (const record of recentVerifyRecords(root, RED_CHECK_RECORDS)) {
+    const check = record.flow?.designs.find((c) => c.design === d.entry.relativePath && c.stage === "tests" && c.tests === d.testsFingerprint);
+    if (check !== undefined) return { report: record.id, check };
+  }
+  return null;
+}
+
+/** 承認に残す確認の結果 (確かめる ID だけ) */
+function redCheckOf(found: { report: string; check: DesignCheck } | null, targets: readonly string[]): RedCheck | null {
+  if (found === null) return null;
+  const rows = found.check.rows.filter((r) => targets.includes(r.id));
+  const ids = (v: string): string[] => rows.filter((r) => r.verdict === v).map((r) => r.id);
+  return {
+    report: found.report,
+    checked: rows.map((r) => r.id),
+    red: ids("red"),
+    green: ids("green"),
+    none: ids("none"),
+    blocked: ids("blocked"),
+  };
+}
+
 /**
  * 変更後の設計書のうち、前提 (業務ルール・場面・目的・やらないこと) が今と違うもの (ルート相対)。
  * ID のある設計書を新しく作る・消すものも入れる
@@ -354,6 +433,20 @@ export function premiseChangesIn(
 const testsToken = (d: FlowDesign): string => (d.testsState === "approved" ? d.testsFingerprint.slice(0, 12) : d.testsState);
 
 /**
+ * 承認したテストの、今のコードで落ちるかの確認 (` red=6/7`: 確かめた 7 つの ID のうち 6 つが落ちた。` red=0/7 blocked=7`:
+ * ビルドなどが結果を出す前に失敗して確かめられなかった。` red=unchecked`: 確かめずに承認した)。テストが承認済みで、確かめ方が自動の ID があるときだけ (0.32.0 以前の承認には付けない)
+ */
+function redToken(d: FlowDesign): string {
+  if (d.state !== "approved" || d.testsState !== "approved" || d.testsApproval === null) return "";
+  if (!d.coverage.rows.some((r) => !r.item.retired && r.kinds.includes("auto"))) return "";
+  const check = d.testsApproval.redCheck;
+  if (check === undefined) return "";
+  if (check === null) return " red=unchecked";
+  if (check.checked.length === 0) return "";
+  return ` red=${check.red.length}/${check.checked.length}${check.blocked.length > 0 ? ` blocked=${check.blocked.length}` : ""}`;
+}
+
+/**
  * コミットに足す行。業務ルール・場面の ID のある設計書ごとに 1 行
  * (`Tazuna-Flow: 受注入力 stage=implement premise=3f9a0c1d2e4b tests=8e1d0a3b9c2f`)。stage はコミットする適用を
  * 当てたときの段 (records。無ければ今の段)、premise / tests は今の承認の状態 (unapproved / changed / outdated)。
@@ -373,7 +466,7 @@ export function flowTrailerLines(root: string, records: readonly ApplyFlowRecord
       const outside = new Set(mine.flatMap((r) => r.outside)).size;
       const premise = d.state === "approved" ? d.fingerprint.slice(0, 12) : d.state;
       const tests = d.state === "approved" ? testsToken(d) : "unapproved";
-      return `Tazuna-Flow: ${flowDesignName(path)} stage=${stage} premise=${premise} tests=${tests}${outside > 0 ? ` outside=${outside}` : ""}`;
+      return `Tazuna-Flow: ${flowDesignName(path)} stage=${stage} premise=${premise} tests=${tests}${redToken(d)}${outside > 0 ? ` outside=${outside}` : ""}`;
     });
   } catch {
     return [];
@@ -438,6 +531,15 @@ function printStatus(lookup: Extract<FlowLookup, { kind: "found" }>, root: strin
   }
   for (const design of designs) {
     for (const line of describeFlowDesign(design)) out(`  ${line}`);
+    const targets = redCheckTargets(design);
+    if (targets.length > 0) {
+      const check = redCheckOf(findRedCheck(root, design), targets);
+      out(
+        check === null
+          ? `    今のコードで落ちるか: まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)`
+          : `    今のコードで落ちるか: 確かめた ID ${check.checked.length} のうち ${check.red.length} が落ちる${check.green.length > 0 ? `、通る ${check.green.join(", ")}` : ""}${check.none.length > 0 ? `、結果なし ${check.none.join(", ")}` : ""}${check.blocked.length > 0 ? `、確かめられない ${check.blocked.join(", ")}` : ""} (レポート ${check.report})`,
+      );
+    }
     if (design.stage !== "premise") {
       for (const row of design.coverage.rows) for (const line of describeCoverageRow(row)) out(`    ${line}`);
       for (const p of design.coverage.problems.filter((p) => p.severity === "warning")) out(`    ! ${p.message}`);
@@ -516,8 +618,11 @@ export function describePremiseForApproval(design: FlowDesign): string[] {
   return lines;
 }
 
-/** テストの承認の前に見せる対応表 (ID ごとの確かめ方と、それを確かめるテスト・手順)。純粋関数 */
-export function describeTestsForApproval(design: FlowDesign): string[] {
+/**
+ * テストの承認の前に見せる対応表 (ID ごとの確かめ方と、それを確かめるテスト・手順)。check があれば、ID ごとに
+ * 今のコードで落ちたか (tazuna verify の結果) を添える。純粋関数
+ */
+export function describeTestsForApproval(design: FlowDesign, check: DesignCheck | null = null): string[] {
   const lines: string[] = [];
   if (design.testsApproval !== null && design.testsDiff !== null) {
     lines.push(`前回の承認 (${formatTime(design.testsApproval.approvedAt)} ${design.testsApproval.by}) からの変更: ${describeTestsDiff(design.testsDiff)}`);
@@ -528,6 +633,11 @@ export function describeTestsForApproval(design: FlowDesign): string[] {
     const [head, ...rest] = describeCoverageRow(row);
     lines.push(`${head ?? ""}${row.item.retired ? "" : `  ${itemText(row.item)}`}`);
     for (const line of rest) lines.push(line);
+    const result = check?.rows.find((r) => r.id === row.item.id);
+    if (result !== undefined && result.auto !== null) {
+      const mark = result.verdict === "red" ? "✓" : result.verdict === "kept" ? "=" : result.verdict === "blocked" ? "?" : "!";
+      lines.push(`      今のコードで: ${mark} ${verdictLabel(result)}`);
+    }
   }
   lines.push("");
   lines.push(
@@ -658,7 +768,7 @@ async function approvePremise(root: string, target: FlowDesign, options: NextOpt
   return { kind: "approved", design: target, what: "premise" };
 }
 
-function recordTests(root: string, target: FlowDesign, now: Date, by: string): void {
+function recordTests(root: string, target: FlowDesign, now: Date, by: string, redCheck?: RedCheck | null): void {
   recordTestsApproval(root, target.entry.relativePath, {
     fingerprint: target.testsFingerprint,
     approvedAt: now.toISOString(),
@@ -666,14 +776,19 @@ function recordTests(root: string, target: FlowDesign, now: Date, by: string): v
     premise: target.fingerprint,
     files: target.testFiles,
     rows: storedCoverage(target.coverage),
+    ...(redCheck === undefined ? {} : { redCheck }),
   });
 }
 
 async function approveTests(root: string, target: FlowDesign, options: NextOptions): Promise<NextResult> {
   const fileName = basename(target.entry.relativePath);
+  // 新しいテストが今のコードで落ちるか (tazuna verify の記録)。承認の後に変わったテストの承認し直しは、実装の後のことが
+  // あるので確かめない
+  const targets = redCheckTargets(target);
+  const found = targets.length === 0 ? null : findRedCheck(root, target);
   out("");
   outEmphasis(`━━ ${fileName} のテスト (${target.entry.relativePath} の業務ルール・場面を確かめるもの)`);
-  for (const line of describeTestsForApproval(target)) out(line);
+  for (const line of describeTestsForApproval(target, found?.check ?? null)) out(line);
   const errors = target.coverage.problems.filter((p) => p.severity === "error");
   const warnings = target.coverage.problems.filter((p) => p.severity === "warning");
   if (errors.length > 0) {
@@ -687,15 +802,55 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
   out("");
   for (const p of warnings) out(`! ${p.message}`);
   if (warnings.length > 0) out("");
+  const redCheck = targets.length === 0 ? undefined : redCheckOf(found, targets);
+  const green = redCheck?.green ?? [];
+  const none = redCheck?.none ?? [];
+  const blocked = redCheck?.blocked ?? [];
+  if (targets.length > 0 && redCheck === null) {
+    if (readFlowSettings(root).settings.strictness === "standard") {
+      return {
+        kind: "error",
+        message: `新しいテストが今のコードで落ちるかを、まだ確かめていません。${TOOL_NAME} verify (watch の画面では v) を走らせてから承認してください (厳しさ: 標準)`,
+      };
+    }
+    out(`! 新しいテストが今のコードで落ちるかを、まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)。確かめずに承認すると、コミットに red=unchecked と残ります`);
+  } else if (redCheck !== null && redCheck !== undefined) {
+    if (green.length === 0 && none.length === 0 && blocked.length === 0) {
+      out(`✓ 新しいテストが今のコードで落ちることを確かめ済みです (落ちた ID ${redCheck.red.length} / ${redCheck.checked.length}、レポート ${redCheck.report})`);
+    }
+    if (green.length > 0) {
+      out(
+        `! 今のコードで通る ID があります: ${green.join(", ")} (レポート ${redCheck.report})。今の振る舞いを守るテスト (直す前から通ってよいもの) のときだけ承認してください。` +
+          "そうでなければ承認せず、verify がコピーした見直しの依頼を AI チャットに貼ってください",
+      );
+    }
+    if (blocked.length > 0) {
+      out(
+        `! ビルド・テストの手順が結果を出す前に失敗したため、落ちるかを確かめられなかった ID があります: ${blocked.join(", ")} (レポート ${redCheck.report})。` +
+          "失敗がこれから作る名前 (関数・クラスなど) の無いことだけによるものか、レポートと AI の答えで確かめてから承認してください",
+      );
+    }
+    if (none.length > 0) {
+      out(`! 結果の無い ID があります: ${none.join(", ")} (テストの結果に、名前の先頭にその ID を付けたテストが出ていません)。落ちるかを確かめられないまま承認することになります`);
+    }
+  }
   out(
     `テストが場面の意味どおりに確かめているか (名前と、必要なら中身) を見て承認してください。承認すると、次の ${PACK_COMMAND} から実装の段 (full) になり、実装の段の changes.md ではこれらのファイルを変えられません`,
   );
-  const yes = await options.confirm(`${fileName} のテストを承認して、実装に進めますか?`);
+  const caveats = [
+    ...(green.length > 0 ? [`${green.join(", ")} を今の振る舞いを守るテストとして`] : []),
+    ...(none.length > 0 || blocked.length > 0 ? [`${[...blocked, ...none].join(", ")} は落ちるかを確かめないまま`] : []),
+  ];
+  const question =
+    caveats.length > 0
+      ? `${caveats.join("、")}、${fileName} のテストを承認して実装に進めますか?`
+      : `${fileName} のテストを承認して、実装に進めますか?`;
+  const yes = await options.confirm(question);
   if (!yes) {
     out("承認しませんでした (テストの段のままです)");
     return { kind: "declined" };
   }
-  recordTests(root, target, options.now ?? new Date(), approverName(root));
+  recordTests(root, target, options.now ?? new Date(), approverName(root), redCheck);
   outEmphasis(`✓ ${fileName} のテストを承認しました (指紋 ${target.testsFingerprint.slice(0, 12)})。次の ${PACK_COMMAND} から実装の段になります`);
   return { kind: "approved", design: target, what: "tests" };
 }

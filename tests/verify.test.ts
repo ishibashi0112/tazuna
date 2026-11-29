@@ -112,7 +112,23 @@ describe("parseTestResults (結果のファイルの件数)", () => {
     const r = parseTestResults(xml);
     expect(r).toEqual({
       ok: true,
-      counts: { format: "junit", total: 5, passed: 2, failed: 2, skipped: 1, flaky: 0, failedNames: ["a.test.ts > 引き算", "inner > 割り算"] },
+      counts: {
+        format: "junit",
+        total: 5,
+        passed: 2,
+        failed: 2,
+        skipped: 1,
+        flaky: 0,
+        failedNames: ["a.test.ts > 引き算", "inner > 割り算"],
+        // 1 件ずつの名前は、スイートの名前 (describe) からつなぐ
+        cases: [
+          { name: "a.test.ts > 足し算", status: "passed" },
+          { name: "a.test.ts > 引き算", status: "failed" },
+          { name: "a.test.ts > 余り", status: "passed" },
+          { name: "a.test.ts > inner > 掛け算", status: "skipped" },
+          { name: "a.test.ts > inner > 割り算", status: "failed" },
+        ],
+      },
     });
     if (r.ok) expect(describeCounts(r.counts)).toBe("2 / 4 (失敗 2・未実行 1)");
   });
@@ -136,7 +152,19 @@ describe("parseTestResults (結果のファイルの件数)", () => {
     );
     expect(parseTestResults(trx)).toEqual({
       ok: true,
-      counts: { format: "trx", total: 3, passed: 1, failed: 1, skipped: 1, flaky: 0, failedNames: ["受注_在庫不足なら止める"] },
+      counts: {
+        format: "trx",
+        total: 3,
+        passed: 1,
+        failed: 1,
+        skipped: 1,
+        flaky: 0,
+        failedNames: ["受注_在庫不足なら止める"],
+        cases: [
+          { name: "受注_在庫不足なら止める", status: "failed" },
+          { name: "受注_通常", status: "passed" },
+        ],
+      },
     });
   });
 
@@ -147,7 +175,19 @@ describe("parseTestResults (結果のファイルの件数)", () => {
     };
     expect(parseTestResults(JSON.stringify(report))).toEqual({
       ok: true,
-      counts: { format: "playwright", total: 5, passed: 3, failed: 1, skipped: 0, flaky: 1, failedNames: ["login.spec.ts > ログインできる"] },
+      counts: {
+        format: "playwright",
+        total: 5,
+        passed: 3,
+        failed: 1,
+        skipped: 0,
+        flaky: 1,
+        failedNames: ["login.spec.ts > ログインできる"],
+        cases: [
+          { name: "login.spec.ts > ログインできる", status: "failed" },
+          { name: "login.spec.ts > x", status: "passed" },
+        ],
+      },
     });
   });
 
@@ -164,7 +204,16 @@ describe("parseTestResults (結果のファイルの件数)", () => {
     };
     expect(parseTestResults(JSON.stringify(e2e))).toEqual({
       ok: true,
-      counts: { format: "e2e", total: 6, passed: 3, failed: 1, skipped: 1, flaky: 1, failedNames: ["注文 > 確定できる"] },
+      counts: {
+        format: "e2e",
+        total: 6,
+        passed: 3,
+        failed: 1,
+        skipped: 1,
+        flaky: 1,
+        failedNames: ["注文 > 確定できる"],
+        cases: [{ name: "注文 > 確定できる", status: "failed" }],
+      },
     });
   });
 

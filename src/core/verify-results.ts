@@ -5,10 +5,21 @@
  * Playwright の JSON レポーター、CTRF (Common Test Report Format)、e2e の report.json (schemaVersion report-1 の
  * run.summary)。形が分からない・数が壊れているものは読めないとして扱い、件数を推測で埋めない
  * (手順の成否は終了コードで決まる)
+ *
+ * v0.33.0 から、テストを 1 件ずつ (名前と結果) も読む (cases)。開発の流れで、業務ルール・場面の ID ごとの結果に
+ * まとめるため (core/flow-results.ts)。名前は入れ子のスイート (describe) の名前を「 > 」でつないだもの
  */
 import { parseXml, type XmlElement, type XmlValue } from "../pack/xmlReader.ts";
 
 export type ResultFormat = "junit" | "trx" | "playwright" | "ctrf" | "e2e";
+
+export type CaseStatus = "passed" | "failed" | "skipped" | "flaky";
+
+/** 1 件のテスト。name はスイートの名前から「 > 」でつないだもの */
+export interface TestCase {
+  name: string;
+  status: CaseStatus;
+}
 
 export interface TestCounts {
   format: ResultFormat;
@@ -21,18 +32,31 @@ export interface TestCounts {
   flaky: number;
   /** 失敗したテストの名前 (先頭 FAILED_NAMES_MAX 件) */
   failedNames: string[];
+  /**
+   * テスト 1 件ずつ (先頭 CASES_MAX 件。件数の属性だけの JUnit・TRX の Results が無いものなどは空)。
+   * 記録に残すのは ID の付いたものと、ファイルごとの失敗だけ (commands/verify.ts)。0.32.0 以前の記録には無い
+   */
+  cases?: TestCase[];
 }
 
 export type TestResultsParse = { ok: true; counts: TestCounts } | { ok: false; message: string };
 
 export const FAILED_NAMES_MAX = 20;
+export const CASES_MAX = 20000;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 
-function counts(format: ResultFormat, c: Omit<TestCounts, "format" | "failedNames">, names: string[]): TestCounts {
-  return { format, ...c, failedNames: names.slice(0, FAILED_NAMES_MAX) };
+function counts(
+  format: ResultFormat,
+  c: Omit<TestCounts, "format" | "failedNames" | "cases">,
+  names: string[],
+  cases: TestCase[] = [],
+): TestCounts {
+  return { format, ...c, failedNames: names.slice(0, FAILED_NAMES_MAX), cases: cases.slice(0, CASES_MAX) };
 }
+
+const joinName = (parts: readonly string[]): string => parts.filter((p) => p !== "").join(" > ");
 
 // ---- XML (JUnit / TRX) ----
 
@@ -52,15 +76,20 @@ const intAttr = (el: XmlValue, name: string): number | null => {
 };
 
 function parseJunit(root: XmlValue, rootName: string): TestResultsParse {
-  const cases: XmlValue[] = [];
+  const cases: Array<{ el: XmlValue; suites: string[] }> = [];
   const suitesWithCounts: XmlValue[] = [];
-  const walk = (suite: XmlValue): void => {
-    cases.push(...childrenOf(suite, "testcase"));
-    for (const child of childrenOf(suite, "testsuite")) walk(child);
+  const walk = (suite: XmlValue, parents: string[]): void => {
+    const path = [...parents, attr(suite, "name") ?? ""];
+    cases.push(...childrenOf(suite, "testcase").map((el) => ({ el, suites: path })));
+    for (const child of childrenOf(suite, "testsuite")) walk(child, path);
     if (intAttr(suite, "tests") !== null) suitesWithCounts.push(suite);
   };
-  if (rootName === "testsuite") walk(root);
-  else for (const s of childrenOf(root, "testsuite")) walk(s);
+  if (rootName === "testsuite") walk(root, []);
+  else {
+    // node --test の junit は、ファイルの読み込みの失敗などを testsuites の直下の testcase にする
+    cases.push(...childrenOf(root, "testcase").map((el) => ({ el, suites: [] })));
+    for (const s of childrenOf(root, "testsuite")) walk(s, []);
+  }
 
   if (cases.length === 0) {
     // testcase を書かない形 (件数の属性だけ) は、一番上の件数を使う
@@ -80,20 +109,25 @@ function parseJunit(root: XmlValue, rootName: string): TestResultsParse {
   let failed = 0;
   let skipped = 0;
   const names: string[] = [];
-  for (const c of cases) {
+  const each: TestCase[] = [];
+  for (const { el: c, suites } of cases) {
     const isFailed = childrenOf(c, "failure").length > 0 || childrenOf(c, "error").length > 0;
     const isSkipped = childrenOf(c, "skipped").length > 0;
+    const cls = attr(c, "classname");
+    const name = attr(c, "name") ?? "(名前なし)";
     if (isFailed) {
       failed += 1;
-      const cls = attr(c, "classname");
-      const name = attr(c, "name") ?? "(名前なし)";
       names.push(cls !== undefined && cls !== "" && !name.startsWith(cls) ? `${cls} > ${name}` : name);
     } else if (isSkipped) {
       skipped += 1;
     }
+    // スイートの名前 (describe) と、スイートの名前と違う classname (Jest の describe・MSTest のクラス) をつなぐ
+    const prefix = [...suites];
+    if (cls !== undefined && cls !== "" && !prefix.includes(cls) && !name.startsWith(cls)) prefix.push(cls);
+    each.push({ name: joinName([...prefix, name]), status: isFailed ? "failed" : isSkipped ? "skipped" : "passed" });
   }
   const total = cases.length;
-  return { ok: true, counts: counts("junit", { total, passed: total - failed - skipped, failed, skipped, flaky: 0 }, names) };
+  return { ok: true, counts: counts("junit", { total, passed: total - failed - skipped, failed, skipped, flaky: 0 }, names, each) };
 }
 
 function parseTrx(root: XmlValue): TestResultsParse {
@@ -108,15 +142,19 @@ function parseTrx(root: XmlValue): TestResultsParse {
   const skipped = n("notExecuted") + n("inconclusive") + n("notRunnable") + n("disconnected") + n("warning");
   if (passed + failed > total) return { ok: false, message: "TRX の Counters の件数が合いません" };
   const names: string[] = [];
+  const each: TestCase[] = [];
   for (const results of childrenOf(root, "Results")) {
     for (const r of childrenOf(results, "UnitTestResult")) {
       const outcome = attr(r, "outcome") ?? "";
-      if (/^(Failed|Error|Timeout|Aborted)$/i.test(outcome)) names.push(attr(r, "testName") ?? "(名前なし)");
+      const name = attr(r, "testName") ?? "(名前なし)";
+      const isFailed = /^(Failed|Error|Timeout|Aborted)$/i.test(outcome);
+      if (isFailed) names.push(name);
+      each.push({ name, status: isFailed ? "failed" : /^Passed$/i.test(outcome) ? "passed" : "skipped" });
     }
   }
   return {
     ok: true,
-    counts: counts("trx", { total, passed, failed, skipped: Math.max(skipped, total - passed - failed), flaky: 0 }, names),
+    counts: counts("trx", { total, passed, failed, skipped: Math.max(skipped, total - passed - failed), flaky: 0 }, names, each),
   };
 }
 
@@ -144,18 +182,31 @@ function parsePlaywright(report: Record<string, unknown>): TestResultsParse {
   const skipped = count(stats["skipped"]) ?? 0;
   if (expected === null || unexpected === null) return { ok: false, message: "Playwright の stats に expected / unexpected がありません" };
   const names: string[] = [];
+  const each: TestCase[] = [];
   const walk = (suite: unknown, prefix: string[]): void => {
     if (!isObject(suite)) return;
     const title = typeof suite["title"] === "string" && suite["title"] !== "" ? [...prefix, suite["title"]] : prefix;
     for (const spec of Array.isArray(suite["specs"]) ? suite["specs"] : []) {
-      if (isObject(spec) && spec["ok"] === false) names.push([...title, String(spec["title"] ?? "")].join(" > "));
+      if (!isObject(spec)) continue;
+      const name = [...title, String(spec["title"] ?? "")].join(" > ");
+      if (spec["ok"] === false) names.push(name);
+      const tests = Array.isArray(spec["tests"]) ? spec["tests"].filter(isObject) : [];
+      const status: CaseStatus =
+        spec["ok"] === false
+          ? "failed"
+          : tests.length > 0 && tests.every((t) => t["status"] === "skipped")
+            ? "skipped"
+            : tests.some((t) => t["status"] === "flaky")
+              ? "flaky"
+              : "passed";
+      each.push({ name, status });
     }
     for (const child of Array.isArray(suite["suites"]) ? suite["suites"] : []) walk(child, title);
   };
   for (const s of Array.isArray(report["suites"]) ? report["suites"] : []) walk(s, []);
   return {
     ok: true,
-    counts: counts("playwright", { total: expected + unexpected + flaky + skipped, passed: expected, failed: unexpected, skipped, flaky }, names),
+    counts: counts("playwright", { total: expected + unexpected + flaky + skipped, passed: expected, failed: unexpected, skipped, flaky }, names, each),
   };
 }
 
@@ -169,13 +220,22 @@ function parseCtrf(results: Record<string, unknown>): TestResultsParse {
   const skipped = (count(summary["skipped"]) ?? 0) + (count(summary["pending"]) ?? 0) + (count(summary["other"]) ?? 0);
   if (passed + failed > total) return { ok: false, message: "CTRF の summary の件数が合いません" };
   const names: string[] = [];
+  const each: TestCase[] = [];
   let flaky = 0;
   for (const t of Array.isArray(results["tests"]) ? results["tests"] : []) {
     if (!isObject(t)) continue;
-    if (t["status"] === "failed") names.push(typeof t["name"] === "string" ? t["name"] : "(名前なし)");
+    const name = typeof t["name"] === "string" ? t["name"] : "(名前なし)";
+    if (t["status"] === "failed") names.push(name);
     if (t["status"] === "passed" && t["flaky"] === true) flaky += 1;
+    each.push({
+      name,
+      status: t["status"] === "failed" ? "failed" : t["status"] === "passed" ? (t["flaky"] === true ? "flaky" : "passed") : "skipped",
+    });
   }
-  return { ok: true, counts: counts("ctrf", { total, passed: passed - flaky, failed, skipped: Math.max(skipped, total - passed - failed), flaky }, names) };
+  return {
+    ok: true,
+    counts: counts("ctrf", { total, passed: passed - flaky, failed, skipped: Math.max(skipped, total - passed - failed), flaky }, names, each),
+  };
 }
 
 function parseE2e(report: Record<string, unknown>): TestResultsParse {
@@ -193,13 +253,17 @@ function parseE2e(report: Record<string, unknown>): TestResultsParse {
   const skipped = (count(summary["skipped"]) ?? 0) + (count(summary["interrupted"]) ?? 0);
   if (passed + failed + flaky + skipped !== selected) return { ok: false, message: "e2e の run.summary の件数が合いません" };
   const names: string[] = [];
+  const each: TestCase[] = [];
   for (const r of Array.isArray(report["results"]) ? report["results"] : []) {
-    if (!isObject(r) || r["selected"] === false || r["status"] !== "failed") continue;
+    if (!isObject(r) || r["selected"] === false) continue;
     const test = r["test"];
     const title = isObject(test) && typeof test["title"] === "string" ? test["title"] : typeof r["title"] === "string" ? r["title"] : "(名前なし)";
-    names.push(title);
+    if (r["status"] === "failed") names.push(title);
+    const status: CaseStatus =
+      r["status"] === "failed" ? "failed" : r["status"] === "passed" ? "passed" : r["status"] === "flaky" ? "flaky" : "skipped";
+    each.push({ name: title, status });
   }
-  return { ok: true, counts: counts("e2e", { total: selected, passed, failed, skipped, flaky }, names) };
+  return { ok: true, counts: counts("e2e", { total: selected, passed, failed, skipped, flaky }, names, each) };
 }
 
 function parseJsonResults(text: string): TestResultsParse {

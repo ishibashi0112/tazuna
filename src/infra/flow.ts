@@ -41,6 +41,26 @@ export interface TestsApproval {
   files: TestFileDigest[];
   rows: StoredCoverageRow[];
   revokedAt?: string;
+  /**
+   * 承認したときの、新しいテストが今のコードで落ちるかの確認 (v0.33.0。tazuna verify の記録から)。
+   * 確かめずに承認したら null。0.32.0 以前の記録には無い
+   */
+  redCheck?: RedCheck | null;
+}
+
+/** 今のコードで落ちるかの確認 (ID の並び) */
+export interface RedCheck {
+  /** 確かめた tazuna verify の記録の ID */
+  report: string;
+  /** 落ちるかを確かめた ID (確かめ方が自動で、前に承認したテストのままでないもの) */
+  checked: string[];
+  red: string[];
+  /** 今のコードで通った ID (人が今の振る舞いを守るテストとして承認したもの) */
+  green: string[];
+  /** 結果の無かった ID */
+  none: string[];
+  /** ビルド・テストの手順が結果を出す前に失敗して確かめられなかった ID (0.33.0 の開発中の記録には無い) */
+  blocked: string[];
 }
 
 export interface FlowDesignState {
@@ -89,7 +109,7 @@ function readApproval(raw: unknown): PremiseApproval | null {
 
 function readTestsApproval(raw: unknown): TestsApproval | null {
   if (!isObject(raw)) return null;
-  const { fingerprint, approvedAt, by, premise, files, rows, revokedAt } = raw;
+  const { fingerprint, approvedAt, by, premise, files, rows, revokedAt, redCheck } = raw;
   if (!isFingerprint(fingerprint) || !isFingerprint(premise) || typeof approvedAt !== "string" || typeof by !== "string") return null;
   if (!optionalString(revokedAt) || !Array.isArray(files) || !Array.isArray(rows)) return null;
   const digests: TestFileDigest[] = [];
@@ -102,7 +122,27 @@ function readTestsApproval(raw: unknown): TestsApproval | null {
     if (!isObject(r) || typeof r["id"] !== "string" || !isStringArray(r["refs"])) return null;
     stored.push({ id: r["id"], refs: r["refs"] });
   }
-  return { fingerprint, approvedAt, by, premise, files: digests, rows: stored, ...(revokedAt === undefined ? {} : { revokedAt }) };
+  const check = readRedCheck(redCheck);
+  return {
+    fingerprint,
+    approvedAt,
+    by,
+    premise,
+    files: digests,
+    rows: stored,
+    ...(revokedAt === undefined ? {} : { revokedAt }),
+    ...(check === undefined ? {} : { redCheck: check }),
+  };
+}
+
+/** 形の合わないものは「確かめていない」(null) として扱う。無ければ undefined */
+function readRedCheck(raw: unknown): RedCheck | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!isObject(raw) || typeof raw["report"] !== "string") return null;
+  const { checked, red, green, none } = raw;
+  const blocked = raw["blocked"] ?? [];
+  if (!isStringArray(checked) || !isStringArray(red) || !isStringArray(green) || !isStringArray(none) || !isStringArray(blocked)) return null;
+  return { report: raw["report"], checked, red, green, none, blocked };
 }
 
 const readHistory = (raw: unknown): Array<{ fingerprint: string; approvedAt: string; by: string }> =>

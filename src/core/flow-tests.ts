@@ -120,6 +120,25 @@ export function findIdReferences(path: string, content: string): IdReference[] {
   return refs;
 }
 
+/**
+ * テストの結果に出た名前 (スイートの名前を「 > 」でつないだもの) が指す ID。findIdReferences のテストのファイルと
+ * 同じ書き方 (`S-3 …` / `S3_R2_…`。定数の名前は除く) を読む。並びは出てきた順、重なりは 1 つ
+ */
+export function idsInName(name: string): string[] {
+  // 名前の末尾の ID (「… S-3」) も読めるように、後ろに空白を足す
+  const text = `${name.normalize("NFKC")} `;
+  const ids: string[] = [];
+  const add = (id: string): void => {
+    if (!ids.includes(id)) ids.push(id);
+  };
+  for (const m of text.matchAll(HYPHEN_ID)) add(normalizeId(m[1] as string, m[2] as string));
+  for (const m of text.matchAll(UNDERSCORE_IDS)) {
+    if (looksLikeConstant(m[2] as string)) continue;
+    for (const id of (m[1] as string).split("_").filter((s) => s !== "")) add(normalizeId(id[0] as string, id.slice(1)));
+  }
+  return ids;
+}
+
 export interface CoverageRow {
   item: PremiseItem;
   /** 確かめ方の種類 (classifyCheck) */

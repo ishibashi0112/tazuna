@@ -459,7 +459,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0 (下記)。段階 2b 以降 (verify の失敗の確かめ・ID ごとの結果・
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0 (下記)。段階 3 以降 (docs とコメントの検査・
   途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
@@ -508,6 +508,35 @@ npm の tazuna は 2026-11-01 時点で空き。
   壊した JSON も flow があれば変えるとみなす)。コミット (commit-apply.ts) は使った回の manifest.flow (readApplyFlowRecord で形を確かめる) から
   `Tazuna-Flow: <設計書名> stage=<当てたときの段> premise=<…> tests=<指紋 12 桁|unapproved|changed|outdated>[ outside=N]`。
   手順文 v16 の AI 役の確かめ (/mnt/project-files/procedure-v16-eval/) は設計書 §17 の 2026-11-29。テストは tests/flow-stages.test.ts
+- 開発の流れ・判定 (v0.33.0 / 2026-11-29、設計の段階 2b。設計書の「機械が判定する」(テストが今のコードで落ちる・実装の後に通る)
+  と「ID ごとの対応表」): verify の結果のファイルのテストを 1 件ずつ読み (core/verify-results.ts の TestCounts.cases。名前は入れ子の
+  スイートの名前を「 > 」でつなぐ。JUnit は testsuites 直下の testcase (node --test のファイルの読み込みの失敗) も読む)、記録には
+  ID の付いたものとテストのファイルのパスの名前で失敗したものだけを残す (core/flow-results.ts の isRelevantCase)。ID は
+  flow-tests.ts の idsInName (テストのファイルと同じ書き方)。判定 (buildFlowVerify。純粋): 前提を承認した設計書ごとに
+  (commands/flow.ts の flowVerifyInputs / toDesignInput)、確かめ方が自動の ID の結果を judgeAuto (1 件でも落ちれば failed。
+  名前に ID の無い失敗はファイルのパスがその ID のテストのファイルなら file。結果を出す前に手順が失敗したら blocked) で出し、
+  段で読む。テストの段 (テストが未承認・outdated) は failed / blocked が red (正しい)、すべて通れば green (要確認)、
+  前回のテストの承認 (取り消し・古くなったものも) と名前とファイルの中身が同じ ID は kept (確かめない。flow back・前提の承認し直しで
+  実装済みの分が通るのは正しいため)。実装の段 (approved) と changed は ok / ng。**ID ごとに見る**のは、境目の「当たらない側」の
+  テストが今のコードでも通るため (2a の評価で AI が自分から書いた)。結果を出す前に手順が失敗した ID はテストの段では blocked (確かめられない。red にしない: 2b の評価で、
+  node --test の junit が結果の置き場のフォルダが無いと止まり、それがすべて「落ちる」に数えられたため。ビルドの要る言語で新しい名前を
+  呼ぶテストはこの形で、承認ではそれを知らせ、Tazuna-Flow に ` blocked=N`)。expectedRed = テストの段の設計書があり、失敗がすべてテストの段の
+  red の ID のもの (ID の無いテストの失敗・起動できない・時間切れ・blocked が無い) で red が 1 つ以上。そのときの記録は verifiedTrailer の先頭が
+  `red`、unverifiedReason も通す (git.requireVerified でテストのコミットを止めない)、人の確認 (reviewAfterRun) も見る。
+  文面: テストの段では実装を頼む失敗の文面をコピーしない。落ちない ID (green / none) があれば buildRedCheckText (直すか、今の振る舞いを
+  守るテストかを答えさせる)、ID の無いテストの失敗・ビルドの失敗 (blocked) は失敗の文面 + stageFailureNote (実装のコードは出さない・
+  これから作る名前が無いだけのビルドエラーならそのままでよい)。実装の段の失敗の文面にも stageFailureNote (承認済みのテストは変えない・
+  テストの誤りなら changes.md を出さずに答える)。成功の報告に flowSuccessLines、レポートに buildFlowReportSection (ID・内容・確かめ方・
+  テスト・結果の表と承認した人)。verifySucceeded: テストの段は red だけなら終了コード 0。watch の v のタイトルは describeVerifyTitle。
+  テストの承認 (approveTests): 直近 30 件の検証の記録から、同じテストの指紋でテストの段の結果を探し (findRedCheck)、対応表に
+  「今のコードで: ✓ 落ちる / ! 通る」を添え、通る ID は「今の振る舞いを守るテストとして」と聞く。標準では確かめる前は承認しない
+  (記録では警告)。flow.json のテストの承認に redCheck (report・checked・red・green・none。確かめずに承認したら null)、
+  Tazuna-Flow に ` red=<落ちた数>/<確かめた数>` (null は `red=unchecked`、0.32.0 の承認には付けない)。flow status にも出す。
+  実装の段で承認したテストが通ったら (passedApprovedTests)、
+  verify の「テストの無い変更」(untested) の印を外す (テストは前の段で承認したので、実装のコミットで変わらないのが正しい)。
+  verify は結果のファイルの置き場のフォルダが無ければ手順の前に作る (ensureResultsDirectory。ルートの中だけ)。
+  テストを故意に壊して見つかるか (ミューテーション) は verify の設計の段階 3 で扱う。AI 役での確かめ (今の振る舞いを守るテストへの答え・
+  名前だけ合ったテストの直し) は /mnt/project-files/flow-2b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-results.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -784,6 +813,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   実装に進まない、手順文 v15・ひな型 v5、コミットに Tazuna-Flow:)。
   v0.32.0: 2026-11-29 開発の流れの段階 2a (テストの段: AI が ID ごとのテストを書き、人が対応表を承認してから実装、`tazuna flow back`、
   当てる前の段の検査 (記録 / 標準)、`pack --quick`、手順文 v16、Tazuna-Flow に stage / tests / outside)。
+  v0.33.0: 2026-11-29 開発の流れの段階 2b (verify がテストの結果を業務ルール・場面の ID ごとにまとめ、テストの段では今のコードで
+  落ちること、実装の段では通ることを確かめる。テストの承認に結果を出し、Tazuna-Flow に red、レポートに ID ごとの結果の表)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、
