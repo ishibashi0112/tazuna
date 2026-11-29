@@ -19,9 +19,11 @@ tazuna では AI はあなたの PC に一切触れません。コードを渡�
    ビルド・テストの定義の変更と外へ出る / 消す操作を、通った後にテストを弱める変更・DB への書き込み・チームが決めた
    重要箇所を抜き出して見せ、人の OK を記録する (全部の差分を読まずに、見る所を絞る。0.30.0。
    [docs/WORKFLOW.md](docs/WORKFLOW.md) の 3-12)
-5. **前提を決めてから作る** (`tazuna flow`): 設計書の業務ルール (R-1 …) と操作の場面 (S-1 …) を確かめ方つきで AI に書かせ、
-   人が `tazuna flow next` で承認するまで実装に進ませない。承認は `.tazuna/flow.json` とコミットの `Tazuna-Flow:` 行に残り、
-   ID は変更の概要・テストや verify.md の名前・理由のコメントに付く (0.31.0。[docs/WORKFLOW.md](docs/WORKFLOW.md) の 3-13)
+5. **前提とテストを決めてから作る** (`tazuna flow`): 設計書の業務ルール (R-1 …) と操作の場面 (S-1 …) を確かめ方つきで
+   AI に書かせて人が承認し (0.31.0)、次に AI が ID ごとのテストを書いて人が ID とテストの名前の対応表を承認してから
+   実装に進ませる (前提 → テスト → 実装。0.32.0)。当てる前に changes.md が今の段で出してよいファイルかを見て、
+   外れたものを記録する (設定で止めることもできる)。承認と段は `.tazuna/flow.json` とコミットの `Tazuna-Flow:` 行に残り、
+   ID は変更の概要・テストや verify.md の名前・理由のコメントに付く ([docs/WORKFLOW.md](docs/WORKFLOW.md) の 3-13)
 
 レガシー VB.NET (`.sln` / `.vbproj`、Shift_JIS) を出発点にしていますが、C# の `.csproj` も同じように
 `.sln` の構成で扱えます (0.17.0。旧スタイル / SDK スタイル、WinForms の Designer.cs の要約)。TypeScript・Python・
@@ -51,7 +53,7 @@ npx tazuna               # Downloads の changes.md を自動検出して適用
 git diff                 # VS Code で差分レビュー・手修正
 npx tazuna build         # (VB.NET / C#) ビルドし、失敗ならエラーと周辺のコードをクリップボードへ → チャットに貼る
 npx tazuna verify        # (設定したとき) ビルドとテストを順に走らせ、結果をレポートに残す
-npx tazuna flow next     # (業務ルール・場面のある設計書) 前提を見て承認し、実装に進める
+npx tazuna flow next     # (業務ルール・場面のある設計書) 前提、次にテストの一覧を見て承認し、段を進める
 npx tazuna undo          # 直近の適用を巻き戻す
 ```
 
@@ -145,9 +147,9 @@ repomix の出力) が実ファイルとずれている**可能性が高いで�
 | `tazuna pack [入力]` | パックと本文用テキストを作り、貼るものをクリップボードへ (旧 slnmix。オプションは `tazuna pack --help`、説明は [docs/PACK.md](docs/PACK.md)) |
 | `tazuna build [入力]` | MSBuild でビルドし、失敗ならエラーと周辺のコードをクリップボードへ (旧 slnmix build) |
 | `tazuna verify` | PC ごとの設定 (`%APPDATA%\tazuna\config.json` の `verify`) のビルド・テストを順に走らせ、`.tazuna/reports/` に記録する。ビルド・テストの定義の変更と外へ出る / 消す操作は走らせる前に、テストを弱める変更・DB への書き込み・`review` の重要箇所は通った後に見せて承認を聞く。失敗の文面 (伏せたもの) をクリップボードへ。`--dry-run` / `--no-clip` / `--root` |
-| `tazuna flow [status]` / `tazuna flow next [<設計書>]` | 業務ルール・場面 (R-n / S-n) のある設計書の前提の状態と次にすることを出す / 前提 (目的・やらないこと・業務ルール・場面) を見せて承認を聞き、`.tazuna/flow.json` に残す (端末からだけ)。承認するまでその設計書は design モードのまま。`--root` |
+| `tazuna flow [status]` / `tazuna flow next [<設計書>]` / `tazuna flow back [<設計書>]` | 業務ルール・場面 (R-n / S-n) のある設計書の段 (前提 / テスト / 実装)・承認の状態・ID ごとのテストの対応表と次にすることを出す / 前提 (目的・やらないこと・業務ルール・場面)、テストの段ではテストの対応表を見せて承認を聞き、`.tazuna/flow.json` に残す (端末からだけ) / 承認を取り消して 1 つ前の段に戻す。前提を承認するまで design モード、テストを承認するまで tests モード。当てる前の段の検査は `tazuna.config.json` の `flow.strictness` (`record` で記録・`standard` で止める)。`--root` |
 | `tazuna [path]` | changes.md を適用。省略時は Downloads とプロジェクト直下から自動検出 (直近 30 分)。`--clip` でクリップボードから |
-| `tazuna watch` | Downloads とプロジェクト直下を見張り、起動後に届いた changes*.md を確認なしで適用し続ける (Ctrl+C で終了)。結果はタイトルでも知らせる (`--bell` で音も)。当てなかった Downloads の changes.md は `.tazuna/unapplied/` へ移す。別のリポジトリ向けらしいものは当てない。同じダウンロードフォルダを見る watch は 1 つだけ (別の場所で始めると前の watch は終了する)。画面で `p` Enter: パック / `c` Enter: 前回のパックで貼るものをもう一度コピー / `b` Enter: ビルド / `v` Enter: 検証 / `n` Enter: 前提の承認 / `h` Enter: 一覧。`--dry-run` で検証とプレビューだけ |
+| `tazuna watch` | Downloads とプロジェクト直下を見張り、起動後に届いた changes*.md を確認なしで適用し続ける (Ctrl+C で終了)。結果はタイトルでも知らせる (`--bell` で音も)。当てなかった Downloads の changes.md は `.tazuna/unapplied/` へ移す。別のリポジトリ向けらしいものは当てない。同じダウンロードフォルダを見る watch は 1 つだけ (別の場所で始めると前の watch は終了する)。画面で `p` Enter: パック / `c` Enter: 前回のパックで貼るものをもう一度コピー / `b` Enter: ビルド / `v` Enter: 検証 / `n` Enter: 前提・テストの承認 / `h` Enter: 一覧。`--dry-run` で検証とプレビューだけ |
 | `tazuna undo [ID]` | 履歴を巻き戻す (手修正がある場合は警告)。ID 省略で続けて実行すると 1 つずつ前の適用へ戻る |
 | `tazuna show [ID]` | 履歴の差分を表示 (VS Code、なければブラウザの閲覧レポートにフォールバック)。`--edit` で現在のファイルを差分を見ながら手修正 (VS Code のみ)、`--mine` で適用後の手修正分、`--changes` で変更概要、`--browser` でブラウザ強制 |
 | `tazuna list` | 履歴の一覧と合計サイズ |

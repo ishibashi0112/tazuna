@@ -35,6 +35,7 @@ import {
 } from "./assets/docTemplates.ts";
 import { FLOW_COMMAND } from "../brand.ts";
 import { PREMISE_STATE_LABELS, type PremiseStateKind } from "../core/flow.ts";
+import { STAGE_LABELS, type FlowStage } from "../core/flow-gate.ts";
 import type { ProcedureMode } from "./assets/procedure.ts";
 import type { DocsConfig } from "./slnmixConfig.ts";
 import type { ParseDiagnostic } from "./types.ts";
@@ -60,6 +61,10 @@ export interface DocEntry {
   premise?: PremiseStateKind | undefined;
   /** premise が changed のとき、前回の承認から変わった所 (表示用) */
   premiseChange?: string | undefined;
+  /** 設計書のみ。開発の流れの段 (前提 → テスト → 実装。ID が無ければ undefined) */
+  stage?: FlowStage | undefined;
+  /** テストの段で、承認したテストが変わったとき、変わった所 (表示用) */
+  testsChange?: string | undefined;
 }
 
 /** 状態行は ready でも、前提が承認されていない (承認の後に変わった) 設計書 */
@@ -277,6 +282,14 @@ function designTask(entry: DocEntry | undefined, newPath: string | undefined): s
   return `新しい設計書を作成する(${where})。ユーザーの依頼内容と受領資料をもとに <template kind="design"> の章立てで初版を書き、確認事項を挙げる。`;
 }
 
+/** テストの段の既定タスク */
+function testsTask(entry: DocEntry): string {
+  if (entry.testsChange !== undefined) {
+    return `設計書 ${entry.relativePath} のテストは、ユーザーが承認した後に変わりました(${entry.testsChange})。<flow> の対応表を見て、足りないテスト・手順を足し、変わったテストが業務ルール・場面のとおりかを確かめてください。実装のコードは変えません。`;
+  }
+  return `設計書 ${entry.relativePath} の業務ルール(R-n)と操作の場面(S-n)のうち、確かめ方が自動のものにテストを、DB のものに動作検証の手順(verify.md)を書く。テストの名前と手順の見出しの先頭に ID を付ける。実装のコードは変えない(テストをユーザーが承認してから、実装の段で書きます)。`;
+}
+
 /**
  * 作業モードと既定タスクを決める。
  */
@@ -313,11 +326,46 @@ export function decideMode(
   }
 
   const explicit = input.explicitMode;
+  const testing = docs.design.filter((d) => d.stage === "tests");
+  const autoTests =
+    explicit === undefined &&
+    drafts.length === 0 &&
+    (designTarget === undefined ? testing.length > 0 : designTarget.entry?.stage === "tests");
+  if (explicit === "tests" || autoTests) {
+    // テストの段: 前提を承認した設計書の ID ごとのテスト・手順を書く (--design で設計書を選べる)
+    const candidates = designTarget?.entry !== undefined ? [designTarget.entry] : testing;
+    if (designTarget !== undefined && designTarget.entry === undefined) {
+      return { kind: "error", message: `--design の設計書が見つかりません: ${input.designArg ?? ""}` };
+    }
+    const entry = candidates.length === 1 ? candidates[0] : undefined;
+    if (entry === undefined || entry.stage !== "tests") {
+      const why =
+        candidates.length > 1
+          ? `テストの段の設計書が複数あります。--design <名前> で対象を指定してください: ${candidates.map((d) => d.relativePath).join(", ")}`
+          : entry === undefined
+            ? `テストの段の設計書がありません(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
+            : entry.stage === undefined
+              ? `${entry.relativePath} には業務ルール・場面の ID がないため、テストの段はありません`
+              : entry.stage === "premise"
+                ? `${entry.relativePath} は前提の段です(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
+                : `${entry.relativePath} は実装の段です(テストを直すときは ${FLOW_COMMAND} back でテストの段に戻します)`;
+      return { kind: "error", message: why };
+    }
+    return {
+      kind: "decided",
+      decision: {
+        mode: "tests",
+        reason: `${explicit === "tests" ? "指定" : "自動"}: ${entry.relativePath} が${STAGE_LABELS[entry.stage]}の段${entry.testsChange !== undefined ? "(承認したテストが変わった)" : ""}`,
+        currentDesign: entry,
+        defaultTask: testsTask(entry),
+      },
+    };
+  }
   if (explicit !== undefined && explicit !== "design") {
     if (designTarget !== undefined) {
       return {
         kind: "error",
-        message: `--design は --mode design(または --mode 省略)でのみ使えます。`,
+        message: `--design は --mode design / tests(または --mode 省略)でのみ使えます。`,
       };
     }
     const decision: ModeDecision = {
@@ -404,6 +452,8 @@ const SPEC_MISSING_TASK =
  * (ひな型を渡すだけでは作られない)。design モードでは設計書自体が対象なので出さない。
  */
 export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): string[] {
+  // テストの段は文書を作らない (仕様書・引継ぎ書は実装の段で)
+  if (mode === "tests") return [];
   if (mode === "design") {
     // 設計中は仕様書の初版を「設計確定時」に作る。ただし既存機能の改修なら、
     // 設計書より先に改修対象の現状の仕様書(as-is)を起こしてもらう
@@ -447,6 +497,9 @@ function renderDoc(entry: DocEntry, transform: (text: string) => string): string
   if (entry.premise !== undefined) {
     attrs.push(`premise="${entry.premise}"`);
   }
+  if (entry.stage !== undefined) {
+    attrs.push(`stage="${entry.stage}"`);
+  }
   const body = transform(entry.content).replace(/\r?\n$/, "");
   return `<doc ${attrs.join(" ")}>\n${body}\n</doc>`;
 }
@@ -461,14 +514,15 @@ export function allDocs(docs: DocsResolution): DocEntry[] {
  * それ以外は引継ぎ書(なければ空)。
  */
 export function promptDocs(docs: DocsResolution, decision: ModeDecision): DocEntry[] {
-  if (decision.mode === "design") {
+  if (decision.mode === "design" || decision.mode === "tests") {
     return decision.currentDesign === undefined ? [] : [decision.currentDesign];
   }
   return docs.handoff === undefined ? [] : [docs.handoff];
 }
 
-/** 本文用テキストに入れるひな型の種別。design モードは design + spec、他は handoff + spec */
+/** 本文用テキストに入れるひな型の種別。design モードは design + spec、tests モードはなし、他は handoff + spec */
 export function promptTemplateKinds(mode: ProcedureMode): DocKind[] {
+  if (mode === "tests") return [];
   return mode === "design" ? ["design", "spec"] : ["handoff", "spec"];
 }
 
@@ -486,7 +540,7 @@ export function renderDocsBlock(
     "文書の更新は changes.md で出す(パスは path 属性)。設計書の status / blocking / deferred は 1 行目の状態行から。",
     ...(entries.some((e) => e.premise !== undefined)
       ? [
-          `設計書の premise は、目的・やらないこと・業務ルール(R-n)・場面(S-n)をユーザーが承認したか(approved = 承認済み / unapproved = 未承認 / changed = 承認の後に変わった。${FLOW_COMMAND} next で承認する)。`,
+          `設計書の premise は、目的・やらないこと・業務ルール(R-n)・場面(S-n)をユーザーが承認したか(approved = 承認済み / unapproved = 未承認 / changed = 承認の後に変わった。${FLOW_COMMAND} next で承認する)。stage は開発の流れの段(premise = 前提 / tests = テスト / implement = 実装。<flow> を参照)。`,
         ]
       : []),
     ...notes.map((n) => `- ${n}`),
@@ -516,7 +570,8 @@ export function describeDocs(docs: DocsResolution): string {
     const s = d.status;
     const state =
       s === undefined ? "状態行なし" : `${s.status}${s.blocking + s.deferred > 0 ? ` 必須 ${s.blocking} / 後回し ${s.deferred}` : ""}`;
-    const premise = d.premise === undefined ? "" : ` / 前提 ${PREMISE_STATE_LABELS[d.premise]}`;
+    const premise =
+      d.premise === undefined ? "" : ` / 前提 ${PREMISE_STATE_LABELS[d.premise]}${d.stage === undefined ? "" : ` / ${STAGE_LABELS[d.stage]}の段`}`;
     return `${path.posix.basename(d.relativePath)} [${state}${premise}]`;
   });
   const parts = [

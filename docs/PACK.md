@@ -199,9 +199,11 @@ npx tazuna pack Sub\Project.vbproj --stdout
       --no-instruction    規約文(<instruction>)を出さない
       --task <file|text>  依頼内容を出力末尾に <task> として同梱
                           (ファイルが存在すれば読み込み、なければ文字列)
-      --mode <full|plan|implement|design>
+      --mode <full|plan|implement|design|tests>
                           作業手順のモード(既定: full。docs 連携時は文書の
-                          状態から自動選択)
+                          状態と開発の流れの段から自動選択。tests はテストの段)
+      --quick             小さな変更として、開発の流れの段(前提 → テスト → 実装)を
+                          分けない(--task が必要。design / tests とは併用不可)
       --design <名前|file> design モードで対象の設計書を指定(なければ新規作成)
       --init-docs         docs/ 連携だけを設定する(tazuna init に含まれる)
       --init-config       VB.NET 以外のプロジェクト向けの tazuna.config.json
@@ -628,6 +630,7 @@ npx tazuna pack --task task.md                                # ファイルな�
 | `plan` | 方針を先に固める | 調査 / 方針 / 質問(推奨の答えつき。changes.md は出させない) |
 | `implement` | 承認済みの方針で実装 | 方針の確認(完了の条件を含む)/ 変更(changes.md)/ 自己検証 |
 | `design` | 設計書を質疑応答で仕上げる(docs 連携が必要) | 調査 / 設計書(changes.md)/ 確認事項 / 継続判定 |
+| `tests` | 前提を承認した設計書の ID ごとのテストを書く(開発の流れのテストの段。0.32.0) | 調査 / テスト(changes.md。実装のコードは出させない)/ 自己検証 / 継続判定 |
 
 大きめの変更は `plan` → `implement` の 2 ターンに分けると、回答の出力上限で
 changes.md が途中で切れるのを避けられます。`plan` の回答を手直しして
@@ -781,6 +784,16 @@ npx tazuna                # AI の changes.md(コードも文書も)を適用す
 承認の後に前提が変われば、承認し直すまで `design` に戻ります。表の無い設計書は今までどおりです
 (詳しくは [WORKFLOW.md](WORKFLOW.md) の 3-13)。
 
+前提を承認した後は**テストの段**です(0.32.0)。確かめ方が自動・DB の ID があれば、`tazuna flow next` で
+テストを承認するまで `tests` モードになり、AI は ID ごとのテスト・verify.md だけを書きます(名前・見出しの先頭に ID)。
+テストを承認すると `full` に進み、作業手順の末尾に「開発の流れ(実装の段)」の節(承認済みのテストを変えない・
+通ることを完了の条件にする)が付きます。パックと本文用テキストには `<flow>` が入り、今の段・ID ごとの確かめ方・
+今あるテストと手順の対応表(足りない ID・変えてはいけないテストのファイル)を載せます(伏せ字の規則はほかの
+ブロックと同じ)。`--quick --task "…"` は段を分けない小さな変更で、`<flow>` と手順の末尾の節で AI にそう伝え、
+適用のときの段の検査を飛ばします。どの段でパックを作ったかは `.tazuna/flow.json` に残し、適用(`npx tazuna`)が
+段の検査に使います。手順文の上書き(`procedure.md`)は `{{FLOW_SECTIONS}}` を残しておくと、この節が入ります
+(`--print-procedure` の出力には入っています)。
+
 - 仕様書や引継ぎ書がまだなければ、パックと本文用テキストの `<docs>` にその旨と
   「最初の回答で初版を create する」指示が入り、既定の依頼文にも先頭に足されます
   (設計書が済んで実装途中の既存プロジェクトを、設計書と引継ぎ書を置くだけで
@@ -789,7 +802,7 @@ npx tazuna                # AI の changes.md(コードも文書も)を適用す
   設計書を書きます
 - draft の設計書が複数あるときは `--design <名前>` で対象を指定します。存在しない
   名前なら `docs/design/<名前>.md` を新規作成する design モードになります
-- `--mode full|plan|implement` を明示すれば自動選択より優先します
+- `--mode full|plan|implement|tests` を明示すれば自動選択より優先します(`tests` はテストの段の設計書があるときだけ)
 - パックの `<docs>` には全文書が入り(添付側。検索で参照)、本文用テキストには
   「今編集される文書」だけが入ります(design モードは設計書、他は引継ぎ書)。
   設計書 64K 文字でも本文用テキストは約 80K で貼付上限内です

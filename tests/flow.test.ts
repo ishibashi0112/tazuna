@@ -218,9 +218,9 @@ describe("watch の n (前提の承認)", () => {
   it("n Enter は flow。一覧と案内の行は docs/ 連携があるときだけ n を出す", () => {
     expect(interpretWatchInput(["n"])).toEqual({ kind: "command", command: "flow" });
     expect(interpretWatchInput(["Ｎ"])).toEqual({ kind: "command", command: "flow" });
-    expect(describeWatchKeys({ build: false, flow: true }).join("\n")).toContain("n  前提を承認して実装に進める");
+    expect(describeWatchKeys({ build: false, flow: true }).join("\n")).toContain("n  前提かテストを承認して次の段に進める");
     expect(describeWatchKeys({ build: false }).join("\n")).not.toContain("前提");
-    expect(describeWatchGuide({ keys: true, build: false, flow: true })).toContain("n 前提の承認 / ");
+    expect(describeWatchGuide({ keys: true, build: false, flow: true })).toContain("n 承認して次の段へ / ");
   });
 });
 
@@ -255,12 +255,12 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
     const before = lookupFlow(root);
     expect(before.kind === "found" && before.designs.map((d) => d.state)).toEqual(["unapproved"]);
     expect(describeApprovalHint(root)).toContain("受注入力.md");
-    expect(flowTrailerLines(root)).toEqual(["Tazuna-Flow: 受注入力 premise=unapproved"]);
+    expect(flowTrailerLines(root)).toEqual(["Tazuna-Flow: 受注入力 stage=premise premise=unapproved tests=unapproved"]);
 
     const asked: string[] = [];
     const result = await runFlowNext(root, undefined, { ...yes, confirm: async (q) => (asked.push(q), true) });
     expect(result.kind).toBe("approved");
-    expect(asked).toEqual(["受注入力.md の前提を承認して、実装に進めますか?"]);
+    expect(asked).toEqual(["受注入力.md の前提を承認して、テストの段に進めますか?"]);
     const shown = output.join("");
     expect(shown).toContain("R-1  締めた月の受注は修正できない  [確かめ方: 自動(受注入力のテスト)]");
     expect(shown).toContain("S-2  締めた月の受注を直す  [確かめ方: 手動(メッセージの文言)]\n       前提: 3 月分を締めた\n       操作: 3 月の受注の数量を変えて保存\n");
@@ -270,7 +270,9 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
     expect(approval?.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     const approved = lookupFlow(root);
     expect(approved.kind === "found" && approved.designs[0]?.state).toBe("approved");
-    expect(flowTrailerLines(root)).toEqual([`Tazuna-Flow: 受注入力 premise=${approval?.fingerprint.slice(0, 12)}`]);
+    expect(approved.kind === "found" && approved.designs[0]?.stage).toBe("tests");
+    expect(flowTrailerLines(root)).toEqual([`Tazuna-Flow: 受注入力 stage=tests premise=${approval?.fingerprint.slice(0, 12)} tests=unapproved`]);
+    // テストがまだ無い (自動・DB の ID を確かめるテストがそろっていない) ので、承認を促さない
     expect(describeApprovalHint(root)).toBeNull();
 
     // 実装の途中で前提を変えた (changes.md で設計書の表を直した)
@@ -283,7 +285,7 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
     const changed = lookupFlow(root);
     expect(changed.kind === "found" && changed.designs[0]?.state).toBe("changed");
     expect(changed.kind === "found" && describeFlowDesign(changed.designs[0]!).join("\n")).toContain("前提 承認の後に変更 (変更 R-2)");
-    expect(flowTrailerLines(root)).toEqual(["Tazuna-Flow: 受注入力 premise=changed"]);
+    expect(flowTrailerLines(root)).toEqual(["Tazuna-Flow: 受注入力 stage=premise premise=changed tests=unapproved"]);
     output = [];
     expect((await runFlowNext(root, "受注入力", yes)).kind).toBe("approved");
     expect(output.join("")).toContain("前回の承認 (");
@@ -343,7 +345,7 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
   it("端末から実行されていなければ承認しない", async () => {
     const root = project(design("status=ready blocking=0 deferred=0"));
     expect(await flowCommand(["next", "--root", root])).toBe(1);
-    expect(output.join("")).toContain("前提の承認は端末から行ってください");
+    expect(output.join("")).toContain("承認・取り消しは端末から行ってください");
     expect(lookupFlow(root).kind === "found" && (lookupFlow(root) as { designs: Array<{ state: string }> }).designs[0]?.state).toBe("unapproved");
   });
 
@@ -371,7 +373,7 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
       verifyAvailable: false,
       writeClipboard: () => ({ ok: true }),
     });
-    await waitFor(() => text().includes("n  前提を承認して実装に進める"), "keys");
+    await waitFor(() => text().includes("n  前提かテストを承認して次の段に進める"), "keys");
     writeFileSync(
       join(downloads, "changes.md"),
       doc(
@@ -390,7 +392,7 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
     );
     await waitFor(() => text().includes("前提がそろった設計書があります: 受注入力.md"), "hint");
     input.write("n\n");
-    await waitFor(() => text().includes("受注入力.md の前提を承認して、実装に進めますか? → y を打って Enter で承認します"), "question");
+    await waitFor(() => text().includes("受注入力.md の前提を承認して、テストの段に進めますか? → y を打って Enter で承認します"), "question");
     input.write("y\n");
     await waitFor(() => text().includes("✓ 受注入力.md の前提を承認しました"), "approved");
     ac.abort();
@@ -425,8 +427,9 @@ describe("tazuna flow (承認の記録・状態・コミットの行)", () => {
       const body = git(root, "log", "-1", "--format=%B");
       const fingerprint = (lookupFlow(root) as { designs: Array<{ fingerprint: string }> }).designs[0]?.fingerprint.slice(0, 12);
       expect(body).toContain(`ID: R-2`);
-      expect(body.trimEnd().split("\n").at(-1)).toBe(`Tazuna-Flow: 受注入力 premise=${fingerprint}`);
-      expect(output.join("")).toContain("開発の流れ: 受注入力 前提 承認済み");
+      // 前提を承認するとテストの段。a.txt はテストではないので、段の外の変更として残す (厳しさが既定の記録)
+      expect(body.trimEnd().split("\n").at(-1)).toBe(`Tazuna-Flow: 受注入力 stage=tests premise=${fingerprint} tests=unapproved outside=1`);
+      expect(output.join("")).toContain("開発の流れ: 受注入力 テストの段 (段の外の変更 1 ファイル)");
     });
   });
 });

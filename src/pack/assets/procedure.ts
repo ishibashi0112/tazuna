@@ -116,19 +116,29 @@
  *   実装の途中で前提を変えるときはコードを変えずに設計書の表を直させる (承認し直してから実装に戻る)。
  *   バッチの完了で仕様書へ同じ ID のまま移させる
  * docs/ 連携の無い本文は v14 と同じ(版数の行だけ)
+ *
+ * v16 (2026-11-29、開発の流れの段階 2a「テストの段を分ける」。設計書 §17 の 2026-11-29):
+ * - tests モード: 前提を承認した設計書の ID ごとに、確かめ方が自動ならテスト、DB なら動作検証の手順を書かせる
+ *   (実装のコードは出さない。今のコードでは失敗するテストにする。名前の先頭に ID)。tazuna が対応表を作り、
+ *   ユーザーが tazuna flow next でテストの一覧を承認してから実装の段 (full) に進む
+ * - {{FLOW_SECTIONS}} (末尾。業務ルール・場面の ID のある設計書があるときだけ): 実装の段では承認済みのテスト・手順を
+ *   変えず新しく出させない (「自動テスト」「動作検証」の節の「同じ changes.md に含める」は承認済みのもので満たされる)。
+ *   テストが違うと分かれば理由だけ書いて止めさせる。quick (pack --quick) ではテストと実装を 1 つの changes.md に
+ * - design モード: ID を設計書をまたいで重ならないように振らせる。継続判定に tests モードの「テスト確定」
+ * ID のある設計書の無い本文は v15 と同じ(版数の行と、docs 連携の継続判定の括弧書きだけ)
  */
 
 import { FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../../brand.ts";
 import type { ProjectLanguage } from "../projectLanguage.ts";
 
-export const PROCEDURE_VERSION = 15;
+export const PROCEDURE_VERSION = 16;
 
 /** 構成の種類(設定ファイルの kind と同じ。手順文の表現の切り替えに使う) */
 export const PROCEDURE_LAYOUTS = ["solution", "generic"] as const;
 export type ProcedureLayout = (typeof PROCEDURE_LAYOUTS)[number];
 export const DEFAULT_PROCEDURE_LAYOUT: ProcedureLayout = "solution";
 
-export const PROCEDURE_MODES = ["full", "plan", "implement", "design"] as const;
+export const PROCEDURE_MODES = ["full", "plan", "implement", "design", "tests"] as const;
 export type ProcedureMode = (typeof PROCEDURE_MODES)[number];
 
 export const DEFAULT_PROCEDURE_MODE: ProcedureMode = "full";
@@ -138,7 +148,7 @@ export function isProcedureMode(value: string): value is ProcedureMode {
 }
 
 /**
- * {{MODE}} / {{MODE_SECTIONS}} / {{DOCS_SECTIONS}} / {{TEST_SECTIONS}} / {{DB_SECTIONS}} を含む
+ * {{MODE}} / {{MODE_SECTIONS}} / {{DOCS_SECTIONS}} / {{TEST_SECTIONS}} / {{DB_SECTIONS}} / {{FLOW_SECTIONS}} を含む
  * テンプレート(procedure.md でも同じプレースホルダが使える)
  */
 export const PROCEDURE_TEMPLATE = `<!-- ${TOOL_NAME} procedure v${PROCEDURE_VERSION} (mode: {{MODE}}{{LAYOUT:NOTE}}) -->
@@ -180,7 +190,7 @@ export const PROCEDURE_TEMPLATE = `<!-- ${TOOL_NAME} procedure v${PROCEDURE_VERS
 - 古いコードをコメントアウトして残さないでください。不要になったコードは削除します
 - 既存コードにある修正履歴のコメント(日付・担当者・START / END の印など)は、書き方の手本にしないでください
 - 今回変更する範囲にあるコメントが、変更後のコードと食い違う、または不要になった場合は、同じ変更で直すか削除してください。変更する範囲の外のコメントには触れないでください
-{{DOCS_SECTIONS}}{{TEST_SECTIONS}}{{DB_SECTIONS}}`;
+{{DOCS_SECTIONS}}{{TEST_SECTIONS}}{{DB_SECTIONS}}{{FLOW_SECTIONS}}`;
 
 // ---- 「回答の構成」の部品。モードごとに番号を振って組み立てる ----
 
@@ -332,7 +342,7 @@ const DESIGN_INVESTIGATE_BODY = `受領した資料(テーブル定義・既存�
 
 const DESIGN_DOC_BODY = `設計書を changes.md で出してください。初回は <template kind="design"> の章立てで docs/design/<画面名または機能名>.md を create、2 回目以降は <docs> にある現在の設計書への replace(章の大半が変わるときは rewrite)です。全文を出し直さず、変わった箇所だけを replace にしてください。
 依頼が既存の画面・機能の改修(仕様追加・変更)で、その画面の仕様書が <docs> にない場合は、設計書より先に、改修対象の画面・機能に限った現状の仕様書(as-is)を <template kind="spec"> の章立てで docs/spec/<画面名>.md として同じ changes.md で create してください。パックのコードから読み取れる振る舞いだけを書き、読み取れないことは「未確認」と記します。プロジェクト全体の仕様書を一度に起こさないでください。設計書の変更点(§1-3)は、その仕様書の § を参照して「現状 → 変更後」で書いてください。
-§1-4 業務ルールと §1-5 操作の場面は、何を作り、それを何で確かめるかを決める一覧です。業務ルールは「〜のとき、〜する」の 1 文、場面は前提・操作・期待する結果で 1 行ずつ書き、ID(R-1、S-1 …)と確かめ方(自動 / DB / 手動 と、何で確かめるか)を付けてください。いつもの流れだけでなく、業務ルールに当たる操作(エラーになる操作)の場面も入れます。ユーザーは目的・やらないこと・この 2 つの表だけを読んで承認するので、コードを知らない人が読める言葉で書いてください。ID は振り直さず、やめたものは消さずに先頭に「廃止: 」と書きます。
+§1-4 業務ルールと §1-5 操作の場面は、何を作り、それを何で確かめるかを決める一覧です。業務ルールは「〜のとき、〜する」の 1 文、場面は前提・操作・期待する結果で 1 行ずつ書き、ID(R-1、S-1 …)と確かめ方(自動 / DB / 手動 と、何で確かめるか)を付けてください。ID は設計書をまたいで重ならないように、<docs> のほかの設計書にある最大の番号の次から振ります。いつもの流れだけでなく、業務ルールに当たる操作(エラーになる操作)の場面も入れます。ユーザーは目的・やらないこと・この 2 つの表だけを読んで承認するので、コードを知らない人が読める言葉で書いてください。ID は振り直さず、やめたものは消さずに先頭に「廃止: 」と書きます。
 設計書の 1 行目の状態行(status / blocking / deferred)を、確認事項(§10)の未回答数と一致するように更新してください。必須の未回答が 0 件になったら status=ready にし、版(見出しの vX.Y)と更新履歴(§12)も進めてください。§1-4・§1-5 に ID があるときは、ユーザーが ${FLOW_COMMAND} next で承認するまで実装に進みません。
 コードの変更はこのモードでは出しません。`;
 
@@ -344,6 +354,28 @@ const DESIGN_CONTINUE_BODY = `次のどちらかを 1 行で書いてくださ�
 - 「継続判定: 設計確定」— 必須の確認事項が 0 件。実装は新しいチャットで始めるようユーザーに伝え、次に打つべき操作(§1-4・§1-5 に ID があれば ${FLOW_COMMAND} next で目的・業務ルール・場面の一覧を確かめて承認 → ${PACK_COMMAND} の実行 → 新しいチャットにパックを添付し本文用テキストを貼る)を案内してください
 設計確定のときは、仕様書がまだなければ同じ changes.md に初版(<template kind="spec"> の §1〜§4 まで。docs/spec/<設計書と同じファイル名>.md を create)を含め、改修で既に現状の仕様書があれば変更後の振る舞いを「未」の実装状況で追記してください。
 このモードでは引継ぎ書を書きません(設計書自体が次のチャットへの引継ぎになります)。`;
+
+const TESTS_INVESTIGATE_BODY = `<flow> の「今の段」の設計書の業務ルール(R-n)と操作の場面(S-n)と、その確かめ方を読み、<flow> の対応表でテスト・手順の足りない ID を挙げてください。
+手本にする既存のテスト(置き場・書き方・前提データの入れ方)と、テストから呼ぶ既存のクラス・メソッド・画面の部品を挙げてください。設計書の処理仕様にあって、まだ無いもの(これから実装するもの)は、設計書に書かれた名前のとおりに呼ぶ前提で挙げてください。`;
+
+const TESTS_BODY = `確かめ方が自動の ID にはテストを、DB の ID には動作検証の手順(verify.md)を、changes.md で出してください。手動だけの ID には何も書きません(設計書の行がそのまま確認の項目です)。
+- 1 つの ID に 1 つ以上のテスト・手順を書き、テストの名前と手順の見出しの先頭に ID を書いてください(例:「S-3 締めた月の受注は保存できない」。名前に - を使えない言語では S3_締めた月の受注は保存できない のように。1 つのテストで 2 つの ID を確かめるときは S3_R2_… と並べます)
+- 場面のテストは、前提・操作・期待する結果をそのまま準備・操作・確認の 3 段にしてください。業務ルールのテストは、ルールに当たるときと当たらないときの両方を確かめてください
+- テストは、まだ実装していない今のコードでは失敗するように書いてください(期待する結果を、今の振る舞いでは満たせないものにする)。今のコードが既に満たしている振る舞いを固定するテストなら、そのことを CHANGES の概要に書いてください
+- 実装のコード(画面・処理・設定)は変えず、足さないでください。テストが呼ぶメソッドや画面の部品がまだ無くても、テストだけを出します(実装の段で作るまでビルドが通らなくて構いません)。テストのプロジェクトや置き場がまだ無いときは、置き場と作り方を推奨とともに示し、変更を出さずにユーザーの返事を待ってください
+- テストのファイルは設計書ごとに分けてください(ほかの設計書の承認済みのテストのファイルには足さない。承認はファイルの単位です)
+- CHANGES の概要の 2 行目以降に、テスト・手順を書いた ID を「ID: S-1, S-2, R-1」の 1 行で書いてください`;
+
+const TESTS_VERIFY_BODY = `次を確認してください。
+- 確かめ方が自動・DB のすべての ID(廃止を除く)に、名前や見出しの先頭に ID を付けたテスト・手順がある
+- テスト・手順以外のコード(実装・画面・設定)を changes.md に入れていない
+- 期待する結果が設計書の場面・ルールの文言と合っており、設計書に無い振る舞いを確かめていない
+問題があれば changes.md を修正してから回答を確定してください。`;
+
+const TESTS_CONTINUE_BODY = `次のどちらかを 1 行で書いてください。
+- 「継続判定: 継続」— テストの置き場の確認など、ユーザーの返事を待っている
+- 「継続判定: テスト確定」— 確かめ方が自動・DB のすべての ID にテスト・手順を出した。ユーザーに、changes.md を適用 → ${FLOW_COMMAND} next でテストの一覧を確かめて承認 → ${PACK_COMMAND} の実行 → 新しいチャットにパックを添付し本文用テキストを貼って実装する、と案内してください(テストを書いたこの会話の続きでは実装しません)
+このモードでは引継ぎ書と仕様書を書きません。`;
 
 function section(number: number, title: string, body: string): string {
   return `### ${number}. ${title}\n${body}`;
@@ -397,6 +429,12 @@ function buildModeSections(
     section(3, "確認事項", DESIGN_QUESTIONS_BODY),
     section(4, "継続判定", DESIGN_CONTINUE_BODY),
   ].join("\n\n"),
+  tests: [
+    section(1, "調査", TESTS_INVESTIGATE_BODY),
+    section(2, "テスト", TESTS_BODY),
+    section(3, "自己検証", TESTS_VERIFY_BODY),
+    section(4, "継続判定", TESTS_CONTINUE_BODY),
+  ].join("\n\n"),
   };
 }
 
@@ -445,7 +483,7 @@ export const DOCS_SECTIONS = `
 
 ## チャットの継続と引継ぎ
 
-- すべての回答の末尾に「継続判定: 継続」「継続判定: 引継ぎ推奨(理由)」「継続判定: 引継ぎ」のいずれかを 1 行付けてください(design モードでは「設計確定」が「引継ぎ」に相当し、引継ぎ書は書きません)
+- すべての回答の末尾に「継続判定: 継続」「継続判定: 引継ぎ推奨(理由)」「継続判定: 引継ぎ」のいずれかを 1 行付けてください(design モードでは「設計確定」、tests モードでは「テスト確定」が「引継ぎ」に相当し、引継ぎ書は書きません)
 - 「引継ぎ」(同意を待たない): 実装バッチが 1 つ完了し、ユーザーがビルドと動作確認の成功を伝えたら、その回答で次を行ってください
   1. 仕様書を実装した振る舞いに合わせて更新し、引継ぎ書(<docs> の kind="handoff" の path。なければ docs/HANDOFF.md)を rewrite(初回は create)する changes.md を出す(コードの変更は含めない)
   2. 「適用ツールで適用 → ${PACK_COMMAND} を再実行 → 新しいチャットにパックを添付し本文用テキストを貼る」と案内する
@@ -559,6 +597,27 @@ export const DB_SECTIONS = buildDbSections(false);
 /** docs/db/schema.md が ashiato schema --data の出力のときの DB_SECTIONS(v12) */
 export const DB_SECTIONS_WITH_DATA = buildDbSections(true);
 
+/**
+ * 業務ルール・場面の ID のある設計書があるときだけ手順文の末尾に付く節(v16)。実装の段 (full / plan / implement) と
+ * quick (pack --quick) で中身が違う。前提の段 (design) とテストの段 (tests) はモードの「回答の構成」に書いてある
+ */
+export const FLOW_SECTIONS: Readonly<Record<"implement" | "quick", string>> = {
+  implement: `
+## 開発の流れ(実装の段)
+
+- <flow> の設計書は、業務ルール・場面と、それを確かめるテスト・動作検証の手順をユーザーが承認済みです。承認済みのテスト・手順が通ることを完了の条件にしてください
+- テストのファイルと verify.md は、この段では変えず、新しく出さないでください(「自動テスト」「動作検証」の節の「同じ changes.md に含める」は、承認済みのテスト・手順で満たされています)
+- 承認済みのテストが設計書と食い違う、またはテストが足りないと分かったら、コードの変更を出さずに、どのテストのどこが・なぜ違うかだけを書いて回答を終えてください(ユーザーが ${FLOW_COMMAND} back でテストの段に戻して直します)
+- CHANGES の概要の「ID: 」の行には、その変更で通るようになるテストの ID を書いてください
+`,
+  quick: `
+## 開発の流れ(小さな変更)
+
+- ユーザーは今回を小さな変更(quick)として、前提・テスト・実装の段を分けずに進めることを選びました。変更した振る舞いを確かめるテストがあれば、同じ changes.md に含めてください
+- 設計書の業務ルール・場面は変えないでください。置いた前提は CHANGES の概要の「前提: 」の行に書きます。業務ルール・場面を変える必要があるほどの変更なら、そう書いて変更を出さずに終えてください
+`,
+};
+
 export interface RenderProcedureOptions {
   /**
    * docs/ 連携が有効か({{DOCS_SECTIONS}} に文書の扱いと引継ぎの節を入れる)。
@@ -588,11 +647,16 @@ export interface RenderProcedureOptions {
    * 替えるか併記する。省略・空は Visual Basic だけ(v10 と同じ本文)。generic 構成では使わない
    */
   languages?: readonly ProjectLanguage[] | undefined;
+  /**
+   * 開発の流れの段({{FLOW_SECTIONS}}。v16)。implement は実装の段、quick は pack --quick。
+   * 省略は ID のある設計書が無い(空文字)。"placeholder" はプレースホルダを残す
+   */
+  flow?: "implement" | "quick" | "placeholder" | undefined;
 }
 
 /**
  * テンプレートの {{MODE}} / {{MODE_SECTIONS}} / {{LAYOUT:...}} / {{DOCS_SECTIONS}} /
- * {{TEST_SECTIONS}} / {{DB_SECTIONS}} をモードと設定に応じて置換する。プレースホルダが
+ * {{TEST_SECTIONS}} / {{DB_SECTIONS}} / {{FLOW_SECTIONS}} をモードと設定に応じて置換する。プレースホルダが
  * なければそのまま返す(procedure.md による上書きで使う)。docs / tests / db が無効なら
  * それぞれのプレースホルダは空文字になる。
  */
@@ -626,6 +690,9 @@ export function renderProcedureTemplate(
       "{{DB_SECTIONS}}",
       options.db === "data" ? DB_SECTIONS_WITH_DATA : options.db === true ? DB_SECTIONS : "",
     );
+  }
+  if (options.flow !== "placeholder") {
+    rendered = rendered.replaceAll("{{FLOW_SECTIONS}}", options.flow === undefined ? "" : FLOW_SECTIONS[options.flow]);
   }
   return rendered;
 }

@@ -38,7 +38,10 @@ import {
   type TaskResolution,
 } from "../pack/procedureFile.ts";
 import { DOC_TEMPLATES_DIR } from "../pack/assets/docTemplates.ts";
-import { attachPremises } from "./flow.ts";
+import { attachPremises, chooseStage, renderFlowBlock } from "./flow.ts";
+import { STAGE_LABELS, type GateStage } from "../core/flow-gate.ts";
+import { describeCoverageCounts } from "../core/flow-tests.ts";
+import { recordFlowSession } from "../infra/flow.ts";
 import { buildRepomixOutput, formatLabelCounts, type RepomixSource } from "../pack/services/repomixExporter.ts";
 import { CONFIG_FILE_NAME, configFileNameIn, LEGACY_CONFIG_FILE_NAME, loadSlnmixConfig } from "../pack/slnmixConfig.ts";
 import { projectLanguageOf, type ProjectLanguage } from "../pack/projectLanguage.ts";
@@ -100,11 +103,14 @@ export const PACK_USAGE = `使い方:
       --no-instruction  規約文(<instruction>)を出さない
       --task <file|text>  依頼内容を <task> として同梱する。ファイルが存在すれば
                         読み込み、なければ文字列として扱う
-      --mode <full|plan|implement|design>
+      --mode <full|plan|implement|design|tests>
                         作業手順(<procedure>)のモード(既定: full。docs 連携時は
-                        文書の状態から自動選択)
+                        文書の状態と開発の流れの段から自動選択。tests はテストの段)
       --design <名前|file>
-                        design モードで対象の設計書を指定
+                        design / tests モードで対象の設計書を指定
+      --quick           小さな変更として、開発の流れの段 (前提 → テスト → 実装) を
+                        分けずにテストと実装を 1 つの changes.md で出させる(--task 必須。
+                        次の ${PACK_COMMAND} まで、当てる前の段の検査をしない)
       --init-docs       docs/ 連携だけを設定する(${INIT_COMMAND} に含まれる)
       --init-config     .sln の無いプロジェクト向けの ${CONFIG_FILE_NAME}
                         (kind: "generic"。拡張子を見て include / exclude を書く)
@@ -221,6 +227,7 @@ export function packCommand(argv: string[]): number {
       "no-prompt": { type: "boolean", default: false },
       "print-prompt": { type: "boolean", default: false },
       "no-clip": { type: "boolean", default: false },
+      quick: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: true,
@@ -245,6 +252,7 @@ export function packCommand(argv: string[]): number {
         docs: "placeholder",
         tests: "placeholder",
         db: "placeholder",
+        flow: "placeholder",
         layout: printConfig.config.kind,
         // C# のプロジェクトがあれば C# の語句にする(入力が見つからなければ Visual Basic)
         languages: printConfig.config.kind === "generic" ? undefined : languagesForPrint(positionals[0]),
@@ -261,6 +269,16 @@ export function packCommand(argv: string[]): number {
   if (explicitMode !== "implement" && values.plan !== undefined) {
     err("--plan は --mode implement でのみ使えます。");
     return 1;
+  }
+  if (values.quick) {
+    if (values.task === undefined) {
+      err("--quick には --task で変更の内容を書いてください(小さな変更として段を分けずに進めた記録になります)。");
+      return 1;
+    }
+    if (explicitMode === "design" || explicitMode === "tests" || values.design !== undefined) {
+      err("--quick は実装のモード(full / plan / implement)で使います(--mode design / tests・--design とは使えません)。");
+      return 1;
+    }
   }
 
   // .sln の無いプロジェクト向けの設定ファイルを作る(入力の解決より前。.sln は無い前提)
@@ -502,6 +520,8 @@ export function packCommand(argv: string[]): number {
   let mode = explicitMode ?? DEFAULT_PROCEDURE_MODE;
   let modeReason = explicitMode === undefined ? "既定" : "指定";
   let defaultTask: string | undefined;
+  let flowStage: GateStage | undefined;
+  let flowBlock: string | undefined;
   if (config.docs !== undefined) {
     docs = docsRead ?? resolveDocs(rootDir, config.docs, {
       readTextFile: readSourceTextFile,
@@ -517,11 +537,19 @@ export function packCommand(argv: string[]): number {
       if (design.state === "changed") {
         err(`前提: ${name} は承認の後に変わりました (${design.entry.premiseChange ?? ""})。${FLOW_COMMAND} next で承認し直すまで design モードです`);
       } else if (design.state === "unapproved" && design.entry.status?.status === "ready" && design.entry.status.blocking === 0) {
-        err(`前提: ${name} の確認事項はそろっていますが、前提が未承認です。${FLOW_COMMAND} next で承認すると、次のパックから実装 (full) になります`);
+        err(`前提: ${name} の確認事項はそろっていますが、前提が未承認です。${FLOW_COMMAND} next で承認すると、次のパックからテストの段になります`);
+      } else if (design.stage === "tests") {
+        const blocking = design.coverage.problems.some((p) => p.severity === "error");
+        err(
+          blocking
+            ? `テスト: ${name} はテストの段です (${describeCoverageCounts(design.coverage)})。AI がテスト・手順を書き、${FLOW_COMMAND} next で承認すると実装 (full) になります`
+            : `テスト: ${name} のテスト・手順はそろっています。${FLOW_COMMAND} next で一覧を確かめて承認すると、次のパックから実装 (full) になります`,
+        );
       }
     }
+    // --quick: 段を分けずにテストと実装を 1 つの changes.md で (次のパックまで当てる前の段の検査をしない)
     const decided = decideMode(docs, {
-      ...(explicitMode === undefined ? {} : { explicitMode }),
+      ...(explicitMode === undefined ? (values.quick ? { explicitMode: "full" as const } : {}) : { explicitMode }),
       ...(values.design === undefined ? {} : { designArg: values.design }),
     });
     if (decided.kind === "error") {
@@ -529,9 +557,29 @@ export function packCommand(argv: string[]): number {
       return 1;
     }
     mode = decided.decision.mode;
-    modeReason = decided.decision.reason;
+    modeReason = values.quick ? "quick: 段を分けない小さな変更" : decided.decision.reason;
     defaultTask = decided.decision.defaultTask;
     const strict = !values["no-strict-mask"];
+    if (flow.designs.length > 0) {
+      const current = decided.decision.currentDesign;
+      const chosen = chooseStage(flow.designs, current === undefined ? null : current.relativePath, values.quick);
+      flowStage = chosen.stage;
+      const block = renderFlowBlock(flow.designs, chosen.stage, chosen.design);
+      flowBlock = values["no-mask"] ? block : maskCredentials(block, { vbSource: false, strict }).content;
+      err(`開発の流れ: ${STAGE_LABELS[chosen.stage]}の段${chosen.design === null ? "" : ` (${path.posix.basename(chosen.design.entry.relativePath)})`}`);
+      // 当てる前の段の検査が、このパックの設計書と quick を使う (changes.md は状態ディレクトリを変えられない)
+      if (!values["print-prompt"]) {
+        try {
+          recordFlowSession(rootDir, {
+            stage: chosen.stage,
+            design: chosen.design?.entry.relativePath ?? null,
+            packedAt: new Date().toISOString(),
+          });
+        } catch (e) {
+          err(`警告: 開発の流れの段を記録できませんでした (${e instanceof Error ? e.message : String(e)})`);
+        }
+      }
+    }
     docsTail = {
       docs,
       decision: decided.decision,
@@ -541,8 +589,8 @@ export function packCommand(argv: string[]): number {
             transform: (text: string) => maskCredentials(text, { vbSource: false, strict }).content,
           }),
     };
-  } else if (explicitMode === "design" || values.design !== undefined) {
-    err(`--mode design / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
+  } else if (explicitMode === "design" || explicitMode === "tests" || values.design !== undefined) {
+    err(`--mode design / tests / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
     return 1;
   }
   err(`モード: ${mode}(${modeReason})`);
@@ -595,6 +643,12 @@ export function packCommand(argv: string[]): number {
       db: dbSchema === undefined ? false : dbSchema.hasData === true ? "data" : true,
       layout,
       languages: sources.map((source) => source.parseResult.language),
+      // 開発の流れ: 実装の段 (承認済みのテストを変えない) か quick。前提の段・テストの段はモードの本文に書いてある
+      ...(flowStage === "quick"
+        ? { flow: "quick" as const }
+        : flowStage === "implement" && (mode === "full" || mode === "plan" || mode === "implement")
+          ? { flow: "implement" as const }
+          : {}),
     },
     rootDir,
     process.cwd(),
@@ -614,6 +668,7 @@ export function packCommand(argv: string[]): number {
     instruction,
     ...(output.environmentBlock === undefined ? {} : { environment: output.environmentBlock }),
     ...(docsTail === undefined ? {} : { docs: docsTail }),
+    ...(flowBlock === undefined ? {} : { flow: flowBlock }),
     ...(dbSchema === undefined
       ? {}
       : {
