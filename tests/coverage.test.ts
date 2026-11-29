@@ -408,7 +408,9 @@ describe.skipIf(!hasGit)("tazuna verify の変えた行とテスト", () => {
     const result = await runVerify(root, root, o);
     expect(result.kind).toBe("passed");
     const rec = latestVerifyRecord(root);
-    expect(rec?.coverage?.sources).toEqual([{ step: "カバレッジ", path: "coverage/lcov.info", format: "lcov", entries: 2 }]);
+    // node 22 の lcov はテストのファイルも載せ (2 件)、node 24 からはテストのファイルを既定で外す (1 件)
+    expect(rec?.coverage?.sources).toEqual([{ step: "カバレッジ", path: "coverage/lcov.info", format: "lcov", entries: expect.any(Number) }]);
+    expect([1, 2]).toContain(rec?.coverage?.sources[0]?.entries);
     expect(rec?.coverage?.files).toEqual([
       {
         path: "src/calc.mjs",
