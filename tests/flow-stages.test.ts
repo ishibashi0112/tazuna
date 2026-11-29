@@ -203,7 +203,7 @@ describe("段の検査 (core/flow-gate.ts)", () => {
   it("設定の flow: 記録が既定、日本語でも書ける。知らない項目・値は既定と注記", () => {
     expect(parseFlowSettings(undefined)).toEqual({ settings: { strictness: "record" }, message: null });
     expect(parseFlowSettings({ strictness: "標準" })).toEqual({ settings: { strictness: "standard" }, message: null });
-    expect(parseFlowSettings({ strictness: "strict" }).message).toContain('flow.strictness は "record"');
+    expect(parseFlowSettings({ strictness: "strictest" }).message).toContain('flow.strictness は "record"');
     expect(parseFlowSettings({ strict: true }).message).toContain('知らない項目 "strict"');
     expect(parseFlowSettings("standard").settings.strictness).toBe("record");
   });

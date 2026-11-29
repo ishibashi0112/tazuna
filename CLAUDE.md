@@ -459,8 +459,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
 - 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0 (下記)。段階 3b 以降 (コメントの検査・
-  途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
+  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0 (下記)。段階 3c (変えた行のテストの網羅)・
+  段階 4 (途中からの導入の手順) は未着手): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
   (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
   core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
   コードブロックの中は読まない)、前提 = 目的 (§1-1)・やらないこと (§1-2)・その行。指紋 (premiseFingerprint) は空白・空行・表の
@@ -599,6 +599,39 @@ npm の tazuna は 2026-11-01 時点で空き。
   AI 役での確かめは /mnt/project-files/flow-spec-add-eval/ (設計書 §17 の 2026-11-29。実装・記録の段で足すよう頼んだ 7 回とも設計書だけ・
   R-5 / S-6 と例を最大の番号の次から・前からある ID は不変。テストの段 4 回とも新しいファイルに書き、前からある 9 ID が `=`。v18 の手順文では
   2 回とも前からあるファイルの先頭に定数を足し、9 ID が「今のコードで通る」になった)。テストは tests/flow-spec-add.test.ts
+- 開発の流れ・コメントの検査と厳格 (v0.37.0 / 2026-11-29、設計の段階 3b。変えた行がテストで動いたかの計測は 3c、途中からの導入は段階 4):
+  ①**コメントの検査** (core/comment-check.ts。純粋): 言語 (commentLanguageOf: source-lexer の言語 + VB (.vb .bas .cls .frm .ctl .vbs) + SQL) ごとに
+  行のコメント (lineComments。VB は文字列の外の `'`・‘’・文頭の REM、`'''` は説明。SQL は `--` と `/* */`。ほかは source-lexer の
+  commentRegions (Lexer が字句解析の途中で記録したコメントの範囲)) を読み、changes.md が足した・変えた行 (addedLineIndexes: diffLines の
+  ins から、空行と、消した行と同じ文字の行 (字下げ・移動だけ) を除く) だけを見る。historyReason = 日付 + 変更の種類 / 作成日・更新日の印 /
+  日付 + 短い残り (文の助詞が無い) / 先頭の日付 + 担当者らしい語 (「2014/04/01 山田 税率8%対応」。「以降」「onwards」などは除く) / ADD・MOD などの英字の印 (大文字小文字を区別) / 範囲の印 (START・END・▼▲・ここから) / 括弧の印 / 変更履歴の
+  見出し / 文末の「〜しました・〜した」/ 「済み」で終わる / 文頭の「以前は・旧処理」/ 「から…に変更」/ 英語の was changed・bug fix など /
+  チケット番号 + 対応。**文の中の「変更する」「追加料金」「変更前の」は数えない** (説明のコメントと見分けられないため。「端数処理を四捨五入に
+  変更」のような文末の体言止めも数えない)。commentedCodeReason = 言語ごとの形 (代入・呼び出し・制御構文・`;` で終わる文・`{` / `}`・Python の
+  `for … in …:`・SQL の大文字のキーワード) で、英語の 3 語以上の文・日本語は強い形 (End If など) のときだけ、TODO / eslint / @ などの指示は除く。
+  説明のコメント (`'''`・`/**`・`///`) と行末のコメントはコメントアウトとみなさない。Designer.vb / .cs (isDesignerPath) は、コメントの外の
+  コードの部分が制御構文・ラムダ・AddHandler などなら designer。検査の順は経緯 → コメントアウト → designer で 1 行 1 つ。
+  過去の AI の回答 137 件で、手順文 v10 より前 (v9) の 5 + 2 件だけが当たり (すべて正しい)、v10 以降は 0 件。tazuna 自身の 4,536 コメントで
+  経緯 13 (どれも本物の変更履歴か自分の文の引用)・コード 0、英語の node_modules の 10,282 コメントで経緯 0・コード 17 (本物のコメントアウトかコードの書き方の例)
+  ②**適用** (commands/apply.ts): 書くファイル (commentFilesOf: 消すもの・読めないもの・1 MiB 超は見ない) を検査し、記録・標準は当てた結果の後に
+  行番号つきで知らせる (止めない。ID の設計書が無いプロジェクトでも)。**厳しさ「厳格」**(core/flow-gate.ts の Strictness に strict。`"strict"` /
+  `"厳格"`。blocksOutside は標準と厳格) なら、コメントの指摘か、その changes.md が書く文書の検査の指摘 (commands/docs.ts の findAppliedDocs に
+  書き込む前の中身 (FileOverlay = パス → 変更後のバイト列 / null。docs-check-run.ts) を渡す。lookupFlow・resolveDocs (overlayDocsDeps)・
+  scanIdReferences・runDocsCheck の exists が overlay を読む。blocksStrict は too-large 以外) があれば何も当てず、buildCheckReport (コメントの指摘と
+  直し方・文書の指摘。ID の設計書があるときだけ「' R-3: 」の書き方を添える) を返す。dry-run は「実際の適用では止まります」とだけ出す。行は
+  maskCredentials (strict) で伏せる (書き込む前の行は伏せ字を戻した後のものであり得るため)
+  ③**厳格の承認** (commands/flow.ts): 前提は警告 (確かめ方の無い行・例の無いルール・値ちょうどの例が無い) と draft / 必須の確認事項が残る
+  設計書を承認しない。テストは対応表の警告と結果の無い ID (none) で承認しない (今のコードで通る ID (green)・確かめられない ID (blocked) は
+  人が判断するので止めない)。完了は文書の確かめるもの (blocksStrict) で止める。標準でしていた「確かめていない」での停止は厳格でもする
+  ④**理由のコメントの ID** (findCommentIdRefs + core/docs-check.ts の comment-retired / comment-unknown。警告): docs-check-run.ts の
+  scanCommentIds が git の一覧のコードのファイル (コメントを読める言語・テストのファイルと状態ディレクトリを除く・1 MiB 以下・NUL なし) の
+  コメントの R-n / S-n を読み、どこかで廃止 (セルが「廃止」で始まる) の ID と、設計書にも仕様書にも無い ID で始まる理由のコメント (「R-3: 」の
+  形だけ) を挙げる。**設計書にも仕様書にも ID が無いリポジトリでは見ない** (別の決まりの番号かもしれない)。適用の後の知らせ (noteAppliedDocs)
+  と厳格の検査では書いたファイルだけ (commentPaths)
+  ⑤**verify** (commands/verify.ts の findFlags): 印と同じ HEAD との差 (ReviewInput は CommentFile と同じ形) から commentStats を求め、
+  VerifyRecord.comments (行が無ければ付けない。validateRecord は形が違えば外す) とレポートの「コメント: 足した行 N のうちコメント M 行 (x%)」・端末の 1 行。
+  手順文は変えていない (版数も)。AI 役での確かめ (v9 の回答で止めたレポートを貼り、コメントだけを直した changes.md が返るか) は
+  /mnt/project-files/flow-3b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/comment-check.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -883,6 +916,9 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   テストと対象ファイルの章・引継ぎ書・決まり (RULES.md) を書く。`tazuna docs check` で文書を検査し、`flow next` で完了。手順文 v18・ひな型 v7)。
   v0.36.0: 2026-11-29 途中で業務ルール・場面を足す・変える (どの段からでも設計書だけの changes.md を当て、承認し直すと足した・変えた ID の
   テストだけを書く。前からある ID の承認済みのテストは確かめ直さない。手順文 v19)。
+  v0.37.0: 2026-11-29 開発の流れの段階 3b (当てるときに足した行のコメント (変更の経緯・コメントアウトしたコード・Designer の手書き) を検査して
+  知らせ、厳しさ「厳格」なら文書の検査の指摘とあわせて当てずにレポートを返す。厳格の flow next は確かめるもの (!) が残れば進めない。docs check が
+  廃止・無い ID を指すコメントを挙げ、verify の報告に足したコメントの割合)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

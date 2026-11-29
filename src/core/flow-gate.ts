@@ -31,9 +31,23 @@ export const STAGE_LABELS: Readonly<Record<GateStage, string>> = {
   quick: "quick (小さな変更)",
 };
 
-export type Strictness = "record" | "standard";
+/**
+ * 開発の流れの厳しさ。記録 = 段の外の変更も当てて残す / 標準 = 段の外の変更を止める /
+ * 厳格 = 標準に加えて、コメントと文書の検査の指摘も止める (段を進めるのも、確かめるものが残れば止める。v0.37.0)
+ */
+export type Strictness = "record" | "standard" | "strict";
 
-export const STRICTNESS_LABELS: Readonly<Record<Strictness, string>> = { record: "記録", standard: "標準" };
+export const STRICTNESS_LABELS: Readonly<Record<Strictness, string>> = { record: "記録", standard: "標準", strict: "厳格" };
+
+/** flow status の説明 */
+export const STRICTNESS_DESCRIPTIONS: Readonly<Record<Strictness, string>> = {
+  record: "段の外の変更も当てて、履歴とコミットに残す",
+  standard: "段の外の変更は当てずに失敗レポートを返す",
+  strict: "段の外の変更と、コメント・文書の検査の指摘は当てずに失敗レポートを返す。段を進めるのも確かめるもの (!) が残れば止める",
+};
+
+/** 段の外の変更を止めるか (標準と厳格) */
+export const blocksOutside = (strictness: Strictness): boolean => strictness !== "record";
 
 export interface FlowSettings {
   strictness: Strictness;
@@ -52,7 +66,8 @@ export function parseFlowSettings(raw: unknown): { settings: FlowSettings; messa
   if (value === undefined) return { settings: DEFAULT_FLOW_SETTINGS, message: null };
   if (value === "record" || value === "記録") return { settings: { strictness: "record" }, message: null };
   if (value === "standard" || value === "標準") return { settings: { strictness: "standard" }, message: null };
-  return fail(`flow.strictness は "record" (記録) か "standard" (標準) です: ${JSON.stringify(value)}`);
+  if (value === "strict" || value === "厳格") return { settings: { strictness: "strict" }, message: null };
+  return fail(`flow.strictness は "record" (記録)・"standard" (標準)・"strict" (厳格) のどれかです: ${JSON.stringify(value)}`);
 }
 
 /**

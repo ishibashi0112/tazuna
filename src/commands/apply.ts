@@ -54,10 +54,20 @@ import {
 import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { commitPending, lookupPendingCommit, shortSha, type PendingLookup } from "./commit-apply.ts";
-import { premiseChangesIn, resolveGate, type GateTarget } from "./flow.ts";
+import { premiseChangesIn, readFlowSettings, resolveGate, type GateTarget } from "./flow.ts";
+import { describeBlockingDocs, findAppliedDocs, noteAppliedDocs } from "./docs.ts";
+import {
+  buildCheckReport,
+  checkComments,
+  COMMENT_FIXES,
+  describeCommentIssues,
+  type CommentFile,
+} from "../core/comment-check.ts";
+import { maskCredentials } from "../core/mask.ts";
 import {
   buildFlowSettingsReport,
   buildStageReport,
+  blocksOutside,
   checkStage,
   describeStageCheck,
   flowSettingsChanged,
@@ -327,7 +337,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   if (gate !== null) {
     for (const note of gate.notes) err(`${TOOL_NAME}: ${note}`);
     const pre = checkStage({ stage: gate.stage, paths: changeSet.files.map((f) => f.path), docs: gate.docs });
-    if (gate.stage !== "quick" && pre.outside.length > 0 && gate.settings.strictness === "standard") {
+    if (gate.stage !== "quick" && pre.outside.length > 0 && blocksOutside(gate.settings.strictness)) {
       err(`${TOOL_NAME}: 開発の流れの「${STAGE_LABELS[gate.stage]}」の段では出せない変更が入っています。何も書き込んでいません。\n`);
       await emitReport(buildStageReport({ stage: gate.stage, design: gate.design?.entry.relativePath ?? null, check: pre }));
       return done("failed", 1);
@@ -468,14 +478,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   let flowRecord: ApplyFlowRecord | undefined;
   let stageLines: string[] = [];
   if (gate !== null) {
-    const textOf = (bytes: Uint8Array | null | undefined): string | null => {
-      if (bytes === null || bytes === undefined) return null;
-      try {
-        return decodeSourceBuffer(Buffer.from(bytes));
-      } catch {
-        return null;
-      }
-    };
+    const textOf = decodeText;
     const configChange = applicable.find((o) => CONFIG_FILE_NAMES.some((name) => name.toLowerCase() === o.change.path.toLowerCase()));
     if (
       configChange !== undefined &&
@@ -503,7 +506,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
       docs: gate.docs,
       premiseChanges,
     });
-    if (gate.stage !== "quick" && !isStageClean(check) && gate.settings.strictness === "standard") {
+    if (gate.stage !== "quick" && !isStageClean(check) && blocksOutside(gate.settings.strictness)) {
       err(`${TOOL_NAME}: 開発の流れの「${STAGE_LABELS[gate.stage]}」の段では出せない変更が入っています。何も書き込んでいません。\n`);
       await emitReport(buildStageReport({ stage: gate.stage, design: gate.design?.entry.relativePath ?? null, check }));
       return done("failed", 1);
@@ -511,6 +514,41 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     const design = gate.design?.entry.relativePath ?? null;
     flowRecord = { stage: gate.stage, design, outside: [...check.outside, ...check.mixedPremise].map((o) => o.path) };
     stageLines = describeStageCheck({ stage: gate.stage, design, strictness: gate.settings.strictness, check });
+  }
+  // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0)。
+  // 厳しさが厳格なら、この changes.md が書く文書の検査の指摘とあわせて、当てずに AI に貼るレポートを返す
+  const strictness = gate?.settings.strictness ?? readFlowSettings(root).settings.strictness;
+  const commentIssues = checkComments(commentFilesOf(applicable, states));
+  const commentLines =
+    commentIssues.length === 0 ? [] : ["コメントの検査 (changes.md が足した・変えた行):", ...describeCommentIssues(commentIssues, maskLine)];
+  if (commentIssues.length > 0) {
+    for (const kind of [...new Set(commentIssues.map((i) => i.kind))]) commentLines.push(`  → ${COMMENT_FIXES[kind]}`);
+  }
+  if (strictness === "strict") {
+    let blockingDocs: string[] = [];
+    try {
+      const overlay = new Map(applicable.map((o) => [o.change.path, o.change.op === "delete" ? null : (o.afterBytes ?? null)] as const));
+      const found = findAppliedDocs(root, applicable.map((o) => o.change.path), changeSet.header, gate?.stage ?? null, overlay);
+      if (found !== null) blockingDocs = describeBlockingDocs(found);
+    } catch (e) {
+      err(`${TOOL_NAME}: 文書の検査ができませんでした (${e instanceof Error ? e.message : String(e)})。文書の検査をせずに続けます`);
+    }
+    if (commentIssues.length > 0 || blockingDocs.length > 0) {
+      const what = commentIssues.length > 0 && blockingDocs.length > 0 ? "コメントと文書" : commentIssues.length > 0 ? "コメント" : "文書";
+      if (values["dry-run"]) {
+        stageLines = [...stageLines, `${what}の検査に指摘があるため、厳しさが「厳格」の実際の適用では止まります:`, ...commentLines, ...blockingDocs.map((l) => `  ${maskLine(l)}`)];
+      } else {
+        err(`${TOOL_NAME}: ${what}の検査に指摘があります (厳しさ: 厳格)。何も書き込んでいません。\n`);
+        for (const line of commentLines) err(line);
+        if (blockingDocs.length > 0) err("文書の検査 (changes.md が書いた文書):");
+        for (const line of blockingDocs) err(`  ${maskLine(line)}`);
+        err("");
+        await emitReport(buildCheckReport({ comments: commentIssues, docs: blockingDocs, usesIds: gate !== null }, maskLine));
+        return done("failed", 1);
+      }
+    }
+  } else if (commentLines.length > 0) {
+    commentLines.push(`  (当てる前に止めて AI に直させるには、tazuna.config.json の flow.strictness を "strict" (厳格) にします)`);
   }
   // 適用済みの changes.md で、なお書き込みが発生する = 二重適用のおそれ。--force なしでは止める
   if (previousNote !== null) {
@@ -554,6 +592,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     printExtras();
     printCommitPlan();
     for (const line of stageLines) out(line);
+    if (strictness !== "strict") for (const line of commentLines) out(line);
     printAlreadyApplied(plan.outcomes);
     const dryRunNote = buildBlankInsensitiveNote(plan.outcomes);
     if (dryRunNote !== null) out(dryRunNote);
@@ -723,9 +762,9 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   if (maskNote !== null) out(maskNote);
   const sjisNote = buildSjisFoldNote(plan.outcomes, true);
   if (sjisNote !== null) out(sjisNote);
+  for (const line of commentLines) out(line);
   // 文書の検査: この changes.md が書いた文書の指摘と、quick の変更で仕様書の対象ファイルを変えたこと (止めない)
   try {
-    const { noteAppliedDocs } = await import("./docs.ts");
     const notes = noteAppliedDocs(
       root,
       applicable.map((o) => o.change.path),
@@ -769,6 +808,39 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   }
   return done("applied", 0, applicable.length);
 }
+
+/** 読めないもの (バイナリ・UTF-16 など) は null */
+function decodeText(bytes: Uint8Array | null | undefined): string | null {
+  if (bytes === null || bytes === undefined) return null;
+  try {
+    return decodeSourceBuffer(Buffer.from(bytes));
+  } catch {
+    return null;
+  }
+}
+
+/** コメントの検査で見るファイルの大きさの上限 (verify の印と同じ) */
+const COMMENT_FILE_MAX_BYTES = 1024 * 1024;
+
+/** 書き込むファイルの変更前と変更後の行 (消すもの・読めないもの・大きいものは見ない) */
+function commentFilesOf(applicable: readonly FileOutcome[], states: ReadonlyMap<string, FileState>): CommentFile[] {
+  const files: CommentFile[] = [];
+  for (const o of applicable) {
+    if (o.change.op === "delete" || o.afterBytes === null || o.afterBytes === undefined) continue;
+    const beforeBytes = states.get(o.change.path)?.bytes ?? null;
+    if (o.afterBytes.length > COMMENT_FILE_MAX_BYTES || (beforeBytes?.length ?? 0) > COMMENT_FILE_MAX_BYTES) continue;
+    const after = decodeText(o.afterBytes);
+    const before = beforeBytes === null ? null : decodeText(beforeBytes);
+    if (after === null || (beforeBytes !== null && before === null)) continue;
+    files.push({ path: o.change.path, before: before === null ? null : splitLines(before), after: splitLines(after) });
+  }
+  return files;
+}
+
+const splitLines = (text: string): string[] => text.split(/\r\n|\n|\r/);
+
+/** 端末とレポートに出す行の伏せ方 (verify の印と同じ) */
+const maskLine = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
 
 /** リポジトリのファイル名 (小文字) の集合。git のリポジトリでなければ null (別のリポジトリ向けの判定をしない) */
 function repositoryFileNames(root: string): Set<string> | null {

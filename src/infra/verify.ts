@@ -110,7 +110,12 @@ export function validateRecord(raw: unknown, id: string): VerifyRecord | null {
   }
   const flow = raw["flow"];
   if (flow !== undefined && !validFlowRecord(flow)) return null;
-  return { ...(raw as unknown as VerifyRecord), review: review as VerifyRecord["review"] };
+  const record = { ...(raw as unknown as VerifyRecord), review: review as VerifyRecord["review"] };
+  // 足したコメントの数 (v0.37.0) は形が違えば外す (記録の読み返しには使わない)
+  const comments = raw["comments"];
+  const count = (k: string): boolean => isObject(comments) && Number.isInteger(comments[k]) && (comments[k] as number) >= 0;
+  if (comments !== undefined && !["lines", "comments", "history", "commentedCode"].every(count)) delete record.comments;
+  return record;
 }
 
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
