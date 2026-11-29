@@ -295,6 +295,45 @@ export function checkKindsLabel(kinds: readonly CheckKind[]): string {
 export interface TestFileDigest {
   path: string;
   sha256: string;
+  /**
+   * 行ごとの指紋 (lineHashes。v0.36.0)。承認し直すとき、前に承認したテストが変わらずに新しいテストが足されただけかを
+   * 見る (addedTestsOnly)。0.35.0 以前の記録には無い
+   */
+  lines?: string[];
+}
+
+/** 行の指紋の長さ (16 進)。行の取り違えを見分けるだけなので短くてよい (1 行あたり 8 文字) */
+const LINE_HASH_LENGTH = 8;
+
+/** 行ごとの指紋 (BOM と改行コードの違いは同じとみなす)。純粋関数 */
+export function lineHashes(text: string): string[] {
+  return text
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .map((line) => createHash("sha256").update(line, "utf8").digest("hex").slice(0, LINE_HASH_LENGTH));
+}
+
+/**
+ * 前に承認したテストのファイル (before) が、新しいテストを足しただけで今の中身 (after) になったか。
+ * before の行がすべて順に残り (消した・書き換えた行が無い)、足した行のまとまりごとに ID を指す名前の行
+ * (refLines。1 から) があるか、空行だけのとき true。名前の無いまとまり (前からあるテストの中に足した行かもしれない)
+ * があれば false。純粋関数
+ */
+export function addedTestsOnly(before: readonly string[], after: readonly string[], refLines: ReadonlySet<number>): boolean {
+  const blank = lineHashes("")[0];
+  let i = 0;
+  let hunk: number[] = [];
+  const hunkOk = (): boolean => hunk.length === 0 || hunk.some((n) => refLines.has(n)) || hunk.every((n) => after[n - 1] === blank);
+  for (let j = 0; j < after.length; j++) {
+    if (i < before.length && after[j] === before[i]) {
+      if (!hunkOk()) return false;
+      hunk = [];
+      i++;
+    } else {
+      hunk.push(j + 1);
+    }
+  }
+  return i === before.length && hunkOk();
 }
 
 /** 承認したテストの指紋 (ファイルのパスと中身の sha256 の並びから。並びの順によらない) */
