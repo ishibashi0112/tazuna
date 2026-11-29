@@ -6,6 +6,7 @@
  * 同じ中身か確かめて「検証したコードをコミットした」ことを示す。コミットには件数と指紋だけを書く
  * (データの値・ログは入れない)
  */
+import { describeCommentStats, type CommentStats } from "./comment-check.ts";
 import { createHash } from "node:crypto";
 import { buildFlowReportSection, flowSuccessLines, type FlowVerifyRecord } from "./flow-results.ts";
 import { maskCredentials } from "./mask.ts";
@@ -101,6 +102,8 @@ export interface VerifyRecord {
    * 開発の流れの ID ごとの結果 (v0.33.0。前提を承認した設計書があるときだけ。0.32.0 以前の記録には無い)
    */
   flow?: FlowVerifyRecord;
+  /** HEAD から足した・変えた行のコメント (v0.37.0。コメントを読める言語の行が無ければ無い) */
+  comments?: CommentStats;
 }
 
 /** テストの段で、新しいテストが正しく落ちた記録 (失敗は正しい結果) */
@@ -308,7 +311,9 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   if (record.history !== null) out.push(`件名: ${record.history.subject} (履歴 ${record.history.id})`);
   const base =
     record.git === null ? "git のリポジトリではないため、HEAD との差は取れません" : `HEAD ${record.git.head === null ? "(コミットなし)" : record.git.head.slice(0, 12)} からの差`;
-  out.push(`変更: ${record.files.length} ファイル${linesLabel(record.lines)} (${base})`, "");
+  out.push(`変更: ${record.files.length} ファイル${linesLabel(record.lines)} (${base})`);
+  if (record.comments !== undefined) out.push(`コメント: ${describeCommentStats(record.comments)}`);
+  out.push("");
 
   out.push("## 検証 (tazuna が実行)", "");
   out.push("| 検証 | コマンド | 結果 | 件数 | 時間 |", "| --- | --- | --- | --- | --- |");

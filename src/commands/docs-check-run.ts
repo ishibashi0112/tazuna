@@ -5,7 +5,7 @@
  * 対象ファイルの章に書かれたパスは非信頼入力 (リポジトリの文書) なので、あるかを確かめるだけで読まない
  * (絶対パス・.. などは「無い」とみなす)。履歴の manifest も非信頼入力 (readApplyFlowRecord で形を確かめる)
  */
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { invalidPathReason } from "../core/applier.ts";
 import {
@@ -18,7 +18,11 @@ import {
 } from "../core/docs-check.ts";
 import { classifyStagePath, readApplyFlowRecord, type DocsLocations } from "../core/flow-gate.ts";
 import type { IdReference } from "../core/flow-tests.ts";
+import { commentLanguageOf, findCommentIdRefs, type CommentIdRef } from "../core/comment-check.ts";
+import { isTestPath } from "../core/verify-flags.ts";
 import { isDefinitionFile } from "../core/verify-gate.ts";
+import { listGitFiles } from "../infra/git.ts";
+import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
 import { isInsideRoot } from "../infra/files.ts";
 import { listHistoryIds, readManifest } from "../infra/history.ts";
 import { allDocs, rulesPath, type DocsResolution } from "../pack/docs.ts";
@@ -37,6 +41,22 @@ export interface DocsCheckRun {
   result: DocsCheckResult;
   checkedDocs: CheckedDoc[];
   checkedDesigns: CheckedDesign[];
+}
+
+/**
+ * 当てる前の中身 (changes.md のパス → 変更後のバイト列。消すなら null)。厳しさが厳格のとき、書き込む前に
+ * 文書の検査をするために、ディスクの代わりに読む
+ */
+export type FileOverlay = ReadonlyMap<string, Uint8Array | null>;
+
+/** overlay にあるパスの中身 (無ければ undefined。大文字小文字の違うパスも同じファイルとみなす) */
+export function overlayEntry(overlay: FileOverlay | undefined, path: string): Uint8Array | null | undefined {
+  if (overlay === undefined) return undefined;
+  const exact = overlay.get(path);
+  if (exact !== undefined) return exact;
+  const lower = path.toLowerCase();
+  for (const [key, value] of overlay) if (key.toLowerCase() === lower) return value;
+  return undefined;
 }
 
 /** 文書の置き場 (段の検査と同じ分け方) */
@@ -94,7 +114,67 @@ export function collectDesignWork(root: string, designPaths: readonly string[], 
 }
 
 /** 文書の検査を走らせる */
-export function runDocsCheck(root: string, context: DocsCheckContext): DocsCheckRun {
+export interface DocsCheckOptions {
+  /** 書き込む前の中身 (厳しさが厳格の適用) */
+  overlay?: FileOverlay;
+  /** コメントの ID を探すファイル (既定は git の一覧のすべて。適用の後は書いたファイルだけ) */
+  commentPaths?: readonly string[];
+}
+
+/** コメントの ID を探すファイルの大きさの上限 */
+const COMMENT_SCAN_MAX_BYTES = 1024 * 1024;
+
+/**
+ * コードのコメントが指す業務ルール・場面の ID (理由のコメント)。テストのファイルは flow-tests.ts が名前を見るので
+ * 見ない。状態ディレクトリ (履歴の写し) も見ない
+ */
+export function scanCommentIds(root: string, options: DocsCheckOptions = {}): CommentIdRef[] {
+  const { overlay } = options;
+  let paths: string[];
+  if (options.commentPaths !== undefined) {
+    paths = [...options.commentPaths];
+  } else {
+    const listed = listGitFiles(root);
+    if (!listed.ok) return [];
+    const listedLower = new Set(listed.files.map((p) => p.toLowerCase()));
+    const created = overlay === undefined ? [] : [...overlay].filter(([p, v]) => v !== null && !listedLower.has(p.toLowerCase())).map(([p]) => p);
+    paths = [...listed.files, ...created];
+  }
+  const refs: CommentIdRef[] = [];
+  for (const path of paths) {
+    const first = (path.split("/")[0] ?? "").toLowerCase();
+    if (first === ".tazuna" || first === ".petari") continue;
+    if (commentLanguageOf(path) === undefined || isTestPath(path) || invalidPathReason(path) !== null) continue;
+    const entry = overlayEntry(overlay, path);
+    if (entry === null) continue;
+    let bytes: Buffer;
+    if (entry !== undefined) {
+      bytes = Buffer.from(entry);
+    } else {
+      try {
+        const abs = join(root, path);
+        const st = lstatSync(abs);
+        if (!st.isFile() || st.size > COMMENT_SCAN_MAX_BYTES || !isInsideRoot(root, abs)) continue;
+        bytes = readFileSync(abs);
+      } catch {
+        continue;
+      }
+    }
+    if (bytes.length > COMMENT_SCAN_MAX_BYTES || bytes.includes(0)) continue;
+    let text: string;
+    try {
+      text = decodeSourceBuffer(bytes);
+    } catch {
+      continue;
+    }
+    if (!/[RS]-\d/.test(text)) continue;
+    refs.push(...findCommentIdRefs(path, text.split(/\r\n|\n|\r/)));
+  }
+  return refs;
+}
+
+export function runDocsCheck(root: string, context: DocsCheckContext, options: DocsCheckOptions = {}): DocsCheckRun {
+  const { overlay } = options;
   const { docs } = context;
   const checkedDocs: CheckedDoc[] = allDocs(docs).map((e) => ({ kind: e.kind, path: e.relativePath, content: e.content }));
   const checkedDesigns: CheckedDesign[] = context.designs.map((d) => ({ path: d.entry.relativePath, stage: d.stage, premise: d.premise }));
@@ -110,9 +190,13 @@ export function runDocsCheck(root: string, context: DocsCheckContext): DocsCheck
     },
     designs: checkedDesigns,
     refs: context.refs,
-    exists: (path) => existsInRoot(root, path),
+    exists: (path) => {
+      const entry = overlayEntry(overlay, path);
+      return entry === undefined ? existsInRoot(root, path) : entry !== null;
+    },
     work: collectDesignWork(root, finishing, locations),
     rulesPath: docs.rules?.relativePath ?? null,
+    comments: scanCommentIds(root, options),
   });
   return { result, checkedDocs, checkedDesigns };
 }

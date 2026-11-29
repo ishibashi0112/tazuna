@@ -72,6 +72,8 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
 
 class Lexer {
   readonly regions: Array<[number, number]> = [];
+  /** コメントの範囲 [start, end) (記号を含む。コメントの検査用) */
+  readonly comments: Array<[number, number]> = [];
   readonly uncertainLines = new Set<number>();
   private readonly lineStarts: number[] = [0];
   /** JS の正規表現の判定用: 直前の意味のあるトークン */
@@ -194,6 +196,7 @@ class Lexer {
       const close = t.indexOf("*/", i + 2);
       const end = close < 0 ? t.length : close + 2;
       this.add(i, end);
+      this.comments.push([i, end]);
       return end;
     }
     let end: number | undefined;
@@ -218,6 +221,7 @@ class Lexer {
     const newline = this.text.indexOf("\n", i);
     const end = newline < 0 ? this.text.length : newline;
     this.add(i, end);
+    this.comments.push([i, end]);
     return end;
   }
 
@@ -454,4 +458,14 @@ export function literalRegions(text: string, language: SourceLanguage): LiteralR
     else merged.push([start, end]);
   }
   return { regions: merged, uncertainLines: lexer.uncertainLines };
+}
+
+/**
+ * ソースのコメントの範囲 [start, end) (記号を含む。昇順)。文字列の中の // や # はコメントにしない。
+ * 補間の式の中のコメントも拾う (コメントの検査で、足した行のコメントを見るため)
+ */
+export function commentRegions(text: string, language: SourceLanguage): Array<[number, number]> {
+  const lexer = new Lexer(text, language);
+  lexer.code(0, false);
+  return [...lexer.comments].sort((a, b) => a[0] - b[0]);
 }

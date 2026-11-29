@@ -17,6 +17,7 @@
  * (実装を直す依頼) はコピーせず、落ちなかった ID だけを AI に見直してもらう。実装の段の失敗の文面には、承認した
  * テストを変えない注意を足す
  */
+import { commentStats, describeCommentStats, type CommentStats } from "../core/comment-check.ts";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -583,9 +584,11 @@ function reviewInputs(root: string, snapshot: Snapshot): { inputs: ReviewInput[]
 const maskLine = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
 
 /** 変更に付けた印と、同じ中身の前の承認 */
-function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[]): ReviewRecord {
+function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[]): { review: ReviewRecord; comments: CommentStats } {
   const { rules, note } = readReviewRules(root);
   const { inputs, notes } = reviewInputs(root, snapshot);
+  // 足したコメントの割合 (手順文の効き目を見る材料。止めない)
+  const comments = commentStats(inputs);
   if (note !== null) notes.unshift(note);
   const hasTestSuite = steps.some((s) => s.kind === "command" && s.results !== null);
   const approvals = readApprovals(root);
@@ -593,7 +596,7 @@ function findFlags(root: string, snapshot: Snapshot, steps: readonly VerifyStep[
     const earlier = approvals.findLast((a) => a.kind === "review" && a.sha256 === f.sha256) ?? null;
     return { ...f, approval: earlier === null ? null : { by: earlier.by, at: earlier.at, earlier: true } };
   });
-  return { flags, notes };
+  return { review: { flags, notes }, comments };
 }
 
 /**
@@ -750,7 +753,9 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   }
   for (const item of asking) printGateItem(root, item);
   // 印 (走らせる前に見せるのは外へ出る・消す操作だけ。ほかは通った後)
-  let review: ReviewRecord | null = snapshot === null ? null : findFlags(root, snapshot, steps);
+  const found = snapshot === null ? null : findFlags(root, snapshot, steps);
+  let review: ReviewRecord | null = found?.review ?? null;
+  const comments = found?.comments ?? null;
   const askingFlags = (review?.flags ?? []).filter((f) => isRunGateFlag(f) && f.approval === null);
   if (askingFlags.length > 0) {
     out("");
@@ -887,6 +892,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     outcome,
     review,
     ...(flow !== null ? { flow } : {}),
+    ...(comments !== null && comments.lines > 0 ? { comments } : {}),
   };
   let reportPath: string | null = null;
   try {
@@ -918,6 +924,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     outEmphasis(`✗ 検証「${failed?.name ?? ""}」が失敗しました`);
   }
   if (reportPath !== null) out(`  レポート: ${reportPath}`);
+  if (record.comments !== undefined) out(`  コメント: ${describeCommentStats(record.comments)}`);
   if (changedDuringRun.length > 0) {
     out(`  検証の途中で中身が変わったファイルがあります (コミットすると「検証の後に変更あり」になります): ${changedDuringRun.join("、")}`);
   }

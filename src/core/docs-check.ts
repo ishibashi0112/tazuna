@@ -18,6 +18,7 @@
  * error は記録の段から完了に進めるのを止めるもの (厳しさが標準のとき)、warning は知らせるだけ。
  * ファイル I/O はしない (読むのは commands/docs.ts)
  */
+import type { CommentIdRef } from "./comment-check.ts";
 import type { FlowStage } from "./flow-gate.ts";
 import { isSeparatorRow, isTableLine, readIdCell, splitTableRow, type Premise } from "./flow.ts";
 import type { IdReference } from "./flow-tests.ts";
@@ -63,6 +64,8 @@ export interface DocsCheckInput {
   rulesPath?: string | null;
   /** 文書 1 つの大きさの目安 (文字数) */
   sizeLimit?: number;
+  /** コードのコメントが指す業務ルール・場面の ID (理由のコメント「' R-3: …」。テストのファイルは refs で見る) */
+  comments?: readonly CommentIdRef[];
 }
 
 export type DocsIssueCode =
@@ -82,7 +85,9 @@ export type DocsIssueCode =
   | "missing-target"
   | "target-unlisted"
   | "spec-not-updated"
-  | "no-rules";
+  | "no-rules"
+  | "comment-retired"
+  | "comment-unknown";
 
 export interface DocsIssue {
   severity: "error" | "warning";
@@ -95,6 +100,9 @@ export interface DocsIssue {
   /** 記録の段・完了の設計書に関わるもの (ID のつながり・対象ファイル) */
   design: string | null;
 }
+
+/** 厳しさが厳格で止める指摘か (大きすぎる文書は、AI の直し方が決まらないので知らせるだけ) */
+export const blocksStrict = (issue: DocsIssue): boolean => issue.code !== "too-large";
 
 /** 本文用テキストに貼れる大きさ (約 12 万文字。設計書 §15.1 の実測) の 4 分の 1 */
 export const DOC_SIZE_LIMIT = 30_000;
@@ -495,6 +503,42 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
       message: `${ref.label} が指す ${ref.id} は、設計書にも仕様書にもありません`,
       design: null,
     });
+  }
+
+  // コードのコメントが指す ID: 廃止の ID (どこかで廃止なら廃止) と、どこにも無い ID (「R-3: 」で始まる理由のコメントだけ。
+  // 文の中の「S-1」は別の意味のことがあるため)
+  const retiredIn = new Map<string, string>();
+  const ownerOf = new Map<string, string>();
+  for (const design of input.designs) {
+    for (const item of design.premise.items) {
+      if (!ownerOf.has(item.id)) ownerOf.set(item.id, design.path);
+      if (item.retired && !retiredIn.has(item.id)) retiredIn.set(item.id, design.path);
+    }
+  }
+  for (const spec of specs) for (const row of spec.items) if (row.retired && !retiredIn.has(row.id)) retiredIn.set(row.id, spec.path);
+  // ID を使っていないリポジトリ (設計書にも仕様書にも ID が無い) では見ない (別の決まりの「R-1」かもしれないため)
+  const usesIds = designIds.size > 0 || specItems.size > 0;
+  for (const ref of usesIds ? (input.comments ?? []) : []) {
+    const retired = retiredIn.get(ref.id);
+    if (retired !== undefined) {
+      issues.push({
+        severity: "warning",
+        code: "comment-retired",
+        path: ref.path,
+        line: ref.line,
+        message: `コメントが指す ${ref.id} は廃止です (${retired})。理由が今も当てはまるなら今の業務ルール・場面の ID に、当てはまらないならコメントとコードを直します`,
+        design: ownerOf.get(ref.id) ?? null,
+      });
+    } else if (ref.leading && !specItems.has(ref.id) && !designIds.has(ref.id)) {
+      issues.push({
+        severity: "warning",
+        code: "comment-unknown",
+        path: ref.path,
+        line: ref.line,
+        message: `コメントが指す ${ref.id} は、設計書にも仕様書にもありません (番号の書き違いか、まだ書いていない業務ルール・場面)`,
+        design: null,
+      });
+    }
   }
 
   // 記録の段・完了の設計書: 前提が同じ ID のまま仕様書にあるか

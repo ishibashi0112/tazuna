@@ -22,10 +22,10 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
-import { describeDocsCounts, describeDocsIssues, issuesForDesign, type DocsIssue } from "../core/docs-check.ts";
+import { blocksStrict, describeDocsCounts, describeDocsIssues, issuesForDesign, type DocsIssue } from "../core/docs-check.ts";
 import {
   countPremise,
   describeCounts,
@@ -48,6 +48,7 @@ import {
   DEFAULT_FLOW_SETTINGS,
   parseFlowSettings,
   STAGE_LABELS,
+  STRICTNESS_DESCRIPTIONS,
   STRICTNESS_LABELS,
   type ApplyFlowRecord,
   type DocsLocations,
@@ -88,13 +89,13 @@ import {
   type StageApproval,
   type TestsApproval,
 } from "../infra/flow.ts";
-import { docsLocationsOf, runDocsCheck } from "./docs-check-run.ts";
+import { docsLocationsOf, overlayEntry, runDocsCheck, type FileOverlay } from "./docs-check-run.ts";
 import { recentVerifyRecords } from "../infra/verify.ts";
 import { gitUserName, listGitFiles } from "../infra/git.ts";
 import { confirm as confirmOnTerminal } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { err, out, outEmphasis } from "../infra/term.ts";
-import { isPendingDesign, resolveDocs, type DocEntry, type DocsResolution } from "../pack/docs.ts";
+import { isPendingDesign, resolveDocs, type DocEntry, type DocsDeps, type DocsResolution } from "../pack/docs.ts";
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
 import { loadSlnmixConfig, readConfigFile } from "../pack/slnmixConfig.ts";
 import { FS_DEPS, readSourceTextFile } from "./pack-io.ts";
@@ -161,8 +162,42 @@ function isReferenceFile(path: string): boolean {
   return isVerifyPath(path) || isTestPath(path);
 }
 
+/** overlay を重ねた文書の読み方 (resolveDocs の deps) */
+function overlayDocsDeps(root: string, overlay: FileOverlay | undefined): DocsDeps {
+  const base: DocsDeps = { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames };
+  if (overlay === undefined || overlay.size === 0) return base;
+  const rel = (abs: string): string => relative(root, abs).split(sep).join("/");
+  return {
+    readTextFile: (abs) => {
+      const entry = overlayEntry(overlay, rel(abs));
+      if (entry === undefined) return readSourceTextFile(abs);
+      if (entry === null) return undefined;
+      try {
+        return decodeSourceBuffer(Buffer.from(entry));
+      } catch {
+        return undefined;
+      }
+    },
+    listFileNames: (absDir) => {
+      const listed = FS_DEPS.listFileNames(absDir);
+      const dir = rel(absDir).toLowerCase();
+      const names = new Map((listed ?? []).map((n) => [n.toLowerCase(), n]));
+      let found = listed !== undefined;
+      for (const [path, value] of overlay) {
+        const slash = path.lastIndexOf("/");
+        if ((slash < 0 ? "" : path.slice(0, slash)).toLowerCase() !== dir) continue;
+        found = true;
+        const name = path.slice(slash + 1);
+        if (value === null) names.delete(name.toLowerCase());
+        else if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+      }
+      return found ? [...names.values()] : undefined;
+    },
+  };
+}
+
 /** git の一覧 (追跡中と、ignore されない新しいファイル) のテストのファイルから ID を指す名前を拾う */
-export function scanIdReferences(root: string): ReferenceScan {
+export function scanIdReferences(root: string, overlay?: FileOverlay): ReferenceScan {
   const listed = listGitFiles(root);
   if (!listed.ok) {
     return {
@@ -175,15 +210,24 @@ export function scanIdReferences(root: string): ReferenceScan {
   const refs: IdReference[] = [];
   const digests = new Map<string, string>();
   const lines = new Map<string, string[]>();
-  for (const path of listed.files) {
+  const listedLower = new Set(listed.files.map((p) => p.toLowerCase()));
+  const created = overlay === undefined ? [] : [...overlay].filter(([p, v]) => v !== null && !listedLower.has(p.toLowerCase())).map(([p]) => p);
+  for (const path of [...listed.files, ...created]) {
     if (!isReferenceFile(path)) continue;
     let bytes: Buffer;
-    try {
-      const st = lstatSync(join(root, path));
-      if (!st.isFile() || st.size > REFERENCE_FILE_MAX_BYTES) continue;
-      bytes = readFileSync(join(root, path));
-    } catch {
-      continue;
+    const entry = overlayEntry(overlay, path);
+    if (entry === null) continue;
+    if (entry !== undefined) {
+      if (entry.length > REFERENCE_FILE_MAX_BYTES) continue;
+      bytes = Buffer.from(entry);
+    } else {
+      try {
+        const st = lstatSync(join(root, path));
+        if (!st.isFile() || st.size > REFERENCE_FILE_MAX_BYTES) continue;
+        bytes = readFileSync(join(root, path));
+      } catch {
+        continue;
+      }
     }
     if (bytes.includes(0)) continue;
     let text: string;
@@ -213,6 +257,7 @@ const needsTests = (coverage: Coverage): boolean =>
 export function attachPremises(
   root: string,
   docs: DocsResolution,
+  overlay?: FileOverlay,
 ): { designs: FlowDesign[]; warning: string | null; session: FlowSession | null; refs: IdReference[] } {
   const { state, warning } = readFlowState(root);
   const parsed = docs.design
@@ -233,7 +278,7 @@ export function attachPremises(
       message: `${shared.join(", ")} はほかの設計書 (${others.join(", ")}) にもあります。ID は設計書をまたいで重ならないように振ってください (ほかの設計書の最大の番号の次から)`,
     });
   }
-  const scan = scanIdReferences(root);
+  const scan = scanIdReferences(root, overlay);
   const knownIds = new Set(owners.keys());
   const designs: FlowDesign[] = [];
   for (const { entry, premise } of parsed) {
@@ -325,7 +370,7 @@ export type FlowLookup =
   | { kind: "found"; docs: DocsResolution; designs: FlowDesign[]; warnings: string[]; session: FlowSession | null; refs: IdReference[] };
 
 /** ルートの設定の docs/ 連携を読み、設計書ごとの前提を求める */
-export function lookupFlow(root: string): FlowLookup {
+export function lookupFlow(root: string, overlay?: FileOverlay): FlowLookup {
   const configResult = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
   if (configResult.conflict !== undefined) return { kind: "no-docs", message: configResult.conflict };
   const docsConfig = configResult.config.docs;
@@ -335,8 +380,8 @@ export function lookupFlow(root: string): FlowLookup {
       message: `docs/ 連携が設定されていません (設計書を使うには ${TOOL_NAME} init か ${PACK_COMMAND} --init-docs を実行してください)`,
     };
   }
-  const docs = resolveDocs(root, docsConfig, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
-  const { designs, warning, session, refs } = attachPremises(root, docs);
+  const docs = resolveDocs(root, docsConfig, overlayDocsDeps(root, overlay));
+  const { designs, warning, session, refs } = attachPremises(root, docs, overlay);
   const warnings = [...docs.diagnostics.map((d) => d.message), ...(warning === null ? [] : [warning])];
   return { kind: "found", docs, designs, warnings, session, refs };
 }
@@ -682,7 +727,7 @@ function printStatus(lookup: Extract<FlowLookup, { kind: "found" }>, root: strin
   }
   if (designs.length > 0) {
     const { settings } = readFlowSettings(root);
-    out(`  厳しさ: ${STRICTNESS_LABELS[settings.strictness]} (${settings.strictness === "record" ? "段の外の変更も当てて、履歴とコミットに残す" : "段の外の変更は当てずに失敗レポートを返す"})`);
+    out(`  厳しさ: ${STRICTNESS_LABELS[settings.strictness]} (${STRICTNESS_DESCRIPTIONS[settings.strictness]})`);
   }
   const waiting = designs.filter((d) => d.stage !== "done");
   out("");
@@ -936,18 +981,22 @@ async function approvePremise(
     out("");
     for (const line of rulesLines) out(line);
   }
-  // 厳しさが標準なら、例の無い業務ルール (自動・DB で確かめるもの) は承認しない
-  const strict = readFlowSettings(root).settings.strictness === "standard";
-  const blocks = (p: PremiseProblem): boolean => p.severity === "error" || (strict && p.code === "missing-example");
+  // 厳しさが標準なら、例の無い業務ルール (自動・DB で確かめるもの) は承認しない。厳格なら確かめるもの (!) と
+  // 未回答の確認事項も残さない
+  const strictness = readFlowSettings(root).settings.strictness;
+  const blocks = (p: PremiseProblem): boolean =>
+    p.severity === "error" || strictness === "strict" || (strictness === "standard" && p.code === "missing-example");
   const errors = target.premise.problems.filter(blocks);
   const warnings = target.premise.problems.filter((p) => !blocks(p));
-  if (errors.length > 0) {
+  const status = target.entry.status;
+  const unanswered = status?.status === "draft" || (status !== undefined && status.blocking > 0);
+  if (errors.length > 0 || (strictness === "strict" && unanswered)) {
     out("");
     for (const p of errors) err(`✗ ${p.message}`);
+    if (strictness === "strict" && unanswered) err(`✗ 設計書はまだ draft です (必須の確認事項 ${status?.blocking ?? 0} 件が未回答)。厳しさが「厳格」のため、答えて ready にしてから承認します`);
     return { kind: "error", message: "このままでは承認できません (上の点を設計書で直してください。AI チャットに貼れば直した changes.md を出します)" };
   }
   out("");
-  const status = target.entry.status;
   if (status?.status === "draft" || (status !== undefined && status.blocking > 0)) {
     out(`! 設計書はまだ draft です (必須の確認事項 ${status.blocking} 件が未回答)。答えを待たずに承認するなら、確認事項の扱いを決めてからにしてください`);
   }
@@ -1008,8 +1057,10 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
   out("");
   outEmphasis(`━━ ${fileName} のテスト (${target.entry.relativePath} の業務ルール・場面を確かめるもの)`);
   for (const line of describeTestsForApproval(target, found?.check ?? null)) out(line);
-  const errors = target.coverage.problems.filter((p) => p.severity === "error");
-  const warnings = target.coverage.problems.filter((p) => p.severity === "warning");
+  // 厳しさが厳格なら、確かめるもの (!。無い ID を指すテストなど) も残さない
+  const strictness = readFlowSettings(root).settings.strictness;
+  const errors = target.coverage.problems.filter((p) => p.severity === "error" || strictness === "strict");
+  const warnings = target.coverage.problems.filter((p) => p.severity === "warning" && strictness !== "strict");
   if (errors.length > 0) {
     out("");
     for (const p of errors) err(`✗ ${p.message}`);
@@ -1026,10 +1077,10 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
   const none = redCheck?.none ?? [];
   const blocked = redCheck?.blocked ?? [];
   if (targets.length > 0 && redCheck === null) {
-    if (readFlowSettings(root).settings.strictness === "standard") {
+    if (strictness !== "record") {
       return {
         kind: "error",
-        message: `新しいテストが今のコードで落ちるかを、まだ確かめていません。${TOOL_NAME} verify (watch の画面では v) を走らせてから承認してください (厳しさ: 標準)`,
+        message: `新しいテストが今のコードで落ちるかを、まだ確かめていません。${TOOL_NAME} verify (watch の画面では v) を走らせてから承認してください (厳しさ: ${STRICTNESS_LABELS[strictness]})`,
       };
     }
     out(`! 新しいテストが今のコードで落ちるかを、まだ確かめていません (${TOOL_NAME} verify、watch の画面では v)。確かめずに承認すると、コミットに red=unchecked と残ります`);
@@ -1048,6 +1099,12 @@ async function approveTests(root: string, target: FlowDesign, options: NextOptio
         `! ビルド・テストの手順が結果を出す前に失敗したため、落ちるかを確かめられなかった ID があります: ${blocked.join(", ")} (レポート ${redCheck.report})。` +
           "失敗がこれから作る名前 (関数・クラスなど) の無いことだけによるものか、レポートと AI の答えで確かめてから承認してください",
       );
+    }
+    if (none.length > 0 && strictness === "strict") {
+      return {
+        kind: "error",
+        message: `結果の無い ID があります: ${none.join(", ")} (テストの結果に、名前の先頭にその ID を付けたテストが出ていません)。厳しさが「厳格」のため、落ちるかを確かめてから承認します`,
+      };
     }
     if (none.length > 0) {
       out(`! 結果の無い ID があります: ${none.join(", ")} (テストの結果に、名前の先頭にその ID を付けたテストが出ていません)。落ちるかを確かめられないまま承認することになります`);
@@ -1103,8 +1160,9 @@ async function approveImplemented(root: string, target: FlowDesign, options: Nex
       found === null
         ? `承認したテストが通るかを、まだ確かめていません (${TOOL_NAME} verify)`
         : `承認したテストがまだ通っていません (${failing.length > 0 ? failing.join(", ") : "ほかの手順かテストが失敗"})`;
-    if (readFlowSettings(root).settings.strictness === "standard") {
-      return { kind: "error", message: `${why}。通ってから記録の段に進めてください (厳しさ: 標準)` };
+    const strictness = readFlowSettings(root).settings.strictness;
+    if (strictness !== "record") {
+      return { kind: "error", message: `${why}。通ってから記録の段に進めてください (厳しさ: ${STRICTNESS_LABELS[strictness]})` };
     }
     out(`! ${why}。このまま進めると、コミットに impl=unchecked と残ります`);
   }
@@ -1145,13 +1203,23 @@ async function approveDone(
   if (issues.length === 0) out("指摘はありません");
   for (const line of describeDocsIssues(issues)) out(line);
   const errors = issues.filter((i) => i.severity === "error");
+  const strictness = readFlowSettings(root).settings.strictness;
   out("");
   if (errors.length > 0) {
     const why = `仕様書にまだ移していない業務ルール・場面・例が ${errors.length} 件あります`;
-    if (readFlowSettings(root).settings.strictness === "standard") {
-      return { kind: "error", message: `${why}。${PACK_COMMAND} で記録の段のパックを作り、AI に直してもらってから完了にしてください (厳しさ: 標準)` };
+    if (strictness !== "record") {
+      return {
+        kind: "error",
+        message: `${why}。${PACK_COMMAND} で記録の段のパックを作り、AI に直してもらってから完了にしてください (厳しさ: ${STRICTNESS_LABELS[strictness]})`,
+      };
     }
     out(`! ${why}。このまま完了にすると、コミットに docs=missing と残ります`);
+  } else if (strictness === "strict" && issues.some(blocksStrict)) {
+    // 厳格: 確かめるもの (!) も残さない (大きすぎる文書は AI の直し方が決まらないので除く)
+    return {
+      kind: "error",
+      message: `確かめるものが ${issues.filter(blocksStrict).length} 件あります。${PACK_COMMAND} で記録の段のパックを作り、AI に直してもらってから完了にしてください (厳しさ: 厳格)`,
+    };
   } else if (issues.length > 0) {
     out(`! 確かめるものが ${issues.length} 件あります (${describeDocsCounts(issues)})。直すなら、${PACK_COMMAND} で記録の段のパックを作り直して AI に貼ります`);
   }
@@ -1359,7 +1427,8 @@ const HELP = `使い方:
   ${FLOW_COMMAND} back [<設計書>]      1 つ前の段に戻す (その段より後の承認を取り消す)
 オプション:
   --root <dir>   プロジェクトのルート (既定はカレントから探す)
-段の外の変更を止めるには、tazuna.config.json に "flow": { "strictness": "standard" } と書きます (既定は記録だけ)`;
+段の外の変更を止めるには、tazuna.config.json に "flow": { "strictness": "standard" } と書きます (既定は記録だけ)。
+"strict" (厳格) なら、コメントと文書の検査の指摘も当てずに止め、確かめるもの (!) が残れば段を進めません`;
 
 /** 人の承認は端末からだけ受け付ける (パイプからの y で通さない) */
 async function confirmFromTerminal(question: string): Promise<boolean> {
