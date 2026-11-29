@@ -351,3 +351,52 @@ describe("tazuna pack: C# の .csproj (0.17.0)", () => {
     expect(none.stdout).toMatch(/^<!-- tazuna procedure v\d+ \(mode: full\) -->/);
   });
 });
+
+describe("tazuna pack と開発の流れ (前提の承認。v0.31.0)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const designDoc = [
+    "<!-- slnmix design: status=ready blocking=0 deferred=0 -->",
+    "# 受注 設計書",
+    "",
+    "### 1-1. 目的",
+    "",
+    "1. 受注を登録する",
+    "",
+    "### 1-4. 業務ルール",
+    "",
+    "| ID | ルール(〜のとき、〜する) | 確かめ方 |",
+    "|---|---|---|",
+    "| R-1 | 数量が 0 以下のときは保存しない | 自動 |",
+    "",
+  ].join("\n");
+
+  function flowRepo(): string {
+    const dir = repo();
+    writeFileSync(join(dir, "tazuna.config.json"), JSON.stringify({ docs: true }));
+    mkdirSync(join(dir, "docs", "design"), { recursive: true });
+    writeFileSync(join(dir, "docs", "design", "受注.md"), designDoc);
+    return dir;
+  }
+
+  it("ID のある設計書は ready でも、前提を承認するまで design モード。承認すると full になり、<doc> に premise が付く", async () => {
+    const dir = flowRepo();
+    const before = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
+    expect(before.code).toBe(0);
+    expect(before.stderr).toContain("受注.md [ready / 前提 未承認]");
+    expect(before.stderr).toContain("前提: 受注.md の確認事項はそろっていますが、前提が未承認です。tazuna flow next で承認すると");
+    expect(before.stderr).toContain("モード: design(自動: docs/design/受注.md の前提が未承認)");
+    expect(before.stdout).toContain('premise="unapproved"');
+
+    const { runFlowNext } = await import("../src/commands/flow.ts");
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    expect((await runFlowNext(dir, undefined, { confirm: async () => true })).kind).toBe("approved");
+    vi.restoreAllMocks();
+
+    const after = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
+    expect(after.stderr).toContain("受注.md [ready / 前提 承認済み]");
+    expect(after.stderr).toContain("モード: full(自動: 設計書が ready(最初のバッチから))");
+    expect(after.stdout).toContain('premise="approved"');
+  });
+});

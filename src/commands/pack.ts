@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { INIT_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
+import { FLOW_COMMAND, INIT_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
 import { writeClipboardSync } from "../infra/clipboard.ts";
 import { err } from "../infra/term.ts";
 import { maskCredentials } from "../core/mask.ts";
@@ -38,6 +38,7 @@ import {
   type TaskResolution,
 } from "../pack/procedureFile.ts";
 import { DOC_TEMPLATES_DIR } from "../pack/assets/docTemplates.ts";
+import { attachPremises } from "./flow.ts";
 import { buildRepomixOutput, formatLabelCounts, type RepomixSource } from "../pack/services/repomixExporter.ts";
 import { CONFIG_FILE_NAME, configFileNameIn, LEGACY_CONFIG_FILE_NAME, loadSlnmixConfig } from "../pack/slnmixConfig.ts";
 import { projectLanguageOf, type ProjectLanguage } from "../pack/projectLanguage.ts";
@@ -507,7 +508,18 @@ export function packCommand(argv: string[]): number {
       listFileNames: FS_DEPS.listFileNames,
     });
     printDiagnostics("docs", docs.diagnostics);
+    // 業務ルール・場面の ID のある設計書は、前提を人が承認するまで実装に進めない (tazuna flow next)
+    const flow = attachPremises(rootDir, docs);
+    if (flow.warning !== null) err(`警告: ${flow.warning}`);
     err(`文書: ${describeDocs(docs)}`);
+    for (const design of flow.designs) {
+      const name = path.posix.basename(design.entry.relativePath);
+      if (design.state === "changed") {
+        err(`前提: ${name} は承認の後に変わりました (${design.entry.premiseChange ?? ""})。${FLOW_COMMAND} next で承認し直すまで design モードです`);
+      } else if (design.state === "unapproved" && design.entry.status?.status === "ready" && design.entry.status.blocking === 0) {
+        err(`前提: ${name} の確認事項はそろっていますが、前提が未承認です。${FLOW_COMMAND} next で承認すると、次のパックから実装 (full) になります`);
+      }
+    }
     const decided = decideMode(docs, {
       ...(explicitMode === undefined ? {} : { explicitMode }),
       ...(values.design === undefined ? {} : { designArg: values.design }),

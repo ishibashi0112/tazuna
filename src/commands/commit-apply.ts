@@ -16,6 +16,7 @@ import { buildBatchCommitMessage, buildCommitMessage, withTrailer, type CommitEn
 import { parseChangesRecovering } from "../core/parser.ts";
 import { changedPaths, commitPaths, gitHeadCommit, type GitCommitResult } from "../infra/git.ts";
 import { findUncommittedApplies, historyRoot, markCommitted } from "../infra/history.ts";
+import { describeFlowForCommit, flowTrailerLines } from "./flow.ts";
 import { unverifiedReason, verifiedTrailerFor } from "./verify-record.ts";
 
 export interface PendingCommit {
@@ -33,6 +34,8 @@ export interface PendingCommit {
   dropped: string[];
   /** 検証の記録 (Tazuna-Verified:) の説明。このリポジトリで tazuna verify を使っていなければ null */
   verified: string | null;
+  /** 開発の流れ (Tazuna-Flow:) の説明。業務ルール・場面の ID のある設計書が無ければ null */
+  flow: string | null;
 }
 
 /** git.requireVerified で止めたとき */
@@ -135,11 +138,23 @@ export function lookupPendingCommit(
     if (reason !== null) return { kind: "unverified", unverified: { label: labelOf(ids), reason } };
   }
   for (const line of verified?.lines ?? []) built = withTrailer(built, line);
+  // 開発の流れ: 設計書ごとの前提の承認の状態 (ID のある設計書が無ければ何も足さない)
+  for (const line of flowTrailerLines(root)) built = withTrailer(built, line);
   const { subject, message } = built;
   const subjects = entries.map((e) => buildCommitMessage(e.header, e.historyId, e.fileCount).subject);
   return {
     kind: "pending",
-    pending: { ids, label: labelOf(ids), paths, subject, message, subjects, dropped, verified: verified?.description ?? null },
+    pending: {
+      ids,
+      label: labelOf(ids),
+      paths,
+      subject,
+      message,
+      subjects,
+      dropped,
+      verified: verified?.description ?? null,
+      flow: describeFlowForCommit(root),
+    },
   };
 }
 

@@ -13,6 +13,10 @@
  *   draft の設計書が 2 件以上 → エラー(--design で対象を指定してもらう)
  *   すべて ready              → full(引継ぎ書があれば続きから、なければ最初のバッチ)
  *
+ * 業務ルール・場面の ID (R-n / S-n) のある設計書 (開発の流れ。core/flow.ts) は、状態行が ready でも、
+ * 前提 (目的・やらないこと・業務ルール・場面) を人が tazuna flow next で承認するまで draft と同じに扱う
+ * (承認の後に前提が変われば、承認し直すまで draft)。ID の無い設計書は今までどおり状態行だけで決める
+ *
  * 出力先の分担(設計書 §15.1 の実測に基づく):
  *   パック(添付)には全文書を <docs> として入れる(検索で参照される)
  *   本文用テキストには「今編集される文書」だけ入れる —
@@ -29,6 +33,8 @@ import {
   DOC_TEMPLATES_DIR,
   type DocKind,
 } from "./assets/docTemplates.ts";
+import { FLOW_COMMAND } from "../brand.ts";
+import { PREMISE_STATE_LABELS, type PremiseStateKind } from "../core/flow.ts";
 import type { ProcedureMode } from "./assets/procedure.ts";
 import type { DocsConfig } from "./slnmixConfig.ts";
 import type { ParseDiagnostic } from "./types.ts";
@@ -47,7 +53,20 @@ export interface DocEntry {
   content: string;
   /** 設計書のみ。状態行がなければ undefined */
   status?: DesignStatus | undefined;
+  /**
+   * 設計書のみ。業務ルール・場面の ID がある (開発の流れの中にある) ときの前提の承認の状態。
+   * ID が無ければ undefined (状態行だけで扱う)
+   */
+  premise?: PremiseStateKind | undefined;
+  /** premise が changed のとき、前回の承認から変わった所 (表示用) */
+  premiseChange?: string | undefined;
 }
+
+/** 状態行は ready でも、前提が承認されていない (承認の後に変わった) 設計書 */
+const awaitsApproval = (entry: DocEntry): boolean => entry.premise !== undefined && entry.premise !== "approved";
+
+/** 実装に進めない設計書 (draft、または前提が未承認) */
+export const isPendingDesign = (entry: DocEntry): boolean => entry.status?.status === "draft" || awaitsApproval(entry);
 
 export interface DocsDeps {
   readTextFile(absolutePath: string): string | undefined;
@@ -240,6 +259,14 @@ function findDesign(docs: DocsResolution, arg: string): DocEntry | undefined {
 }
 
 function designTask(entry: DocEntry | undefined, newPath: string | undefined): string {
+  if (entry !== undefined && entry.status?.status !== "draft" && awaitsApproval(entry)) {
+    const blocking = entry.status === undefined ? 0 : entry.status.blocking;
+    if (blocking === 0) {
+      return entry.premise === "changed"
+        ? `設計書 ${entry.relativePath} の前提(目的・業務ルール・場面)が承認の後に変わりました(${entry.premiseChange ?? "変わった所は設計書を参照"})。変わった所に確認したいことがあれば質問し、無ければ設計確定としてください(ユーザーが ${FLOW_COMMAND} next で承認し直すと実装に戻ります)。`
+        : `設計書 ${entry.relativePath} は必須の確認事項がそろい、前提(目的・業務ルール・場面)のユーザーの承認(${FLOW_COMMAND} next)を待っています。ユーザーの依頼や回答があれば設計書に反映し、無ければ業務ルール・場面の抜けと確かめ方を見直して、設計確定としてください。`;
+    }
+  }
   if (entry !== undefined) {
     const s = entry.status;
     const counts =
@@ -257,7 +284,7 @@ export function decideMode(
   docs: DocsResolution,
   input: ModeDecisionInput,
 ): ModeDecisionResult {
-  const drafts = docs.design.filter((d) => d.status?.status === "draft");
+  const drafts = docs.design.filter(isPendingDesign);
   const handoffNote =
     docs.handoff === undefined
       ? undefined
@@ -323,7 +350,7 @@ export function decideMode(
   if (drafts.length >= 2) {
     return {
       kind: "error",
-      message: `draft の設計書が複数あります。--design <名前> で対象を指定してください: ${drafts
+      message: `${drafts.some(awaitsApproval) ? "draft か前提が未承認" : "draft"}の設計書が複数あります。--design <名前> で対象を指定してください: ${drafts
         .map((d) => d.relativePath)
         .join(", ")}`,
     };
@@ -334,7 +361,9 @@ export function decideMode(
       kind: "decided",
       decision: {
         mode: "design",
-        reason: `${wantsDesign ? "指定" : "自動"}: ${entry.relativePath} が draft`,
+        reason: `${wantsDesign ? "指定" : "自動"}: ${entry.relativePath} ${
+          entry.status?.status === "draft" ? "が draft" : `の前提が${PREMISE_STATE_LABELS[entry.premise ?? "unapproved"]}`
+        }`,
         currentDesign: entry,
         defaultTask: designTask(entry, undefined),
       },
@@ -415,6 +444,9 @@ function renderDoc(entry: DocEntry, transform: (text: string) => string): string
       `deferred="${entry.status.deferred}"`,
     );
   }
+  if (entry.premise !== undefined) {
+    attrs.push(`premise="${entry.premise}"`);
+  }
   const body = transform(entry.content).replace(/\r?\n$/, "");
   return `<doc ${attrs.join(" ")}>\n${body}\n</doc>`;
 }
@@ -452,6 +484,11 @@ export function renderDocsBlock(
   const header = [
     "プロジェクトの文書(docs/)。kind: design = 設計書(開発の進め方)、spec = 仕様書(実装済みの振る舞いの正本)、handoff = 引継ぎ書(前のチャットからの申し送り)。",
     "文書の更新は changes.md で出す(パスは path 属性)。設計書の status / blocking / deferred は 1 行目の状態行から。",
+    ...(entries.some((e) => e.premise !== undefined)
+      ? [
+          `設計書の premise は、目的・やらないこと・業務ルール(R-n)・場面(S-n)をユーザーが承認したか(approved = 承認済み / unapproved = 未承認 / changed = 承認の後に変わった。${FLOW_COMMAND} next で承認する)。`,
+        ]
+      : []),
     ...notes.map((n) => `- ${n}`),
   ];
   const body =
@@ -479,7 +516,8 @@ export function describeDocs(docs: DocsResolution): string {
     const s = d.status;
     const state =
       s === undefined ? "状態行なし" : `${s.status}${s.blocking + s.deferred > 0 ? ` 必須 ${s.blocking} / 後回し ${s.deferred}` : ""}`;
-    return `${path.posix.basename(d.relativePath)} [${state}]`;
+    const premise = d.premise === undefined ? "" : ` / 前提 ${PREMISE_STATE_LABELS[d.premise]}`;
+    return `${path.posix.basename(d.relativePath)} [${state}${premise}]`;
   });
   const parts = [
     `設計書 ${docs.design.length} 件${designs.length > 0 ? `(${designs.join(", ")})` : ""}`,
