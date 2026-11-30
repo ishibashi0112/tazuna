@@ -138,8 +138,8 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   パック全体、超えるなら本文用テキストをクリップボードへ。§21) / `buildErrors.ts` + `msbuildRunner.ts`
   (`tazuna build`。エラーの抜粋・本文・ログの末尾をパックと同じ規則で伏せる。MSBuild の場所は --msbuild > vswhere >
   MSBuild 14.0 / 12.0 > .NET Framework 4。起動自体は自動テストなし。§22) / `dbChecks.ts` (`docs/db/schema.md` が
-  あるときだけ `<db_schema>` と手順文の `{{DB_SECTIONS}}`。§23・§24。`ashiato schema --data` の出力 (説明の行で見分ける
-  `schemaHasData`) なら手順文 v12 の `DB_SECTIONS_WITH_DATA`。見分ける行の文面は ashiato の schema.ts の dataIntro) / `initConfig.ts` (`--init-config`) /
+  あるときだけ `<db_schema>` と手順文の `{{DB_SECTIONS}}`。§23・§24。`tazuna-db schema --data` (旧 ashiato) の出力 (説明の行で見分ける
+  `schemaHasData`) なら手順文 v12 の `DB_SECTIONS_WITH_DATA`。見分ける行の文面は @tazuna/db の schema.ts の dataIntro) / `initConfig.ts` (`--init-config`) /
   `designerFileFilter.ts` / `procedureFile.ts` + `assets/procedure.ts` (手順文。内蔵文を変えたら `PROCEDURE_VERSION`
   を上げ `tests/fixtures/pack/procedure/` のスナップショットを更新する。v7 の layout、v6 の `{{TEST_SECTIONS}}`
   (`autoTests.ts`) は無いときの本文を前の版と同一に保つ) / `docs.ts` + `initDocs.ts` + `assets/docTemplates.ts`
@@ -202,6 +202,13 @@ npm の tazuna は 2026-11-01 時点で空き。
 - `compat/petari/`: npm の petari 0.15.0 (tazuna を呼ぶだけ。引数はそのまま、`-v` は自分の版と呼び先の版を答える。
   依存は tazuna だけ。ビルドなしの JS。テストは tests/compat-petari.test.ts)。tazuna の tarball には入らない
 - 文書のファイル名 (docs/HANDOFF-slnmix-petari-2026-09.md) は他のリポジトリからのリンクを切らないため変えない
+- DB の道具の改名 (v0.41.0 / 2026-11-30、利用者が選んだ): ashiato は @tazuna/db (コマンド `tazuna-db`) に改名した
+  (別のパッケージのまま。DB のドライバー・接続・ブラウザを扱うので tazuna の依存にしない。設計は ashiato リポジトリの
+  docs/security-review.ja.md §10)。brand.ts の `DB_COMMAND` / `DB_PACKAGE` / `FORMER_DB_TOOL_NAME` / `DB_STATE_DIRECTORIES`。
+  手順文 v21 はチャットに示すコマンドを `npx tazuna-db` に (ほかの文は同じ。@tazuna/db の packages/db/test/tazuna-procedure.test.ts
+  の写しと合わせる)。パックの git の一覧からは `.tazuna-db/`・`.ashiato/` (記録は DB の行の値、保存したログインは cookie) を
+  どの階層でも黙って除く (pack-io.ts の withoutOwnFiles)。`tazuna migrate` は ashiato の `npx`・scripts・依存のキー・JS / TS の
+  `import ... from "ashiato/vite"` なども知らせる (書き換えない)。設計書の確かめ方の「ashiato」は DB の確かめ方として読み続ける
 - `tazuna migrate` (v0.40.0 / 2026-11-30、利用者の「slnmix と petari のものをコマンド一発で置き換えたい」から): 旧名のままでも
   動くことは変えず、そろえたい人が使う。既定は確認だけ (変えるものを並べる)、`--yes` で変える。commands/migrate.ts が
   ①`slnmix.config.json` → `tazuna.config.json` ②`.gitignore` の旧名の行の後に `.tazuna/` の行 (core/migrate.ts の
@@ -1001,6 +1008,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   `pack --adopt <名前>` で途中から入れる、`tazuna flow adopt` で今の状態と勧める順。手順文 v20・ひな型 v8。コミットに pinned=)。
   v0.40.0: 2026-11-30 `tazuna migrate` (旧名の slnmix.config.json・.petari/・.gitignore の行・手を加えていない protocol.md・
   PC 全体の設定を tazuna の名前にそろえる。既定は確認だけ、--yes で変える)。
+  v0.41.0: 2026-11-30 ashiato の改名 (@tazuna/db・コマンド tazuna-db) に合わせる (手順文 v21 のコマンド、パックから .tazuna-db/・
+  .ashiato/ を除く、migrate が ashiato の名残も知らせる)。@tazuna/db 0.4.0 を公開してから公開する。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

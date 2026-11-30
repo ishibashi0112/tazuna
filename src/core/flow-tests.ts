@@ -42,7 +42,7 @@ export interface IdReference {
   examples: number[];
 }
 
-/** 動作検証の手順 (ashiato verify の verify.md) */
+/** 動作検証の手順 (tazuna-db verify の verify.md) */
 export const isVerifyPath = (path: string): boolean => /\.verify\.md$/i.test(path);
 
 /**

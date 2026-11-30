@@ -163,12 +163,15 @@
  * - {{FLOW_SECTIONS}} の adopt (pack --adopt): 区分の無い設計書に §1-4・§1-5 を足す / 今の振る舞いを固定する設計書を作る。
  *   設計書だけを出させる
  * docs/ 連携の無い本文は v19 と同じ (版数の行だけ)
+ *
+ * v21 (2026-11-30、ashiato を @tazuna/db (コマンド tazuna-db) に改名): DB の確認・動作検証の節がチャットに示すコマンドを
+ * npx ashiato から npx tazuna-db に (DB_COMMAND)。ほかの文は変えていない。docs/db/schema.md の無い本文は v20 と同じ (版数の行だけ)
  */
 
-import { DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../../brand.ts";
+import { DB_COMMAND, DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../../brand.ts";
 import type { ProjectLanguage } from "../projectLanguage.ts";
 
-export const PROCEDURE_VERSION = 20;
+export const PROCEDURE_VERSION = 21;
 
 /** 構成の種類(設定ファイルの kind と同じ。手順文の表現の切り替えに使う) */
 export const PROCEDURE_LAYOUTS = ["solution", "generic"] as const;
@@ -620,29 +623,29 @@ export const TEST_SECTIONS_BY_LAYOUT: Readonly<Record<ProcedureLayout, string>> 
 /** 後方互換: solution 構成の「自動テスト」の節(v6 と同一) */
 export const TEST_SECTIONS = TEST_SECTIONS_BY_LAYOUT.solution;
 
-/** ashiato schema の既定の出力先。ルートにこれがあれば DB の確認を有効にする(dbChecks.ts) */
+/** tazuna-db schema (旧 ashiato schema) の既定の出力先。ルートにこれがあれば DB の確認を有効にする(dbChecks.ts) */
 export const DB_SCHEMA_PATH = "docs/db/schema.md";
-/** 確認用 SQL の置き場(ashiato query に渡すフォルダ) */
+/** 確認用 SQL の置き場(tazuna-db query に渡すフォルダ) */
 export const DB_CHECKS_DIR = "checks";
 
 /**
  * テスト用 DB のテーブル定義(<db_schema>)があるときだけ手順文の末尾に付く節。
  * 「DB の確認」(v8): DB の値は推測させず、確認用の SELECT を changes.md で出させる。
- * 実行するのはユーザー(ashiato query。SELECT 以外が 1 文でもあれば 1 文も実行しない)で、
+ * 実行するのはユーザー(tazuna-db query。SELECT 以外が 1 文でもあれば 1 文も実行しない)で、
  * 結果の Markdown がチャットに貼られる。
  * 「動作検証」(v9): 操作の手順と期待する DB の変化を checks/*.verify.md で出させる。
  * DB に書き込む動きを変えるときは、頼まれていなくても出させて完了の条件にする(v14)。
- * ユーザーが ashiato verify で手順どおりに操作し、照合の結果(OK / NG・違い・変わった行)
- * の Markdown がチャットに貼られる。書式は ashiato の verifyFile.ts が読める形に合わせる。
- * ここで教える書き方 (.sql と .verify.md) はすべて ashiato の test/tazuna-procedure.test.ts に写してあり、
- * ashiato がそのとおりに読むことをそちらで確かめている。書き方を変えたら、あちらのテストも同じに変える。
+ * ユーザーが tazuna-db verify で手順どおりに操作し、照合の結果(OK / NG・違い・変わった行)
+ * の Markdown がチャットに貼られる。書式は @tazuna/db(旧 ashiato。リポジトリは ishibashi0112/ashiato)の verifyFile.ts が読める形に合わせる。
+ * ここで教える書き方 (.sql と .verify.md) はすべて @tazuna/db の packages/db/test/tazuna-procedure.test.ts に写してあり、
+ * そのとおりに読むことをそちらで確かめている。書き方を変えたら、あちらのテストも同じに変える。
  */
 function buildDbSections(data: boolean): string {
   return `
 ## DB の確認(テスト用 DB)
 
-- <db_schema> はテスト用 DB のテーブル定義です(列・型・主キー・コメント)。テーブル名・列名・型はここから引き、推測しないでください。SQL の書き方は冒頭に書かれた DB の種類に合わせてください。載っていないテーブルが必要なら、<db_schema> にあるテーブルと足りないテーブルをすべてカンマ区切りで並べた「npx ashiato schema ${data ? "--data " : ""}--tables \"<テーブル名>,<テーブル名>\"」を示し、再実行をユーザーに依頼してください(書き出しは上書きのため、今あるテーブルも並べます)
-${data ? `${DB_DATA_LINE}\n` : ""}- DB の値が答えを左右するとき(データの前提の確認、変更後の検証、不具合の原因の切り分け)は、推測で答えず、確認用の SQL を changes.md で ${DB_CHECKS_DIR}/<内容が分かる名前>.sql として create してください(同じ名前のファイルを直すときは rewrite)。回答の末尾に、ユーザーが実行するコマンドを「npx ashiato query ${DB_CHECKS_DIR}/<名前>.sql」の形で 1 行示してください。結果(Markdown)はユーザーがこのチャットに貼ります
+- <db_schema> はテスト用 DB のテーブル定義です(列・型・主キー・コメント)。テーブル名・列名・型はここから引き、推測しないでください。SQL の書き方は冒頭に書かれた DB の種類に合わせてください。載っていないテーブルが必要なら、<db_schema> にあるテーブルと足りないテーブルをすべてカンマ区切りで並べた「npx ${DB_COMMAND} schema ${data ? "--data " : ""}--tables \"<テーブル名>,<テーブル名>\"」を示し、再実行をユーザーに依頼してください(書き出しは上書きのため、今あるテーブルも並べます)
+${data ? `${DB_DATA_LINE}\n` : ""}- DB の値が答えを左右するとき(データの前提の確認、変更後の検証、不具合の原因の切り分け)は、推測で答えず、確認用の SQL を changes.md で ${DB_CHECKS_DIR}/<内容が分かる名前>.sql として create してください(同じ名前のファイルを直すときは rewrite)。回答の末尾に、ユーザーが実行するコマンドを「npx ${DB_COMMAND} query ${DB_CHECKS_DIR}/<名前>.sql」の形で 1 行示してください。結果(Markdown)はユーザーがこのチャットに貼ります
 - 書いてよいのは SELECT(WITH を含む)だけです。INSERT / UPDATE / DELETE / DDL / EXEC / SELECT ... INTO / FOR UPDATE が 1 文でもあると、1 文も実行されません。文の区切りは ; です
 - 各文の直前に、その文で何を確かめるかと期待する結果を -- コメントで 1 行書いてください(例: -- 合計が明細の合計と一致しない受注(0 行なら OK))。このコメントが結果の見出しになります
 - 結果は 1 文につき先頭 50 行までです。件数は COUNT(*) で、差異は「期待と違う行だけを返す」SELECT で確かめ、返す行を絞ってください
@@ -651,8 +654,8 @@ ${data ? `${DB_DATA_LINE}\n` : ""}- DB の値が答えを左右するとき(デ�
 
 ## 動作検証(テスト用 DB)
 
-- 画面やバッチの操作で DB がどう変わるべきかを確かめるとき(変更後の動作確認、不具合の再現)は、検証の手順を changes.md で ${DB_CHECKS_DIR}/<内容が分かる名前>.verify.md として create してください(同じ名前のファイルを直すときは rewrite)。回答の末尾に、ユーザーが実行するコマンドを「npx ashiato verify ${DB_CHECKS_DIR}/<名前>.verify.md」の形で 1 行示してください。ユーザーが手順どおりに操作し、照合の結果(Markdown)をこのチャットに貼ります
-- 画面やバッチが DB に書き込む動きを変えるとき(機能の追加・変更・不具合の修正)は、頼まれていなくても、その変更を確かめる手順ファイルを同じ changes.md で出し、それを完了の条件にしてください(完了の条件には「npx ashiato verify ${DB_CHECKS_DIR}/<名前>.verify.md の結果がすべて OK」のように書きます)。不具合の修正では、直す前の動きなら NG になる手順を入れてください。DB に書き込まない変更(画面の表示、ファイルへの書き出しなど)では手順ファイルを出さず、DB の値で確かめるなら確認用の SQL にしてください
+- 画面やバッチの操作で DB がどう変わるべきかを確かめるとき(変更後の動作確認、不具合の再現)は、検証の手順を changes.md で ${DB_CHECKS_DIR}/<内容が分かる名前>.verify.md として create してください(同じ名前のファイルを直すときは rewrite)。回答の末尾に、ユーザーが実行するコマンドを「npx ${DB_COMMAND} verify ${DB_CHECKS_DIR}/<名前>.verify.md」の形で 1 行示してください。ユーザーが手順どおりに操作し、照合の結果(Markdown)をこのチャットに貼ります
+- 画面やバッチが DB に書き込む動きを変えるとき(機能の追加・変更・不具合の修正)は、頼まれていなくても、その変更を確かめる手順ファイルを同じ changes.md で出し、それを完了の条件にしてください(完了の条件には「npx ${DB_COMMAND} verify ${DB_CHECKS_DIR}/<名前>.verify.md の結果がすべて OK」のように書きます)。不具合の修正では、直す前の動きなら NG になる手順を入れてください。DB に書き込まない変更(画面の表示、ファイルへの書き出しなど)では手順ファイルを出さず、DB の値で確かめるなら確認用の SQL にしてください
 - 手順は、番号とすることを短く書いた「## 1. 受注を登録する」のような見出しで 1 つずつ書きます(見出しは照合の結果の表に出ます)。見出しの下に、開く画面・入力する値・押すボタンを具体的に書き、続けて「期待する DB の変化:」の 1 行と、「- 」で始まる期待の行を書きます。DB を変えない手順(画面を開くだけなど)には「期待する DB の変化:」を書きません(照合せず、変化だけが記録されます)
 - 期待の行は、テーブルと変化の種類ごとに 1 行です:「- テーブル名: 追加 1 行 (列=値, 列=値)」「- テーブル名: 更新 1 行 (更新前の行を特定する列=値) → (更新後の列=値, ...)」「- テーブル名: 削除 1 行 (列=値)」「- テーブル名: 変化なし」。列の値を書くときに行数を省くと 1 行です。テーブル名・列名は <db_schema> から引いてください
 - 更新の → の後には、その更新で変わる列をすべて書きます。値を決められない列(更新日時など)は 列=*、増減は 列+=数 / 列-=数 と書きます。ほかの列も変わってよいときは最後に ... を書きます
@@ -663,8 +666,8 @@ ${data ? `${DB_DATA_LINE}\n` : ""}- DB の値が答えを左右するとき(デ�
 }
 
 /**
- * docs/db/schema.md が ashiato schema --data の出力のときだけ「DB の確認」に足す項目(v12)。
- * 「先頭 N 行から」「推定」「隠した列」は ashiato の schema.md の語(ashiato の src/chat/schema.ts の TEXT.ja。英語の出力
+ * docs/db/schema.md が tazuna-db schema --data の出力のときだけ「DB の確認」に足す項目(v12)。
+ * 「先頭 N 行から」「推定」「隠した列」は tazuna-db の schema.md の語(@tazuna/db の src/chat/schema.ts の TEXT.ja。英語の出力
  * (--lang en、日本語以外のロケールの既定)の語 the first N / inferred / hidden も添える)。
  */
 const DB_DATA_LINE =
@@ -672,7 +675,7 @@ const DB_DATA_LINE =
 
 export const DB_SECTIONS = buildDbSections(false);
 
-/** docs/db/schema.md が ashiato schema --data の出力のときの DB_SECTIONS(v12) */
+/** docs/db/schema.md が tazuna-db schema --data の出力のときの DB_SECTIONS(v12) */
 export const DB_SECTIONS_WITH_DATA = buildDbSections(true);
 
 /**
@@ -721,7 +724,7 @@ export interface RenderProcedureOptions {
   tests?: boolean | "placeholder" | undefined;
   /**
    * テスト用 DB のテーブル定義があるか({{DB_SECTIONS}} に「DB の確認」「動作検証」の節を入れる)。
-   * "data" は ashiato schema --data の出力(データの姿つき。DB_SECTIONS_WITH_DATA)。
+   * "data" は tazuna-db schema --data の出力(データの姿つき。DB_SECTIONS_WITH_DATA)。
    * "placeholder" は docs と同じくプレースホルダを残す
    */
   db?: boolean | "data" | "placeholder" | undefined;

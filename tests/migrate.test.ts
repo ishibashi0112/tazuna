@@ -75,6 +75,34 @@ describe("findLegacyMentions", () => {
     ]);
   });
 
+  it("DB の道具の旧名 ashiato (@tazuna/db・コマンド tazuna-db に改名) の呼び出し・依存・import", () => {
+    expect(suggestTazunaCommand("ashiato", "verify")).toBe("tazuna-db verify");
+    expect(suggestTazunaCommand("ashiato", undefined)).toBe("tazuna-db");
+    expect(findLegacyMentions("docs/db.md", "npx ashiato schema --data と npx -y ashiato query checks/a.sql。ashiato は旧名\n")).toEqual([
+      { line: 1, found: "npx ashiato schema", suggestion: "npx tazuna-db schema" },
+      { line: 1, found: "npx -y ashiato query", suggestion: "npx tazuna-db query" },
+    ]);
+    const pkg = ['{', '  "scripts": { "db": "ashiato verify checks/a.verify.md" },', '  "devDependencies": { "ashiato": "^0.3.0" }', "}"].join("\n");
+    expect(findLegacyMentions("package.json", pkg)).toEqual([
+      { line: 2, found: '"db": "ashiato verify checks/a.verify.md"', suggestion: "tazuna-db verify" },
+      { line: 3, found: '"ashiato": "^0.3.0"', suggestion: '"@tazuna/db" に替えて npm install (lockfile と import も更新)' },
+    ]);
+    const code = [
+      'import ashiato from "ashiato/vite";',
+      "import { test } from 'ashiato/playwright';",
+      'const { watchDb } = require("ashiato");',
+      'const ashiatoName = "ashiato";',
+      'import x from "ashiato-extra";',
+    ].join("\n");
+    expect(findLegacyMentions("vite.config.ts", code)).toEqual([
+      { line: 1, found: 'from "ashiato/vite"', suggestion: '"@tazuna/db/vite"' },
+      { line: 2, found: "from 'ashiato/playwright'", suggestion: "'@tazuna/db/playwright'" },
+      { line: 3, found: 'require("ashiato"', suggestion: '"@tazuna/db"' },
+    ]);
+    // 文書の中の import の例は知らせない (コードのファイルだけ)
+    expect(findLegacyMentions("README.md", 'import ashiato from "ashiato/vite";\n')).toEqual([]);
+  });
+
   it("slnmix.config.json の名前はスクリプト・設定でだけ知らせる (文書の説明は見ない)", () => {
     expect(findLegacyMentions("tools/pack.ps1", "Copy-Item slnmix.config.json backup\n")).toEqual([
       { line: 1, found: "slnmix.config.json", suggestion: "tazuna.config.json" },

@@ -149,7 +149,7 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     expect(result.stdout).toContain('<file path="docs/notes.md">');
   });
 
-  it.skipIf(!hasGit)("データの姿つきの schema.md (ashiato schema --data。CRLF・未コミット・.gitignore に書いても) は手順文 v12 の節にする", () => {
+  it.skipIf(!hasGit)("データの姿つきの schema.md (改名の前の ashiato schema --data の出力。CRLF・未コミット・.gitignore に書いても) は手順文 v12 の節にする", () => {
     const dir = gitRepo();
     mkdirSync(join(dir, "docs", "db"), { recursive: true });
     writeFileSync(join(dir, ".gitignore"), "docs/db/\n");
@@ -176,10 +176,10 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     expect(result.code).toBe(0);
     expect(result.stderr).toContain("DB の確認・動作検証: あり(docs/db/schema.md、");
     expect(result.stderr).toContain("文字、データの姿つき)");
-    expect(result.stdout).toContain("テスト用 DB のテーブル定義と、書き出した日のデータの姿(ashiato schema --data の出力。");
+    expect(result.stdout).toContain("テスト用 DB のテーブル定義と、書き出した日のデータの姿(tazuna-db schema --data の出力。");
     expect(result.stdout).toContain("| STATUS | char(2) | NOT NULL | 10 (2), 90 (1) |");
     expect(result.stdout).toContain("- <db_schema> には、書き出した日のデータの姿もあります");
-    expect(result.stdout).toContain("npx ashiato schema --data --tables");
+    expect(result.stdout).toContain("npx tazuna-db schema --data --tables");
   });
 
   it.skipIf(!hasGit)("前回のパック (.gitignore に書いていない repomix-output.*) を入れない", () => {
@@ -205,6 +205,23 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     expect(result.code).toBe(0);
     expect(result.stdout).not.toContain('<file path=".tazuna/');
     expect(result.stdout).not.toContain('<file path=".petari/');
+    expect(result.stdout).toContain('<file path="app/main.py">');
+  });
+
+  it.skipIf(!hasGit)("@tazuna/db (旧 ashiato) の記録・保存したログイン (.tazuna-db/・.ashiato/。どの階層でも) を入れない", () => {
+    const dir = gitRepo();
+    for (const state of [".tazuna-db", ".ashiato", "web/.tazuna-db"]) {
+      mkdirSync(join(dir, state, "sessions"), { recursive: true });
+      writeFileSync(join(dir, state, "sessions", "s1.json"), '{"rows":[{"email":"a@example.com"}]}\n');
+      writeFileSync(join(dir, state, "login.json"), '{"cookies":[{"name":"sid","value":"x"}]}\n');
+    }
+    mkdirSync(join(dir, "web", "tazuna-db"), { recursive: true });
+    writeFileSync(join(dir, "web", "tazuna-db", "note.md"), "名前が似ているだけのフォルダ\n");
+    const result = run(["--stdout", "--no-clip"], dir);
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toContain("login.json");
+    expect(result.stdout).not.toContain("s1.json");
+    expect(result.stdout).toContain('<file path="web/tazuna-db/note.md">');
     expect(result.stdout).toContain('<file path="app/main.py">');
   });
 
