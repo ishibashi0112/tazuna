@@ -1,0 +1,10 @@
+---
+/** 役割の札。k は h (あなた) / ai (AI チャット) / t (tazuna) */
+interface Props {
+  k: "h" | "ai" | "t";
+}
+const { k } = Astro.props;
+const label = { h: "あなた", ai: "AI チャット", t: "tazuna" }[k];
+---
+
+<span class:list={["tz-who", k]}>{label}</span>

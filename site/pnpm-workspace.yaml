@@ -1,0 +1,11 @@
+# site/ は tazuna 本体とは別の pnpm のプロジェクト (本体の依存と lockfile に入れない)
+packages:
+  - "."
+
+allowBuilds:
+  # esbuild と sharp は optionalDependencies でバイナリ配布されるため postinstall 不要
+  esbuild: false
+  sharp: false
+
+# サプライチェーン対策: 公開から 7 日未満のバージョンをインストールしない (本体と同じ)
+minimumReleaseAge: 10080

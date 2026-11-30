@@ -1,0 +1,289 @@
+---
+/**
+ * デモ: 1 つの機能ができるまで (「締めた月の受注は直せない」の例)。
+ * 3 つの枠 (あなた・AI チャット・tazuna の端末) と段の進み具合を、場面ごとに切り替える。
+ * 画面の文面は説明用の例 (実際の出力を短くしたもの)。
+ */
+---
+
+<div class="tz-block not-content">
+  <div class="tz-demo" data-tz-demo>
+    <div class="strip" aria-label="段の進み具合">
+      <span class="sg now" data-s="0">前提</span><span class="gp" data-g="1">1</span>
+      <span class="sg" data-s="1">テスト</span><span class="gp" data-g="2">2</span>
+      <span class="sg" data-s="2">実装</span><span class="gp" data-g="3">3</span>
+      <span class="sg" data-s="3">記録</span><span class="gp" data-g="4">4</span>
+      <span class="sg" data-s="4">完了</span>
+    </div>
+    <div class="panes">
+      <div class="pane hp act" data-pane="h">
+        <div class="ph">あなた</div>
+        <div class="hk"><kbd data-key>p Enter</kbd><span class="hn" data-note>watch の画面で</span></div>
+        <div class="tally" data-tally>承認 0 / 4</div>
+      </div>
+      <div class="pane ap" data-pane="ai">
+        <div class="ph">AI チャット</div>
+        <div class="chat" data-chat></div>
+      </div>
+      <div class="pane tp" data-pane="t">
+        <div class="ph">tazuna (端末)</div>
+        <pre class="term" data-term>&gt; p
+モード: design (設計書がないため新規作成)</pre>
+      </div>
+    </div>
+    <p class="cap" data-cap aria-live="polite">
+      <span class="tz-who h">あなた</span> watch の画面で p を打って Enter。tazuna がパックを作り、貼るものをクリップボードに入れます。
+    </p>
+    <div class="ctl">
+      <button type="button" data-prev>前へ</button>
+      <button type="button" class="play" data-play>再生</button>
+      <button type="button" data-next>次へ</button>
+      <input type="range" min="1" max="19" value="1" aria-label="場面を選ぶ" data-seek />
+      <span class="cnt" data-cnt>1 / 19</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  type Who = "h" | "ai" | "t";
+  interface Scene {
+    /** 手を動かす人・もの */
+    a: Who;
+    /** 段 (0 = 前提 … 4 = 完了) */
+    s: number;
+    /** あなたが打つもの */
+    k?: string;
+    n?: string;
+    /** ここまでに済んだ承認の数 */
+    g?: number;
+    /** 説明 */
+    c: string;
+    /** 端末に出る行 */
+    t?: string[];
+    /** チャットの吹き出し */
+    m?: { w: "u" | "a"; x: string; f?: string }[];
+  }
+
+  const SCENES: Scene[] = [
+    { a: "h", s: 0, k: "p Enter", n: "watch の画面で", c: "watch の画面で p を打って Enter。tazuna がパックを作り、貼るものをクリップボードに入れます。", t: ["> p", "モード: design (設計書がないため新規作成)", "認証情報らしき値 3 か所を [MASKED] に伏せました", "貼るものをクリップボードに入れました"] },
+    { a: "h", s: 0, k: "Ctrl+V", n: "新しいチャットに貼る", c: "新しいチャットに貼り、作りたいものを書いて送ります。", m: [{ w: "u", x: "(貼り付け) 受注入力の画面を作りたい。締めた月の受注は直せないようにしたい" }] },
+    { a: "ai", s: 0, c: "設計書を書きます。業務ルール・例・場面に ID と確かめ方を付け、changes.md で返します。", m: [{ w: "a", x: "設計書の初版です。R-1「締めた月の受注は修正できない」に境目の例を 2 つ、場面 S-1 を置きました。必須の確認事項は 0 件です。継続判定: 設計確定", f: "changes.md" }] },
+    { a: "h", s: 0, k: "保存", n: "changes.md をダウンロード", c: "changes.md をダウンロードします。PC に持ち込むのはこれだけです。" },
+    { a: "t", s: 0, c: "watch が届いた changes.md を検証して当てます。前提の段なので、文書だけを通します。", t: ["changes.md が届きました", "✓ docs/design/受注入力.md (+86)", "段の検査: 前提の段 ✓ 文書だけ"] },
+    { a: "h", s: 0, k: "n → y", n: "承認 1", g: 1, c: "承認 1。コードではなく、目的・業務ルール・例・場面を読んで y で承認します。", t: ["> n", "R-1  締めた月の受注は修正できない [自動]", "       例1 3 月を締めた後に 3 月分を直す → 保存できない", "       例2 3 月を締めた後に 4 月分を直す → 保存できる", "S-1  締めた月の受注を直す [自動 + DB]", "承認しますか (y/n) > y", "✓ 前提を承認しました"] },
+    { a: "h", s: 1, k: "p → Ctrl+V", n: "次のパックを貼る", c: "次のパックを作って新しいチャットに貼ります。前提を承認したので、tazuna はテストの段のパックにします。", t: ["> p", "モード: tests (ID ごとのテストを書く段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }] },
+    { a: "ai", s: 1, c: "ID ごとのテストを書きます。実装はまだ書きません (今のコードで落ちるように)。", m: [{ w: "a", x: "R-1 例1・例2 と S-1 のテストを書きました。実装のコードは足していません。継続判定: テスト確定", f: "changes.md" }] },
+    { a: "t", s: 1, k: "保存 → v", n: "当てて検証", c: "当てて、v Enter で検証します。新しいテストが今のコードで落ちるかを ID ごとに判定します。", t: ["✓ tests/受注入力.test.ts (+48)", "> v", "✓ R-1  落ちる (2 件のうち 2 件が失敗)", "✓ S-1  落ちる (1 件のうち 1 件が失敗)"] },
+    { a: "h", s: 1, k: "n → y", n: "承認 2", g: 2, c: "承認 2。ID とテストの名前の対応表と、今のコードで落ちたかを見て承認します。", t: ["> n", "✓ R-1 [自動]  tests/受注入力.test.ts:4", "      今のコードで: ✓ 落ちる", "✓ S-1 [自動 + DB]  checks/受注.verify.md:3", "承認しますか (y/n) > y", "✓ テストを承認しました"] },
+    { a: "ai", s: 2, k: "p → Ctrl+V", n: "実装の段のパックを貼る", c: "承認したテストが通るコードを書きます。テストは変えません。", t: ["> p", "モード: full (承認したテストが通るように実装する段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }, { w: "a", x: "保存の前に締めの確認を足しました。テストは変えていません。ID: R-1, S-1", f: "changes.md" }] },
+    { a: "t", s: 2, k: "保存", n: "changes.md をダウンロード", c: "当てる前に、実装の段で出してよいファイルか、コメントに経緯やコメントアウトが無いかを見ます。", t: ["✓ src/OrderForm.vb (+31 −4)", "✓ src/OrderRepository.vb (+12)", "段の検査: 実装の段 ✓", "コメントの検査: 指摘なし"] },
+    { a: "h", s: 2, k: "差分を見る", n: "VS Code のソース管理", c: "VS Code のソース管理で差分を見ます。全部は読まなくてかまいません。" },
+    { a: "t", s: 2, k: "v", n: "検証", c: "ビルドとテストを走らせ、承認したテストが ID ごとに通るかを判定します。人が見る行にだけ印を付けます。", t: ["> v", "✓ ビルド", "✓ 単体テスト 14 / 14", "✓ R-1  通る (2 件)   ✓ S-1  通る (1 件)", "! 人が見る行: DB への書き込み 1 行 (OrderRepository.vb:41)", "承認しますか (y/n) > y"] },
+    { a: "h", s: 2, k: "n → y", n: "承認 3", g: 3, c: "承認 3。テストの結果を見て、DB・手動の項目を自分で確かめてから、実装を済みにします。", t: ["> n", "✓ R-1 通る   ✓ S-1 通る", "人が確かめる項目: S-1 (DB) tazuna-db verify", "実装を済みにしますか (y/n) > y"] },
+    { a: "ai", s: 3, k: "p → Ctrl+V", n: "記録の段のパックを貼る", c: "業務ルール・場面・例を同じ ID のまま仕様書へ移し、引継ぎ書と決まりを書きます。", t: ["> p", "モード: record (仕様書に記録する段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }, { w: "a", x: "仕様書に R-1 (例 2 つ)・S-1 を同じ ID で移し、テストと対象ファイルの章を書きました。継続判定: 記録完了", f: "changes.md" }] },
+    { a: "t", s: 3, k: "保存", n: "changes.md をダウンロード", c: "文書だけを当て、仕様書に ID と例の値がそろったかを検査します。", t: ["✓ docs/spec/受注入力.md (+64)", "✓ docs/HANDOFF.md (+18 −22)", "> tazuna docs check", "直すもの 0 件、確かめるもの 0 件", "業務ルール・場面 2 のうち 2 が仕様書にあります"] },
+    { a: "h", s: 4, k: "n → y", n: "承認 4", g: 4, c: "承認 4。文書の検査の結果を見て、完了にします。", t: ["> n", "完了にしますか (y/n) > y", "✓ 受注入力.md を完了にしました"] },
+    { a: "t", s: 4, c: "コミットの末尾に、何を約束し何で確かめたかを 1 行で残します。上司にはこの行とレポートを見せます。", t: ["> tazuna commit", "Tazuna-Flow: 受注入力 stage=record", "  premise=3f9a0c1d2e4b tests=8e1d0a3b9c2f", "  red=2/2 impl=ok docs=ok"] },
+  ];
+
+  const LABEL: Record<Who, string> = { h: "あなた", ai: "AI チャット", t: "tazuna" };
+  const STEP_MS = 3400;
+
+  function lineClass(line: string): string {
+    if (line.startsWith(">")) return "k";
+    if (line.startsWith("✓")) return "g";
+    if (line.startsWith("!")) return "w";
+    if (line.startsWith("Tazuna") || line.startsWith("  premise") || line.startsWith("  red")) return "c";
+    return "";
+  }
+
+  function setup(box: HTMLElement): void {
+    const q = <T extends Element>(sel: string) => box.querySelector<T>(sel)!;
+    const chat = q<HTMLElement>("[data-chat]");
+    const term = q<HTMLElement>("[data-term]");
+    const cap = q<HTMLElement>("[data-cap]");
+    const seek = q<HTMLInputElement>("[data-seek]");
+    const cnt = q<HTMLElement>("[data-cnt]");
+    const play = q<HTMLButtonElement>("[data-play]");
+    const panes = [...box.querySelectorAll<HTMLElement>("[data-pane]")];
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let i = 0;
+    let last = -1;
+    let timer: number | undefined;
+    seek.max = String(SCENES.length);
+
+    function render(): void {
+      const scene = SCENES[i]!;
+      const lines: { l: string; j: number }[] = [];
+      const msgs: { m: NonNullable<Scene["m"]>[number]; j: number }[] = [];
+      let key = "";
+      let note = "";
+      let gates = 0;
+      for (let j = 0; j <= i; j++) {
+        const x = SCENES[j]!;
+        for (const l of x.t ?? []) lines.push({ l, j });
+        for (const m of x.m ?? []) msgs.push({ m, j });
+        if (x.k) {
+          key = x.k;
+          note = x.n ?? "";
+        }
+        if (x.g) gates = x.g;
+      }
+      const fresh = (j: number) => j === i && i !== last;
+
+      term.textContent = "";
+      for (const o of lines.slice(-13)) {
+        const s = document.createElement("span");
+        s.textContent = o.l + "\n";
+        const c = lineClass(o.l);
+        if (c) s.classList.add(c);
+        if (fresh(o.j)) s.classList.add("fresh");
+        term.appendChild(s);
+      }
+
+      chat.textContent = "";
+      if (msgs.length === 0) {
+        const e = document.createElement("p");
+        e.className = "empty";
+        e.textContent = "まだ何も送っていません";
+        chat.appendChild(e);
+      }
+      for (const o of msgs.slice(-3)) {
+        const d = document.createElement("div");
+        d.className = "msg " + (o.m.w === "u" ? "u" : "a");
+        d.textContent = o.m.x;
+        if (o.m.f) {
+          const f = document.createElement("span");
+          f.className = "f";
+          f.textContent = o.m.f;
+          d.appendChild(document.createElement("br"));
+          d.appendChild(f);
+        }
+        if (fresh(o.j)) d.classList.add("fresh");
+        chat.appendChild(d);
+      }
+
+      q<HTMLElement>("[data-key]").textContent = key || "—";
+      q<HTMLElement>("[data-note]").textContent = note;
+      q<HTMLElement>("[data-tally]").textContent = `承認 ${gates} / 4`;
+      for (const p of panes) p.classList.toggle("act", p.dataset.pane === scene.a);
+      for (const e of box.querySelectorAll<HTMLElement>(".sg")) {
+        const s = Number(e.dataset.s);
+        e.classList.toggle("now", s === scene.s);
+        e.classList.toggle("done", s < scene.s);
+      }
+      for (const e of box.querySelectorAll<HTMLElement>(".gp")) e.classList.toggle("ok", Number(e.dataset.g) <= gates);
+
+      cap.textContent = "";
+      const w = document.createElement("span");
+      w.className = "tz-who " + scene.a;
+      w.textContent = LABEL[scene.a];
+      cap.append(w, " " + scene.c);
+      seek.value = String(i + 1);
+      cnt.textContent = `${i + 1} / ${SCENES.length}`;
+      last = i;
+    }
+
+    function stop(): void {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      play.textContent = i >= SCENES.length - 1 ? "もう一度" : "再生";
+    }
+
+    function start(): void {
+      if (i >= SCENES.length - 1) {
+        i = 0;
+        render();
+      }
+      stop();
+      timer = window.setInterval(() => {
+        if (i < SCENES.length - 1) {
+          i++;
+          render();
+        }
+        if (i >= SCENES.length - 1) stop();
+      }, STEP_MS);
+      play.textContent = "一時停止";
+    }
+
+    function go(next: number): void {
+      stop();
+      i = Math.max(0, Math.min(SCENES.length - 1, next));
+      render();
+      stop();
+    }
+
+    // 説明の行の高さを、いちばん長い場面に合わせて固定する (場面が変わるたびに下の操作が上下しないように)
+    const probe = document.createElement("p");
+    probe.className = "cap measure";
+    probe.setAttribute("aria-hidden", "true");
+    box.appendChild(probe);
+    function fitCaption(): void {
+      probe.style.width = `${cap.getBoundingClientRect().width}px`;
+      let max = 0;
+      for (const sc of SCENES) {
+        probe.textContent = "";
+        const w = document.createElement("span");
+        w.className = "tz-who " + sc.a;
+        w.textContent = LABEL[sc.a];
+        probe.append(w, " " + sc.c);
+        max = Math.max(max, probe.getBoundingClientRect().height);
+      }
+      cap.style.minHeight = `${Math.ceil(max)}px`;
+    }
+    fitCaption();
+    if ("ResizeObserver" in window) {
+      let width = 0;
+      new ResizeObserver(() => {
+        const w = Math.round(cap.getBoundingClientRect().width);
+        if (w !== width) {
+          width = w;
+          fitCaption();
+        }
+      }).observe(box);
+    }
+
+    // 再生を押したときに全体が画面に入っていなければ、全体が見える所までスクロールする
+    function reveal(): void {
+      const r = box.getBoundingClientRect();
+      const top = document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0;
+      if (r.top >= top && r.bottom <= window.innerHeight) return;
+      const fits = (window.innerHeight - r.height) / 2 >= top;
+      box.scrollIntoView({ block: fits ? "center" : "start", behavior: reduce ? "auto" : "smooth" });
+    }
+
+    play.addEventListener("click", () => {
+      if (timer === undefined) {
+        start();
+        reveal();
+      } else stop();
+    });
+    q<HTMLButtonElement>("[data-next]").addEventListener("click", () => go(i + 1));
+    q<HTMLButtonElement>("[data-prev]").addEventListener("click", () => go(i - 1));
+    seek.addEventListener("input", () => go((Number(seek.value) || 1) - 1));
+    render();
+
+    // 全体 (画面より大きければ画面の 8 割) が見えたら 1 回だけ自動で再生する (動きを減らす設定のときはしない)
+    if (!reduce && "IntersectionObserver" in window) {
+      let started = false;
+      const io = new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            const enough = e.intersectionRatio >= 0.95 || e.intersectionRect.height >= window.innerHeight * 0.8;
+            if (e.isIntersecting && enough && !started) {
+              started = true;
+              io.disconnect();
+              start();
+            }
+          }
+        },
+        { threshold: [0, 0.25, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1] },
+      );
+      io.observe(box);
+    }
+  }
+
+  for (const box of document.querySelectorAll<HTMLElement>("[data-tz-demo]")) setup(box);
+</script>
