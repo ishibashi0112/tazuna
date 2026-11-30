@@ -103,6 +103,11 @@ RDP 越しに受け渡す運用では従来どおり `tazuna` / `tazuna --clip` 
 - 出力はツール名の行だけが変わります (手順文の版は同じ。設計書の状態行 `<!-- slnmix design: ... -->` もそのまま)
 - `npx petari` と `npx slnmix` もしばらくは動きます (tazuna を呼ぶだけの互換パッケージ。実行のたびに
   移行を知らせる 1 行が出ます)
+- 名前をそろえたいときは `npx tazuna migrate` (確認だけ) → `npx tazuna migrate --yes`。`slnmix.config.json` →
+  `tazuna.config.json`、`.petari/` → `.tazuna/` (`.gitignore` に `.tazuna/` の行を足す)、手を加えていない `protocol.md` の
+  削除、PC 全体の設定の `petari` → `tazuna` をまとめて行います。設計書の状態行・`docs/` は変えず、文書やスクリプトに残る
+  `npx slnmix` などは知らせるだけです。ほかの PC でも `git pull` の後に 1 回 ([docs/WORKFLOW.md](docs/WORKFLOW.md) の
+  「petari / slnmix から移るとき」)
 
 ### レガシー VB.NET / C# プロジェクトでの適用
 
@@ -154,6 +159,7 @@ repomix の出力) が実ファイルとずれている**可能性が高いで�
 | `tazuna show [ID]` | 履歴の差分を表示 (VS Code、なければブラウザの閲覧レポートにフォールバック)。`--edit` で現在のファイルを差分を見ながら手修正 (VS Code のみ)、`--mine` で適用後の手修正分、`--changes` で変更概要、`--browser` でブラウザ強制 |
 | `tazuna list` | 履歴の一覧と合計サイズ |
 | `tazuna protocol` | 内蔵の規約文を標準出力に出す (`protocol.md` で上書きするときの元・他のツールでパックを作るとき用) |
+| `tazuna migrate` | 旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (`slnmix.config.json`・`.petari/` と `.gitignore` の行・手を加えていない `protocol.md`・PC 全体の設定)。既定は確認だけで、`--yes` で変える。PC ごとに 1 回。`--root` |
 
 適用の主なオプション: `--dry-run` (検証と差分プレビューのみ) / `--partial` (成功分のみ適用) /
 `--root <dir>` / `--yes` / `--clip-report` (失敗レポートをクリップボードへ。v0.5.0 から既定で自動コピーされるため、config で無効化した場合の個別指定用) /

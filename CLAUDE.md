@@ -202,6 +202,17 @@ npm の tazuna は 2026-11-01 時点で空き。
 - `compat/petari/`: npm の petari 0.15.0 (tazuna を呼ぶだけ。引数はそのまま、`-v` は自分の版と呼び先の版を答える。
   依存は tazuna だけ。ビルドなしの JS。テストは tests/compat-petari.test.ts)。tazuna の tarball には入らない
 - 文書のファイル名 (docs/HANDOFF-slnmix-petari-2026-09.md) は他のリポジトリからのリンクを切らないため変えない
+- `tazuna migrate` (v0.40.0 / 2026-11-30、利用者の「slnmix と petari のものをコマンド一発で置き換えたい」から): 旧名のままでも
+  動くことは変えず、そろえたい人が使う。既定は確認だけ (変えるものを並べる)、`--yes` で変える。commands/migrate.ts が
+  ①`slnmix.config.json` → `tazuna.config.json` ②`.gitignore` の旧名の行の後に `.tazuna/` の行 (core/migrate.ts の
+  addStateDirectoryToGitignore。改行コード・BOM はそのまま。**旧名の行は消さない**: .gitignore は git でほかの PC に届くが
+  `.petari/` は作業コピーごとなので、まだ移していない PC で履歴 (コードの写し) が git status に出る。③より先に行う)
+  ③`.petari/` → `.tazuna/` ④手を加えていない
+  `protocol.md` の削除 (builtinProtocolVersionOf) ⑤PC 全体の設定 (infra/config.ts の globalConfigBase) の `petari/config.json` →
+  `tazuna/config.json` を順に行う。新旧の両方があるもの・通常のファイル (ディレクトリ) でないもの (symlink) は変えずに知らせる。
+  `procedure.md` (slnmix の頃に利用者が `--print-procedure` で作ったもの) と、git の一覧のスクリプト・設定・文書に残る
+  `npx slnmix` など (findLegacyMentions。読み替えは互換パッケージと同じ) は知らせるだけで書き換えない。設計書の状態行
+  `<!-- slnmix design: ... -->` は変えない (tazuna がこの形で読む)。テストは tests/migrate.test.ts
 
 ### TypeScript 規約
 
@@ -988,6 +999,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   lcov・Cobertura・Clover・JaCoCo・Go。コミットに cov= / nocov=、厳格の flow next は未承認の人の確認が残れば実装を済みにしない)。
   v0.39.0: 2026-11-29 開発の流れの段階 4 (設計書の業務ルール・場面に区分 (新規・変更・現状)。現状の ID のテストはテストの段でも今のコードで通るのが正しい。
   `pack --adopt <名前>` で途中から入れる、`tazuna flow adopt` で今の状態と勧める順。手順文 v20・ひな型 v8。コミットに pinned=)。
+  v0.40.0: 2026-11-30 `tazuna migrate` (旧名の slnmix.config.json・.petari/・.gitignore の行・手を加えていない protocol.md・
+  PC 全体の設定を tazuna の名前にそろえる。既定は確認だけ、--yes で変える)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、
