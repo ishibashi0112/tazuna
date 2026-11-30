@@ -8,8 +8,10 @@
  * - 旧コマンド: `npx slnmix` / `npx petari`、package.json の scripts の値の中のコマンドの先頭の slnmix / petari と依存の
  *   キー、スクリプトや設定の中の slnmix.config.json の名前。どれも知らせるだけで、書き換えない (文書の文脈と依存の
  *   lockfile は人が確かめる)
+ * - DB の道具の旧名 ashiato (0.4.0 で @tazuna/db、コマンド tazuna-db に改名): `npx ashiato`・scripts のコマンド・依存のキー・
+ *   コードの import / require の `ashiato` / `ashiato/vite` / `ashiato/playwright` (依存を @tazuna/db に替えると読めなくなるため)
  */
-import { FORMER_TOOL_NAME, LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
+import { DB_COMMAND, DB_PACKAGE, FORMER_DB_TOOL_NAME, FORMER_TOOL_NAME, LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
 
 /** パックの旧名 (slnmix 0.22.2 まで) */
 export const FORMER_PACK_TOOL_NAME = "slnmix";
@@ -60,18 +62,24 @@ export interface LegacyMention {
 }
 
 /**
- * 旧コマンドを tazuna のコマンドに読み替えた文字 (旧 slnmix / petari の互換パッケージと同じ読み替え)。next は旧コマンドの
- * 次の語 (サブコマンドかオプション)。petari は名前だけ、slnmix は build / init 以外を pack に
+ * 旧コマンドを tazuna のコマンドに読み替えた文字 (旧 slnmix / petari / ashiato の互換パッケージと同じ読み替え)。next は旧コマンドの
+ * 次の語 (サブコマンドかオプション)。petari は名前だけ、slnmix は build / init 以外を pack に、ashiato は tazuna-db に
  */
 export function suggestTazunaCommand(tool: string, next: string | undefined): string {
   const rest = next === undefined ? "" : ` ${next}`;
+  if (tool === FORMER_DB_TOOL_NAME) return `${DB_COMMAND}${rest}`;
   if (tool === FORMER_TOOL_NAME || next === "build" || next === "init") return `${TOOL_NAME}${rest}`;
   return `${TOOL_NAME} pack${rest}`;
 }
 
-const NPX_LEGACY = new RegExp(`\\bnpx\\s+(?:(?:-y|--yes)\\s+)?(${FORMER_PACK_TOOL_NAME}|${FORMER_TOOL_NAME})(?![\\w.@-])(?:\\s+([\\w-]+))?`, "g");
+const LEGACY_TOOLS = `${FORMER_PACK_TOOL_NAME}|${FORMER_TOOL_NAME}|${FORMER_DB_TOOL_NAME}`;
+const NPX_LEGACY = new RegExp(`\\bnpx\\s+(?:(?:-y|--yes)\\s+)?(${LEGACY_TOOLS})(?![\\w.@-])(?:\\s+([\\w-]+))?`, "g");
 /** package.json の scripts の値の中のコマンドの先頭の旧コマンド (`slnmix --task x`・`tsc && petari`) */
-const SCRIPT_LEGACY = new RegExp(`(?:^|&&|\\|\\||;|\\|)\\s*(${FORMER_PACK_TOOL_NAME}|${FORMER_TOOL_NAME})(?![\\w.@-])(?:\\s+([\\w-]+))?`, "g");
+const SCRIPT_LEGACY = new RegExp(`(?:^|&&|\\|\\||;|\\|)\\s*(${LEGACY_TOOLS})(?![\\w.@-])(?:\\s+([\\w-]+))?`, "g");
+/** コードの中の旧名の DB の道具の読み込み (`from "ashiato"`・`require('ashiato/vite')`・`import("ashiato/playwright")`) */
+const IMPORT_LEGACY = new RegExp(`\\b(?:from|require\\s*\\(|import\\s*\\()\\s*(["'])${FORMER_DB_TOOL_NAME}(/vite|/playwright)?\\1`, "g");
+/** import を探すコードのファイル */
+const CODE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 /** package.json の依存の欄 */
 const DEPENDENCY_SECTIONS = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]);
 const LEGACY_CONFIG_NAME = `${FORMER_PACK_TOOL_NAME}.config.json`;
@@ -158,8 +166,15 @@ function shorten(s: string): string {
 export function findLegacyMentions(path: string, text: string): LegacyMention[] {
   const isPackageJson = /(?:^|\/)package\.json$/i.test(path);
   const isMarkdown = /\.(?:md|markdown)$/i.test(path);
+  const isCode = CODE_FILE.test(path);
   const found: LegacyMention[] = [];
   text.split(/\r\n|\n|\r/).forEach((line, i) => {
+    if (isCode) {
+      for (const m of line.matchAll(IMPORT_LEGACY)) {
+        const quote = m[1] as string;
+        found.push({ line: i + 1, found: m[0], suggestion: `${quote}${DB_PACKAGE}${m[2] ?? ""}${quote}` });
+      }
+    }
     for (const m of line.matchAll(NPX_LEGACY)) {
       found.push({ line: i + 1, found: m[0].trim(), suggestion: `npx ${suggestTazunaCommand(m[1] as string, m[2])}` });
     }
@@ -172,6 +187,8 @@ export function findLegacyMentions(path: string, text: string): LegacyMention[] 
       const shown = shorten(`"${member.key}": "${member.value}"`);
       if (DEPENDENCY_SECTIONS.has(member.section) && (member.key === FORMER_PACK_TOOL_NAME || member.key === FORMER_TOOL_NAME)) {
         found.push({ line: member.line, found: shown, suggestion: `"${TOOL_NAME}" に替えて npm install (lockfile も更新)` });
+      } else if (DEPENDENCY_SECTIONS.has(member.section) && member.key === FORMER_DB_TOOL_NAME) {
+        found.push({ line: member.line, found: shown, suggestion: `"${DB_PACKAGE}" に替えて npm install (lockfile と import も更新)` });
       } else if (member.section === "scripts") {
         for (const m of member.value.matchAll(SCRIPT_LEGACY)) {
           found.push({ line: member.line, found: shown, suggestion: suggestTazunaCommand(m[1] as string, m[2]) });

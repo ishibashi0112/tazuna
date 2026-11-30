@@ -664,22 +664,22 @@ AI は変更した振る舞いに対応するテストを同じ changes.md に�
 `<db_schema>` として入れ、手順文の末尾に「DB の確認」の節を入れます(標準エラーに
 「DB の確認・動作検証: あり」と出ます)。AI は DB の値が答えを左右するとき、推測せずに確認用の
 SELECT を `checks/<名前>.sql` として changes.md で出し、回答の末尾に実行コマンドを書きます。
-**tazuna は DB に接続しません。** テーブル定義の書き出しと SELECT の実行は別ツールの
-[ashiato](https://github.com/ishibashi0112/ashiato) が行います。
+**tazuna は DB に接続しません。** テーブル定義の書き出しと SELECT の実行は別のパッケージの
+[@tazuna/db](https://github.com/ishibashi0112/ashiato)(コマンド `tazuna-db`。0.3.0 までの名前は ashiato)が行います。
 
 ```console
-npx ashiato schema --tables "受注*,顧客"     # 一回だけ: docs/db/schema.md を書く(行の値は含まない)
-npx ashiato query checks/受注合計.sql        # AI が書いた SELECT を実行し、結果をクリップボードへ
+npx tazuna-db schema --tables "受注*,顧客"   # 一回だけ: docs/db/schema.md を書く(行の値は含まない)
+npx tazuna-db query checks/受注合計.sql      # AI が書いた SELECT を実行し、結果をクリップボードへ
 ```
 
-ashiato は `npm install -g ashiato mssql oracledb` のように、使う DB のドライバーと一緒に
-グローバルに入れておきます(アプリのルートで `npx ashiato` がそのまま動きます)。
-`ashiato query` が実行するのは SELECT / WITH だけで、書き込みやロックの語が 1 文でもあると
+tazuna-db は `npm install -g @tazuna/db mssql oracledb` のように、使う DB のドライバーと一緒に
+グローバルに入れておきます(アプリのルートで `npx tazuna-db` がそのまま動きます)。
+`tazuna-db query` が実行するのは SELECT / WITH だけで、書き込みやロックの語が 1 文でもあると
 1 文も実行しません。接続には SELECT だけを許可したユーザーを使い、結果(DB の値)を
 チャットに貼ってよいかは社内の決まりに従ってください(流れは
 [WORKFLOW.md](WORKFLOW.md) の 3-8)。
 
-`--data` を付けて書き出すと(ashiato 0.3.0〜)、各テーブルの定義に書き出した日の「データの姿」が
+`--data` を付けて書き出すと(0.3.0〜)、各テーブルの定義に書き出した日の「データの姿」が
 入ります(件数・参照の行と、列の表の「データ」の列)。件数・参照(外部キーと、値から推定したつながり)と、列ごとの NULL の割合・値の種類の数・
 書式(`C999` など)・区分の値と件数・範囲で、`--samples 3` を付けると見本の行も入ります。
 このときは手順文の「DB の確認」に、これを先に使い、ここで分かることを確かめる SQL は出さない旨の
@@ -687,7 +687,7 @@ ashiato は `npm install -g ashiato mssql oracledb` のように、使う DB の
 「今のデータを確かめる SQL を実行して貼ってください」と頼む往復が減ります。
 
 ```console
-npx ashiato schema --data --tables "受注*,顧客"   # データの姿つき(区分の値・範囲などの値を含む)
+npx tazuna-db schema --data --tables "受注*,顧客" # データの姿つき(区分の値・範囲などの値を含む)
 ```
 
 氏名・電話・住所・備考のように、列名かコメントから個人の情報・秘密・自由記述に見える列は値を書きません
@@ -701,7 +701,7 @@ DB がどう変わるべきかを確かめるとき、操作の手順と期待�
 として出します。画面やバッチが DB に書き込む動きを変える依頼では、頼まなくても同じ changes.md で
 出し、その結果がすべて OK になることを完了の条件にします。不具合の修正では、直す前の動きなら
 NG になる手順が入ります(手順文 v14、v0.29.0〜。DB に書き込まない変更では出さず、確認用の SQL に
-します)。`npx ashiato verify checks/<名前>.verify.md`(ashiato 0.2.0〜)を打つと、
+します)。`npx tazuna-db verify checks/<名前>.verify.md` を打つと、
 手順が 1 つずつ表示され、アプリで操作して Enter を押すたびに DB の変化を期待と照合します。
 最後に OK / NG・違い・変わった行がクリップボードに入るので、チャットに貼ります
 (流れは [WORKFLOW.md](WORKFLOW.md) の 3-9)。
@@ -847,8 +847,8 @@ AI は自分のコンテキスト残量を測れないので、手順文は会�
 
 ## 関連プロジェクト
 
-- [ashiato](https://github.com/ishibashi0112/ashiato) — テスト用 DB のテーブル定義の書き出し・確認用の
-  SELECT の実行・操作の前後の DB の変化の照合(DB の資格情報とドライバーを扱うため、tazuna とは別のツール)
+- [@tazuna/db](https://github.com/ishibashi0112/ashiato)(コマンド `tazuna-db`、旧名 ashiato)— テスト用 DB のテーブル定義の書き出し・確認用の
+  SELECT の実行・操作の前後の DB の変化の照合(DB の資格情報とドライバーを扱うため、tazuna とは別のパッケージ)
 - [Legacy VB.NET Workbench](https://github.com/ishibashi0112/legacy_vb_workbench)
   — VS Code 上で同じ論理ツリーを表示・ビルド・エクスポートする拡張。
   解析コアは元々共通でしたが、現在は tazuna の `src/pack/` が唯一の置き場で、拡張は

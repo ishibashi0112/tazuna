@@ -64,7 +64,7 @@ const DEFINITION_NAMES = new Set([
   ".gitlab-ci.yml",
   "azure-pipelines.yml",
   "jenkinsfile",
-  // tazuna と ashiato の設定
+  // tazuna と @tazuna/db (旧 ashiato) の設定
   "tazuna.config.json",
   "slnmix.config.json",
   "data-rules.json",

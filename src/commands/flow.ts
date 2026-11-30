@@ -24,7 +24,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
+import { DB_COMMAND, DOCS_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
 import { blocksStrict, describeDocsCounts, describeDocsIssues, issuesForDesign, readSpecIds, type DocsIssue } from "../core/docs-check.ts";
 import { parseVerifyConfig, selectSteps } from "../core/verify-config.ts";
 import { readGlobalVerify } from "../infra/config.ts";
@@ -1252,7 +1252,7 @@ async function approveImplemented(root: string, target: FlowDesign, options: Nex
   }
   const people = target.coverage.rows.filter((r) => !r.item.retired && (r.kinds.includes("db") || r.kinds.includes("manual")));
   if (people.length > 0) {
-    out("人が確かめる項目 (DB の確認は ashiato verify、手動は設計書の行):");
+    out(`人が確かめる項目 (DB の確認は ${DB_COMMAND} verify、手動は設計書の行):`);
     for (const r of people) out(`  - ${r.item.id} (${checkKindsLabel(r.kinds.filter((k) => k !== "auto"))})  ${itemText(r.item)}`);
   }
   out("");

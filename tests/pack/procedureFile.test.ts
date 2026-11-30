@@ -559,6 +559,6 @@ suite("procedureFile: DB の確認(手順文 v8)", () => {
     );
     const resolved = resolveProcedure({ disabled: false, mode: "full", db: "data" }, PROJECT_DIR, CWD, fakeDeps({}));
     assert.ok(resolved.kind === "builtin" && resolved.content === renderBuiltinProcedure("full", { db: "data" }));
-    assert.ok(resolved.kind === "builtin" && resolved.content.includes("npx ashiato schema --data --tables"));
+    assert.ok(resolved.kind === "builtin" && resolved.content.includes("npx tazuna-db schema --data --tables"));
   });
 });

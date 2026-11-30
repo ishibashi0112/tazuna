@@ -4,7 +4,7 @@
 コマンドラインツール tazuna の導入審査用の資料です。
 どのデータがどこへ出るか、ツールが何をして何をしないかを、コードで確かめられる形でまとめます。
 
-- 対象: tazuna 0.40.0(2026-11-30 時点)
+- 対象: tazuna 0.41.0(2026-11-30 時点)
 - ソース: <https://github.com/ishibashi0112/tazuna>
 - ライセンス: MIT
 - 以前の slnmix(パックを作る側)と petari(変更を当てる側)は、0.15.0 で 1 つのパッケージにまとめ、tazuna に
@@ -78,13 +78,15 @@ grep -rnE "from ['\"](node:)?(https?|net|tls|dgram|dns)['\"]|require\(['\"](http
   `include` に一致しないファイルはパックに入らないので、あとから種類の違うファイル(データの書き出しなど)を
   コミットしても、`include` を書き換えるまでは入りません。どの種類が入るかは設定ファイルを開けば分かります
 - どちらでも入るもの: `docs/` の設計書・仕様書・引継ぎ書・決まり(`RULES.md`。0.35.0)、作業手順と出力規約の文、
-  `docs/db/schema.md` があればその内容(別ツール ashiato が書き出すテスト用 DB のテーブル定義。
-  `ashiato schema` の出力は列・型・主キー・コメントだけで、行の値は含まない。`ashiato schema --data` の出力は
+  `docs/db/schema.md` があればその内容(別のパッケージ @tazuna/db(コマンド tazuna-db、旧名 ashiato)が書き出すテスト用 DB のテーブル定義。
+  `tazuna-db schema` の出力は列・型・主キー・コメントだけで、行の値は含まない。`tazuna-db schema --data` の出力は
   区分の値・範囲・見本の行などの値を含む。§4.5)。このファイルは `.gitignore` や設定の `exclude` に書いても、
   コミットしていなくても、ルートにあれば入ります(入れたくないときはファイルを消すか、ルートの外へ移す)
 - 入らないもの: `.gitignore` / `.repomixignore` に一致するファイル、`node_modules` / `dist` / `build` /
   `.env*` などの既定の除外、バイナリ、画面デザイナーの自動生成ファイル(コントロール構成の要約だけを入れる)。
   git の一覧から集めるときは、ロックファイル(`package-lock.json` など)と 256KB を超えるファイルも除きます。
+  @tazuna/db(旧 ashiato)の記録・保存したログイン・照合の結果のフォルダ(`.tazuna-db/`・`.ashiato/`。DB の行の値と
+  cookie を含む)は、`.gitignore` に書いていなくても、どの階層にあっても黙って除きます(0.41.0)。
   除外したファイルは理由付きでパック内に一覧されます。`.gitignore` / `.repomixignore` に
   一致するファイルは、`tazuna build` のエラーの文面にも抜粋を載せません
 - 注意: `.vbproj` / `.csproj` がプロジェクトの外(別ドライブなど)のファイルを参照している場合は、
@@ -228,35 +230,36 @@ AI の回答に `[MASKED]` が残っていても、tazuna は伏せた後の内�
 そのサービスの契約と設定(例: Microsoft 365 Copilot Chat のエンタープライズ データ保護)に
 よります。tazuna の範囲外です。社内で承認済みのサービスとアカウントで使ってください。
 
-### 4.5 DB の確認・動作検証(別ツール ashiato を使う場合)
+### 4.5 DB の確認・動作検証(別のパッケージ @tazuna/db を使う場合)
 
 tazuna は DB に接続しません。テスト用 DB の値を AI に確かめさせる運用
-(運用ガイド 3-8・3-9)では、別ツールの ashiato(<https://github.com/ishibashi0112/ashiato>)が
-次を行います。導入する場合は ashiato も審査の対象にしてください。ashiato の審査向けの説明(コマンドごとの DB・
-ポートの待ち受け・ブラウザ・書き込むファイル、依存と同梱物)は ashiato の
+(運用ガイド 3-8・3-9)では、別のパッケージの @tazuna/db(コマンド `tazuna-db`。0.3.0 までの名前は ashiato。
+<https://github.com/ishibashi0112/ashiato>)が次を行います。tazuna の一部の名前ですが、DB のドライバーと接続を扱うため
+tazuna のパッケージには入っておらず、tazuna の依存でもありません。導入する場合は @tazuna/db も審査の対象にしてください。
+審査向けの説明(コマンドごとの DB・ポートの待ち受け・ブラウザ・書き込むファイル、依存と同梱物、名前の変更)は
 [docs/security-review.ja.md](https://github.com/ishibashi0112/ashiato/blob/main/docs/security-review.ja.md) にあります。
 この運用で使う次の 3 つのコマンドは、ポートを開かず、ブラウザも起動しません。
 
-- `ashiato schema`: DB のカタログからテーブル定義を読み、`docs/db/schema.md` に書く(行の値は読まない)。
-  `--data`(ashiato 0.3.0 から)を付けると、テーブルを集計の SELECT で読み、件数・参照・列ごとの NULL の割合・
+- `tazuna-db schema`: DB のカタログからテーブル定義を読み、`docs/db/schema.md` に書く(行の値は読まない)。
+  `--data`(0.3.0 から)を付けると、テーブルを集計の SELECT で読み、件数・参照・列ごとの NULL の割合・
   値の種類の数・書式と、区分とみなした列の値・数値と日付の範囲(`--samples` で見本の行も)を書き足す。
   列名かコメントが個人の情報・秘密・自由記述に見える列(氏名・電話・住所・備考など)と、`docs/db/data-rules.json` の
   `hide` に書いた列は値を書かない。tazuna はこのファイルをそのまま `<db_schema>` に入れる(認証情報のマスクは
   ほかの文書と同じ)ので、**値を含む schema.md はチャットに渡る**。書き出したファイルは、コミットしていなくても(`.gitignore` に書いても)
   次の `tazuna pack` から入るので、書き出したらすぐ中身を確かめる(0.21.0 からの
   手順文 v12 は、AI にこれを先に使わせ、同じことを確かめる SQL を出させない)
-- `ashiato query`: AI が書いた `.sql` を実行し、結果を Markdown でクリップボードに入れる。
+- `tazuna-db query`: AI が書いた `.sql` を実行し、結果を Markdown でクリップボードに入れる。
   実行するのは SELECT / WITH だけで、書き込み・ロック・外部参照の語(INSERT、UPDATE、
   SELECT ... INTO、FOR UPDATE、EXEC など)が 1 文でもあれば 1 文も実行しない。さらに
   読み取り専用トランザクション(SQL Server は必ずロールバックするトランザクション)の中で実行する
-- `ashiato verify`: AI が書いた手順ファイル(`.verify.md`)の手順を 1 つずつ表示し、人が操作して
+- `tazuna-db verify`: AI が書いた手順ファイル(`.verify.md`)の手順を 1 つずつ表示し、人が操作して
   Enter を押すたびに、テーブルを読んで変化を期待と照合する。照合の結果(OK / NG、違い、変わった行)を
   Markdown でクリップボードに入れる。DB へは読み取り(SELECT)だけで、手順ファイルの内容を実行する
   ことはない(書かれているのは期待する変化で、SQL ではない)。`--save-session` を付けたときだけ、
-  変化を `.ashiato/sessions/` に保存する
+  変化を `.tazuna-db/sessions/` に保存する(0.3.0 までに作った `.ashiato/` だけがあれば、そちらを使い続ける。どちらもパックには入らない。§4.1)
 - 接続には SELECT だけを許可したユーザーを使う(ツール側の検査は一次の防御で、最後の防御ではない)
-- DB への接続には、使う DB のドライバー(SQL Server は mssql、Oracle は oracledb)を ashiato と一緒に入れる。
-  これらは tazuna の「実行時依存ゼロ」(§8)の外にあり、ashiato の審査で扱う
+- DB への接続には、使う DB のドライバー(SQL Server は mssql、Oracle は oracledb)を @tazuna/db と一緒に入れる。
+  これらは tazuna の「実行時依存ゼロ」(§8)の外にあり、@tazuna/db の審査で扱う
 - 結果には DB の値が入る。チャットに貼ると送信されるため、本番ではなくテスト用 DB に限り、
   値を貼ってよいかを社内の決まりで決める
 
@@ -435,7 +438,7 @@ git は、下の表のコミットを除いて読み取りだけで使い、リ�
 | `git status` / `git cat-file blob` / `git diff --numstat` / `git config user.name` | `tazuna verify` | 走らせる前の確認(HEAD との差分)、検証したときのファイルの指紋と行数の記録、OK した人の名前(読み取りだけ) |
 | `git config user.name` | `tazuna flow next` と、`tazuna watch` の画面で `n` を打って Enter を押したとき(承認したとき) | 前提・テスト・実装を済みにしたこと・完了を承認した人の名前を記録する(読み取りだけ。0.31.0。実装と完了は 0.35.0) |
 | `git ls-files` | 業務ルール・場面の ID のある設計書があるとき: `tazuna pack`・適用(`tazuna` と watch)・`tazuna flow`・`tazuna docs check`・`tazuna commit` | ID を名前に含むテストのファイルと verify.md を探す(読み取りだけ。0.32.0) |
-| `git ls-files` | `tazuna migrate` | 旧名のコマンド(`npx slnmix` など)が残っているスクリプト・設定・文書を探して知らせる(読み取りだけ。書き換えない。0.40.0) |
+| `git ls-files` | `tazuna migrate` | 旧名のコマンド(`npx slnmix` など)が残っているスクリプト・設定・文書と、旧名 ashiato の import が残っている JS / TS を探して知らせる(読み取りだけ。書き換えない。0.40.0、JS / TS は 0.41.0) |
 | `reg query` | 引数なしの `tazuna` / `tazuna watch` | ダウンロードフォルダの場所を調べる(OneDrive へのリダイレクト対応) |
 | `code --diff` | `tazuna show` | VS Code で差分を開く(コマンド名か絶対パスのみ許可)。Windows で設定が既定の `code` のときは、VS Code の既定のインストール先(`%LOCALAPPDATA%\Programs\Microsoft VS Code` と `%ProgramFiles%` の下)にある `Code.exe` を起動する(0.24.0。ドライブからの絶対パスのときだけ。プロジェクトの中のファイルは使わない) |
 | `Start-Process` / `open` / `xdg-open` | `tazuna show` で VS Code が無いとき | 差分レポートを既定のブラウザで開く |
@@ -524,7 +527,7 @@ slnmix のパッケージ(0.23.0 から)と petari のパッケージ(0.15.0 か
 | git の一覧から集めるとき、コミットしていない手元のファイル(`.gitignore` に書いていないもの)が入る | `tazuna init` が書く `include` に一致する種類だけが入る(データ・鍵のファイルは入れない)。入れたくないファイルは設定ファイルの `exclude`・`.gitignore`・`.repomixignore` に書く。パックの `<directory_structure>` で入ったファイルを確かめられる(§4.1) |
 | クリップボードの履歴・同期 | グループ ポリシーで無効にするか、`--no-clip` で運用する(§4.3) |
 | チャット AI 側でのデータの扱い | 承認済みのサービス・アカウントでのみ使う(§4.4) |
-| DB の確認・動作検証で DB の値がチャットに渡る(ashiato を使う場合) | テスト用 DB と SELECT だけのユーザーに限る。貼ってよい値の範囲を社内で決める。`ashiato schema --data` の schema.md は書き出した時点から(コミットや `.gitignore` によらず)パックに入るので、書き出したらすぐ中身を確かめ、隠す列を `docs/db/data-rules.json` で足す(§4.5・§4.1) |
+| DB の確認・動作検証で DB の値がチャットに渡る(@tazuna/db を使う場合) | テスト用 DB と SELECT だけのユーザーに限る。貼ってよい値の範囲を社内で決める。`tazuna-db schema --data` の schema.md は書き出した時点から(コミットや `.gitignore` によらず)パックに入るので、書き出したらすぐ中身を確かめ、隠す列を `docs/db/data-rules.json` で足す(§4.5・§4.1) |
 | パッケージの更新による混入 | 版数の固定・社内レジストリでの配布(§8) |
 
 ## 11. 他のチャット AI で使う場合

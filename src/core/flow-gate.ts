@@ -6,7 +6,7 @@
  *   記録 (v0.35.0。業務ルール・場面を仕様書へ移す): 文書だけ (設計書の前提も変えない。前提だけを変える changes.md は
  *   仕様の追加として当てる。v0.36.0) / 完了: 実装と同じ /
  *   quick (人が tazuna pack --quick を選んだ小さな変更): すべて
- * 確認用の SQL (checks/*.sql。ashiato query に渡す SELECT だけのもの) はどの段でもよい。
+ * 確認用の SQL (checks/*.sql。tazuna-db query に渡す SELECT だけのもの) はどの段でもよい。
  * 前提 (業務ルール・場面) を変える changes.md は文書だけにする (手順文 v15 の「前提の変更」。人が承認し直す)。
  *
  * 厳しさ (tazuna.config.json の flow.strictness): record (既定。外れても当てて、外れたことを履歴とコミットに残す) /

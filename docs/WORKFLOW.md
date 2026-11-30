@@ -37,7 +37,8 @@
   `procedure.md` (残すと内蔵の手順文の代わりに使われ、開発の流れの指示が AI に届かないので、確認の一覧で知らせます)。
   新旧の両方があるもの (`slnmix.config.json` と `tazuna.config.json` など) は変えずに知らせます。
   文書・スクリプト・`package.json` に残る `npx slnmix` などの呼び出しも、行番号と置き換え先を知らせるだけで
-  書き換えません (文脈と lockfile は人が確かめる)。終わったら `git status` で確かめてコミットします。
+  書き換えません (文脈と lockfile は人が確かめる)。0.41.0 からは DB の道具の旧名 ashiato の呼び出し・依存・
+  `import ... from "ashiato/vite"` なども、`tazuna-db` / `@tazuna/db` への置き換え先と一緒に知らせます。終わったら `git status` で確かめてコミットします。
   `.petari/` と PC 全体の設定は PC ごとのものなので、ほかの PC でも `git pull` の後に `npx tazuna migrate --yes` を実行します
 
 ## 0. 30 秒版
@@ -312,21 +313,22 @@ git のリポジトリでないフォルダでは `extraRoots` が必要です (
 認証情報の自動マスクは、TypeScript / JavaScript・Java・C#・Go・Python では文字列とコメントの中だけを伏せ、
 `process.env.API_KEY` のようなコードは伏せません (AI がコードを読めるように)。
 
-### 3-8. テスト用 DB の値を確かめる (ashiato)
+### 3-8. テスト用 DB の値を確かめる (tazuna-db)
 
 AI に DB の値を推測させず、確認用の SELECT を書かせて手元で実行し、結果を貼ります。
-DB に接続するのは ashiato だけで、実行するのは SELECT だけです (1 文でも違えば 1 文も
-実行しません)。接続には SELECT だけを許可したユーザーを使い、テスト用 DB の値を
-チャットに貼ってよいかは社内の決まりに従ってください。
+使うのは組んで使うパッケージ `@tazuna/db` (コマンド `tazuna-db`。0.3.0 までの名前は ashiato で、
+`npx ashiato ...` も案内を 1 行出して同じように動きます)。DB に接続するのは tazuna-db だけで、
+実行するのは SELECT だけです (1 文でも違えば 1 文も実行しません)。接続には SELECT だけを許可した
+ユーザーを使い、テスト用 DB の値をチャットに貼ってよいかは社内の決まりに従ってください。
 
-0. 一回だけ: `npm install -g ashiato mssql oracledb` (使う DB のドライバーだけでよい) で
-   ashiato を入れる。グローバルに入れておくと、アプリのルートで `npx ashiato ...` が
-   そのまま動く。社内のレジストリに ashiato が無いときは、パッケージファイルから入れる
-   (ashiato の docs/trial-guide.ja.md の 2-2)
-1. 一回だけ: `npx ashiato schema --tables "<使うテーブル>"` でテーブル定義を
-   `docs/db/schema.md` に書き出す (接続先は `--db` か環境変数 `ASHIATO_DB_URL`)。
+0. 一回だけ: `npm install -g @tazuna/db mssql oracledb` (使う DB のドライバーだけでよい) で
+   tazuna-db を入れる。グローバルに入れておくと、アプリのルートで `npx tazuna-db ...` が
+   そのまま動く。社内のレジストリに @tazuna/db が無いときは、パッケージファイルから入れる
+   (@tazuna/db の docs/trial-guide.ja.md の 2-2)
+1. 一回だけ: `npx tazuna-db schema --tables "<使うテーブル>"` でテーブル定義を
+   `docs/db/schema.md` に書き出す (接続先は `--db` か環境変数 `TAZUNA_DB_URL`。旧名の `ASHIATO_DB_URL` も読む)。
    テーブルが変わったら打ち直す。
-   `--data` を付けると (ashiato 0.3.0〜)、件数・参照・区分の値・書式・範囲などの「データの姿」も
+   `--data` を付けると (0.3.0〜)、件数・参照・区分の値・書式・範囲などの「データの姿」も
    書き足し、AI はそれを先に使って、同じことを確かめる SQL を出さなくなる (手順文 v12)。
    区分の値や範囲などの値が入り、コミットしていなくても次の `npx tazuna pack` からチャットに渡るので、
    書き出したらすぐ schema.md を読む。
@@ -334,18 +336,18 @@ DB に接続するのは ashiato だけで、実行するのは SELECT だけで
 2. 以降の `npx tazuna pack` が「DB の確認・動作検証: あり」(`--data` なら「データの姿つき」も) と表示し、パックにテーブル定義を、
    手順文に「DB の確認」「動作検証」の節を入れる
 3. AI は値の確認が要るとき、`checks/<名前>.sql` を changes.md で出し、回答の末尾に
-   `npx ashiato query checks/<名前>.sql` を書く。tazuna で当ててからそのコマンドを打つと、
+   `npx tazuna-db query checks/<名前>.sql` を書く。tazuna で当ててからそのコマンドを打つと、
    結果 (文ごとの見出し・SQL・先頭 50 行) がクリップボードに入るので、チャットに貼る
 4. SELECT 以外が混ざっていると「Nothing was run」で何も実行せず、理由がクリップボードに
    入る。そのままチャットに貼れば書き直してもらえる
 
-### 3-9. 画面の操作で DB が期待どおりに変わるかを確かめる (ashiato verify)
+### 3-9. 画面の操作で DB が期待どおりに変わるかを確かめる (tazuna-db verify)
 
 3-8 と同じ準備 (`docs/db/schema.md`) で、手順文に「動作検証」の節も入ります。どのアプリ
-(旧 WinForms・Web 画面・バッチ) でも使えます。ashiato は 0.2.0 以降が必要です。
+(旧 WinForms・Web 画面・バッチ) でも使えます。
 
 1. AI は動作を確かめるとき、`checks/<名前>.verify.md` (手順ごとの操作と、期待する DB の
-   変化) を changes.md で出し、回答の末尾に `npx ashiato verify checks/<名前>.verify.md`
+   変化) を changes.md で出し、回答の末尾に `npx tazuna-db verify checks/<名前>.verify.md`
    を書く。画面やバッチが DB に書き込む動きを変える依頼では、頼まなくても出し、すべて OK を
    完了の条件にする (手順文 v14、0.29.0)。tazuna で当ててからそのコマンドを打つ
 2. 手順が 1 つずつ表示される。アプリで操作してから Enter を押す (画面に出たことなどを
@@ -359,7 +361,7 @@ DB に接続するのは ashiato だけで、実行するのは SELECT だけで
 
 テーブルが多い DB では、すべてのテーブルを読むと時間がかかります。`--tables "A,B,C"` で
 見張るテーブルを絞ってください (手順ファイルに書かれたテーブルは含めます)。Excel の証跡が
-要るときは `--save-session` を付け、表示された `ashiato export ...` を打ちます。
+要るときは `--save-session` を付け、表示された `tazuna-db export ...` を打ちます。
 
 ### 3-10. changes.md 1 回ごとにコミットする (git.commitEachApply)
 
@@ -591,7 +593,7 @@ Tazuna-Approved: defs=1 db=2 report=2026-11-28_101530 by=山田
 | S-1 | 締めた月の受注を直す | 3 月分を締めた | 3 月の受注の数量を変えて保存 | 「締め済みのため修正できません」と出て DB は変わらない | 自動 + DB  |
 ```
 
-確かめ方は「自動」(テスト)・「DB」(ashiato verify の verify.md。3-9)・「手動」(人が見る) のどれかです。
+確かめ方は「自動」(テスト)・「DB」(tazuna-db verify の verify.md。3-9)・「手動」(人が見る) のどれかです。
 
 業務ルールには、具体的な値の**例**を付けます (0.34.0。ひな型 v6 の §1-4 の 2 つ目の表)。
 
@@ -733,7 +735,7 @@ ID ごとに次のどれかを出します。
 tazuna verify の結果 (2026-11-29 14:05、レポート 2026-11-29_140512):
   ✓ R-1  通る (4 件)
   ✓ S-1  通る (1 件)
-人が確かめる項目 (DB の確認は ashiato verify、手動は設計書の行):
+人が確かめる項目 (DB の確認は tazuna-db verify、手動は設計書の行):
   - S-2 (手動)  締めた月の受注を直す
 ```
 
@@ -1048,12 +1050,12 @@ npx tazuna undo                    直前の適用を巻き戻す (続けて実�
 npx tazuna show                    直前の適用の差分を表示 (3-11)
 npx tazuna commit                  前回のコミットの後に当てた分を、changes.md の概要でまとめてコミット (3-10)
 npx tazuna protocol                内蔵の規約文を表示する (protocol.md で上書きしたいときの元に)
-npx tazuna migrate                 旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (確認だけ。--yes で変える)
+npx tazuna migrate                 旧名 (slnmix / petari・ashiato) のファイルを tazuna の名前にそろえる (確認だけ。--yes で変える)
 
-npx ashiato schema --tables "A,B"   テスト用 DB のテーブル定義を docs/db/schema.md に書き出す (3-8)
-npx ashiato schema --data --tables "A,B"  テーブル定義にデータの姿 (件数・区分の値・範囲など) も足す (3-8)
-npx ashiato query checks/x.sql     AI が書いた SELECT を実行し、結果をコピー (3-8)
-npx ashiato verify checks/x.verify.md  AI が書いた手順どおりに操作し、DB の変化の照合結果をコピー (3-9)
+npx tazuna-db schema --tables "A,B"   テスト用 DB のテーブル定義を docs/db/schema.md に書き出す (3-8)
+npx tazuna-db schema --data --tables "A,B"  テーブル定義にデータの姿 (件数・区分の値・範囲など) も足す (3-8)
+npx tazuna-db query checks/x.sql     AI が書いた SELECT を実行し、結果をコピー (3-8)
+npx tazuna-db verify checks/x.verify.md  AI が書いた手順どおりに操作し、DB の変化の照合結果をコピー (3-9)
 ```
 
 ## 5. よくある迷い

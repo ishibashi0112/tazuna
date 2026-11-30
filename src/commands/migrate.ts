@@ -40,13 +40,14 @@ const HELP = `使い方:
   --root <dir>   プロジェクトのルート (既定はカレントから探す)
 変えるもの: slnmix.config.json → tazuna.config.json、.petari/ → .tazuna/ (と .gitignore の行)、手を加えていない
 protocol.md の削除、PC ごとの設定の petari/config.json → tazuna/config.json
+知らせるだけのもの: スクリプト・設定・文書の npx slnmix / npx petari / npx ashiato、package.json の依存、ashiato の import
 置き換えなくても tazuna は旧名のまま動きます。.petari/ と PC ごとの設定は PC ごとのものなので、ほかの PC でも実行します`;
 
 /** .petari/ と PC ごとの設定は作業コピー・PC ごとのもので、git では届かない */
 const OTHER_PCS = `${LEGACY_STATE_DIRECTORY}/ と PC ごとの設定は PC ごとのものです。ほかの PC でも、git pull の後に ${COMMAND} --yes を実行してください`;
 
-/** 旧コマンドの呼び出しを探すファイルの拡張子 (スクリプト・設定・文書。ソースは見ない) */
-const MENTION_EXTENSIONS = /\.(?:json|md|markdown|txt|ps1|bat|cmd|sh|yml|yaml|toml|ini|code-workspace)$/i;
+/** 旧コマンドの呼び出しを探すファイルの拡張子 (スクリプト・設定・文書と、旧名 ashiato の import を探す JS / TS) */
+const MENTION_EXTENSIONS = /\.(?:json|md|markdown|txt|ps1|bat|cmd|sh|yml|yaml|toml|ini|code-workspace|[cm]?[jt]s|[jt]sx)$/i;
 /** 旧コマンドの呼び出しを探すファイルの大きさの上限 */
 const MENTION_MAX_BYTES = 256 * 1024;
 /** 端末に出す旧コマンドの呼び出しの数 */
@@ -193,7 +194,7 @@ export async function migrateCommand(argv: string[]): Promise<number> {
   // 旧コマンドの呼び出し (知らせるだけ)
   const mentions = findMentions(root);
   if (mentions === null) {
-    notes.push("git のリポジトリではないため、旧コマンド (npx slnmix / npx petari) の呼び出しは探していません");
+    notes.push("git のリポジトリではないため、旧コマンド (npx slnmix / npx petari / npx ashiato) の呼び出しは探していません");
   } else {
     const all = mentions.flatMap((m) => m.found.map((f) => `${m.path} ${f.line} 行目: ${f.found} → ${f.suggestion}`));
     for (const line of all.slice(0, MENTION_SHOWN)) notes.push(`旧名が残っています: ${line}`);

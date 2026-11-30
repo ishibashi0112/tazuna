@@ -231,26 +231,26 @@ suite("procedure: DB の確認(v8)・動作検証(v9)", () => {
     const added = data.filter((line) => !plain.includes(line));
     assert.strictEqual(data.length, plain.length + 1);
     assert.strictEqual(added.length, 2);
-    assert.ok(added[0]?.includes("「npx ashiato schema --data --tables \"<テーブル名>,<テーブル名>\"」"));
-    assert.strictEqual(added[0]?.replace("--data ", ""), plain.find((line) => line.includes("npx ashiato schema")));
+    assert.ok(added[0]?.includes("「npx tazuna-db schema --data --tables \"<テーブル名>,<テーブル名>\"」"));
+    assert.strictEqual(added[0]?.replace("--data ", ""), plain.find((line) => line.includes("npx tazuna-db schema")));
     const line = added[1] ?? "";
     assert.ok(line.startsWith("- <db_schema> には、書き出した日のデータの姿もあります"));
     // ここで分かることは SQL を出させない・SQL で確かめるもの・推定のつながり・見本・隠した列
     for (const phrase of [
       "ここで分かることを確かめる SQL は出さないでください",
       "次の項目の確認用の SQL は、特定の行の値、書き出した日より後の変化、ここに無い集計のように、ここで分からないことにだけ",
-      // 100 万行を超えるテーブルは先頭の行から集計される(ashiato の件数の行の語)
+      // 100 万行を超えるテーブルは先頭の行から集計される(tazuna-db の件数の行の語)
       "「先頭 N 行から」(英語の出力では the first N)とあるテーブルは、各列のデータが一部の行から",
       "「推定」(inferred)と書かれたものは外部キーではなく",
       "「隠した列」(hidden)の値は書かれていないので、推測で補わないでください",
       "見本の行は形を知るためのもの",
-      // 見本の行の隠した列は置き換えた値(ashiato の standIn)
+      // 見本の行の隠した列は置き換えた値(tazuna-db の standIn)
       "見本の行の隠した列の値は形だけをそろえた別の値なので、SQL の条件や期待する値に使わないでください",
     ]) {
       assert.ok(line.includes(phrase), phrase);
     }
     // 足した項目は最初の項目の直後(SQL を出す指示より前)
-    assert.strictEqual(data.indexOf(line), data.findIndex((l) => l.includes("npx ashiato schema")) + 1);
+    assert.strictEqual(data.indexOf(line), data.findIndex((l) => l.includes("npx tazuna-db schema")) + 1);
   });
 
   test("DB の確認の節: SELECT だけ、checks/*.sql を create、実行コマンド、見出しになるコメント、行数の上限", () => {
@@ -259,9 +259,9 @@ suite("procedure: DB の確認(v8)・動作検証(v9)", () => {
     for (const phrase of [
       "<db_schema>",
       "推測しないでください",
-      "npx ashiato schema --tables",
+      "npx tazuna-db schema --tables",
       "checks/<内容が分かる名前>.sql として create",
-      "npx ashiato query checks/<名前>.sql",
+      "npx tazuna-db query checks/<名前>.sql",
       "書いてよいのは SELECT(WITH を含む)だけです",
       "1 文も実行されません",
       "-- コメントで 1 行",
@@ -272,12 +272,12 @@ suite("procedure: DB の確認(v8)・動作検証(v9)", () => {
     }
   });
 
-  test("動作検証の節(v9): checks/*.verify.md を create、実行コマンド、ashiato verify が読める書式", () => {
+  test("動作検証の節(v9): checks/*.verify.md を create、実行コマンド、tazuna-db verify が読める書式", () => {
     const verify = DB_SECTIONS.slice(DB_SECTIONS.indexOf("\n## 動作検証(テスト用 DB)\n\n- "));
     assert.ok(verify.length < DB_SECTIONS.length, "動作検証の節がない");
     for (const phrase of [
       "checks/<内容が分かる名前>.verify.md として create",
-      "npx ashiato verify checks/<名前>.verify.md",
+      "npx tazuna-db verify checks/<名前>.verify.md",
       "「## 1. 受注を登録する」のような見出し",
       "「期待する DB の変化:」の 1 行",
       "「- テーブル名: 追加 1 行 (列=値, 列=値)」",
@@ -664,7 +664,7 @@ suite("procedure: v14(DB に書き込む変更では手順ファイルを完了�
       for (const phrase of [
         "画面やバッチが DB に書き込む動きを変えるとき(機能の追加・変更・不具合の修正)は、頼まれていなくても",
         "同じ changes.md で出し、それを完了の条件にしてください",
-        "「npx ashiato verify checks/<名前>.verify.md の結果がすべて OK」",
+        "「npx tazuna-db verify checks/<名前>.verify.md の結果がすべて OK」",
         "直す前の動きなら NG になる手順",
         "DB に書き込まない変更(画面の表示、ファイルへの書き出しなど)では手順ファイルを出さず",
       ]) {

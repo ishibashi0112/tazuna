@@ -17,6 +17,7 @@
  * ファイルの読み込み・コンパイルの失敗 (node --test は、そのファイルのパスを名前にした 1 件にする) だけを、
  * そのファイルに名前のある ID に結びつける
  */
+import { DB_COMMAND } from "../brand.ts";
 import { isAsIs, itemText, type CheckKind, type StoredItem } from "./flow.ts";
 import {
   addedTestsOnly,
@@ -100,7 +101,7 @@ export type RowVerdict =
   | "ok"
   /** 実装の段で失敗した */
   | "ng"
-  /** 確かめ方が DB だけ (ashiato verify の手順) */
+  /** 確かめ方が DB だけ (tazuna-db verify の手順) */
   | "db"
   /** 確かめ方が手動だけ */
   | "manual"
@@ -435,7 +436,7 @@ export function verdictLabel(row: CheckRow): string {
     case "retired":
       return "廃止";
     case "db":
-      return "DB: ashiato verify の手順 (verify.md) で確かめる";
+      return `DB: ${DB_COMMAND} verify の手順 (verify.md) で確かめる`;
     case "manual":
       return "手動で確かめる (設計書の行が確認の項目)";
     case "kept":

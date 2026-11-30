@@ -83,7 +83,7 @@ export interface Premise {
   problems: PremiseProblem[];
 }
 
-/** 確かめ方の種類 (自動テスト / DB の変化 (ashiato verify) / 人の手動確認) */
+/** 確かめ方の種類 (自動テスト / DB の変化 (tazuna-db verify) / 人の手動確認) */
 export type CheckKind = "auto" | "db" | "manual";
 
 export const CHECK_KIND_LABELS: Readonly<Record<CheckKind, string>> = { auto: "自動", db: "DB", manual: "手動" };
@@ -396,6 +396,7 @@ export function classifyCheck(check: string | null): CheckKind[] {
   const text = check.normalize("NFKC");
   const kinds: CheckKind[] = [];
   if (/自動|テスト|test|e2e|playwright/i.test(text)) kinds.push("auto");
+  // tazuna-db は DB に当たる。ashiato は改名 (0.4.0) の前に書いた設計書のため
   if (/DB|データベース|verify\.md|ashiato/i.test(text)) kinds.push("db");
   if (/手動|目視|人が/.test(text)) kinds.push("manual");
   return kinds;

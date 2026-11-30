@@ -143,7 +143,7 @@ export interface ProcedureOptions {
   tests?: boolean | undefined;
   /**
    * テスト用 DB のテーブル定義があるか(手順文に「DB の確認」の節を入れる。dbChecks.ts)。
-   * "data" はデータの姿つき(ashiato schema --data の出力)
+   * "data" はデータの姿つき(tazuna-db schema --data の出力)
    */
   db?: boolean | "data" | undefined;
   /** 構成の種類(設定ファイルの kind。省略時 "solution") */

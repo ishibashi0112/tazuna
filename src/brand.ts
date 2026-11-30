@@ -25,6 +25,21 @@ export const FLOW_COMMAND = `${TOOL_NAME} flow`;
 /** 文書の検査のコマンド */
 export const DOCS_COMMAND = `${TOOL_NAME} docs`;
 
+/**
+ * 組んで使う DB の記録・照合の道具 (npm の @tazuna/db。旧名 ashiato、0.4.0 で改名)。手順文がチャットに示すコマンドと、
+ * パックの git の一覧から黙って除く状態ディレクトリに使う
+ */
+export const DB_COMMAND = `${TOOL_NAME}-db`;
+/** DB の道具のパッケージ名 */
+export const DB_PACKAGE = `@${TOOL_NAME}/db`;
+/** DB の道具の旧名 (ashiato 0.3.0 まで) */
+export const FORMER_DB_TOOL_NAME = "ashiato";
+/**
+ * DB の道具の状態ディレクトリ (記録・保存したログイン・照合の結果。DB の行の値と cookie を含む) の新旧の名前。
+ * パックには入れない
+ */
+export const DB_STATE_DIRECTORIES = [`.${DB_COMMAND}`, `.${FORMER_DB_TOOL_NAME}`] as const;
+
 /** PC ごとの設定 (config.json) と適用の履歴 (history/) を置くルート直下のディレクトリ */
 export const STATE_DIRECTORY = `.${TOOL_NAME}`;
 /** 旧版 (petari) が作ったディレクトリ。これだけがあるリポジトリでは引き続きこちらを使う */

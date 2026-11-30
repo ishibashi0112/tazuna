@@ -20,15 +20,15 @@ suite("dbChecks", () => {
   test("<db_schema> ブロック: path 属性・説明の 1 行・本文(末尾の改行は 1 つ)", () => {
     assert.strictEqual(
       renderDbSchemaBlock({ relativePath: "docs/db/schema.md", content: "# DB\n\n### dbo.orders\n" }),
-      '<db_schema path="docs/db/schema.md">\nテスト用 DB のテーブル定義(ashiato schema の出力。行の値は含まない)。確認用の SQL はこの定義に合わせて書く。\n\n# DB\n\n### dbo.orders\n</db_schema>\n',
+      '<db_schema path="docs/db/schema.md">\nテスト用 DB のテーブル定義(tazuna-db schema の出力。行の値は含まない)。確認用の SQL はこの定義に合わせて書く。\n\n# DB\n\n### dbo.orders\n</db_schema>\n',
     );
   });
 
-  // ashiato schema --data が書く説明の行(ashiato の src/chat/schema.ts の dataIntro)
-  const DATA_JA = "# DB のテーブル定義\n\nSQL Server のカタログから `ashiato schema` が書き出しました(参照のみ)。\n\n`--data` で 2026-11-03 時点のデータの姿も書き足しています。件数・参照…\n\n## テーブル\n";
-  const DATA_EN = "# Database tables\n\nWritten by `ashiato schema`.\n\nWith `--data`, it also describes the rows as of 2026-11-03: row counts…\n\n## Tables\n";
+  // tazuna-db schema --data が書く説明の行(@tazuna/db の src/chat/schema.ts の dataIntro)
+  const DATA_JA = "# DB のテーブル定義\n\nSQL Server のカタログから `tazuna-db schema` が書き出しました(参照のみ)。\n\n`--data` で 2026-11-03 時点のデータの姿も書き足しています。件数・参照…\n\n## テーブル\n";
+  const DATA_EN = "# Database tables\n\nWritten by `tazuna-db schema`.\n\nWith `--data`, it also describes the rows as of 2026-11-03: row counts…\n\n## Tables\n";
 
-  test("データの姿つき(ashiato schema --data の出力)を見分ける(日本語・英語)", () => {
+  test("データの姿つき(tazuna-db schema --data の出力)を見分ける(日本語・英語)", () => {
     assert.strictEqual(schemaHasData(DATA_JA), true);
     assert.strictEqual(schemaHasData(DATA_EN), true);
     // Windows で書いたもの (CRLF・BOM)
@@ -45,7 +45,7 @@ suite("dbChecks", () => {
     const block = renderDbSchemaBlock({ relativePath: "docs/db/schema.md", content: DATA_JA, hasData: true });
     assert.ok(
       block.startsWith(
-        '<db_schema path="docs/db/schema.md">\nテスト用 DB のテーブル定義と、書き出した日のデータの姿(ashiato schema --data の出力。区分の値・範囲・見本の行などの値を含み、隠した列の値は含まない)。確認用の SQL はこの定義に合わせて書き、ここで分かることは SQL で確かめない。\n\n# DB のテーブル定義\n',
+        '<db_schema path="docs/db/schema.md">\nテスト用 DB のテーブル定義と、書き出した日のデータの姿(tazuna-db schema --data の出力。区分の値・範囲・見本の行などの値を含み、隠した列の値は含まない)。確認用の SQL はこの定義に合わせて書き、ここで分かることは SQL で確かめない。\n\n# DB のテーブル定義\n',
       ),
     );
     assert.ok(!block.includes("行の値は含まない"));
