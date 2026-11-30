@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit"] as const;
+const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit", "migrate"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
 
 function version(): string {
@@ -47,6 +47,8 @@ Usage:
                         場面の ID とテストのつながり・対象ファイル)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
+  ${T} migrate        旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (slnmix.config.json・
+                        .petari/・手を加えていない protocol.md・PC ごとの設定)。既定は確認だけで、--yes で変える
 
 Options:
   -h, --help            ヘルプを表示
@@ -56,8 +58,8 @@ Options:
 export async function main(argv: string[]): Promise<number> {
   // pnpm run は "--" をそのまま渡してくる (npm と異なり消費しない) ため先頭の区切りを除く
   if (argv[0] === "--") argv = argv.slice(1);
-  // pack はそれぞれのオプション一覧を出す
-  const ownHelp = argv[0] === "pack";
+  // pack と migrate はそれぞれのオプション一覧を出す
+  const ownHelp = argv[0] === "pack" || argv[0] === "migrate";
   if (!ownHelp && (argv.includes("-h") || argv.includes("--help"))) {
     process.stdout.write(HELP);
     return 0;
@@ -126,6 +128,10 @@ export async function main(argv: string[]): Promise<number> {
     case "flow": {
       const { flowCommand } = await import("./commands/flow.ts");
       return flowCommand(rest);
+    }
+    case "migrate": {
+      const { migrateCommand } = await import("./commands/migrate.ts");
+      return migrateCommand(rest);
     }
     default:
       process.stderr.write(`${TOOL_NAME}: "${sub}" は未実装です\n`);

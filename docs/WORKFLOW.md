@@ -22,6 +22,23 @@
   (`<!-- slnmix design: ... -->`) はそのままです。`.petari/` だけがあるリポジトリでは tazuna もそれを使い続け、
   `.tazuna/` は作りません (新しく始めるリポジトリは `.tazuna/`)
 - `npx petari` と `npx slnmix` もしばらくは動きます (tazuna を呼ぶだけです。実行のたびに移行を知らせる 1 行が出ます)
+- 旧名のままでも動きますが、名前をそろえたいときは `npx tazuna migrate` (0.40.0 から) を使います。
+  まず確認だけをして変えるものを並べ、`npx tazuna migrate --yes` で変えます。`tazuna watch` は止めてから実行します
+
+  | 変えるもの | どうなるか |
+  |---|---|
+  | `slnmix.config.json` | `tazuna.config.json` に名前を変える (中身はそのまま) |
+  | `.petari/` (適用の履歴と PC ごとの設定) | `.tazuna/` に名前を変える (履歴・undo・コミットはそのまま使える) |
+  | `.gitignore` の `.petari/` の行 | 後に `.tazuna/` の行を足す (`.petari/` の行は、まだ移していないほかの PC の作業コピーのために残す) |
+  | 手を加えていない `protocol.md` | 消す (規約文は内蔵。手を加えたものは残して知らせる) |
+  | PC 全体の設定 (`%APPDATA%\petari\config.json` など) | `tazuna\config.json` に移す |
+
+  変えないもの: 設計書の状態行 (`<!-- slnmix design: ... -->`。tazuna はこの形で読みます)・`docs/` の中身・
+  `procedure.md` (残すと内蔵の手順文の代わりに使われ、開発の流れの指示が AI に届かないので、確認の一覧で知らせます)。
+  新旧の両方があるもの (`slnmix.config.json` と `tazuna.config.json` など) は変えずに知らせます。
+  文書・スクリプト・`package.json` に残る `npx slnmix` などの呼び出しも、行番号と置き換え先を知らせるだけで
+  書き換えません (文脈と lockfile は人が確かめる)。終わったら `git status` で確かめてコミットします。
+  `.petari/` と PC 全体の設定は PC ごとのものなので、ほかの PC でも `git pull` の後に `npx tazuna migrate --yes` を実行します
 
 ## 0. 30 秒版
 
@@ -1031,6 +1048,7 @@ npx tazuna undo                    直前の適用を巻き戻す (続けて実�
 npx tazuna show                    直前の適用の差分を表示 (3-11)
 npx tazuna commit                  前回のコミットの後に当てた分を、changes.md の概要でまとめてコミット (3-10)
 npx tazuna protocol                内蔵の規約文を表示する (protocol.md で上書きしたいときの元に)
+npx tazuna migrate                 旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (確認だけ。--yes で変える)
 
 npx ashiato schema --tables "A,B"   テスト用 DB のテーブル定義を docs/db/schema.md に書き出す (3-8)
 npx ashiato schema --data --tables "A,B"  テーブル定義にデータの姿 (件数・区分の値・範囲など) も足す (3-8)

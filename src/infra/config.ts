@@ -50,7 +50,7 @@ export const CONFIG_TEMPLATE = `{
 }
 `;
 
-function globalConfigBase(): string {
+export function globalConfigBase(): string {
   if (process.platform === "win32" && process.env["APPDATA"] !== undefined) {
     return process.env["APPDATA"];
   }
