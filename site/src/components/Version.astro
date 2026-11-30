@@ -1,0 +1,6 @@
+---
+/** 書いている時点の tazuna の版 (astro.config.mjs がリポジトリの package.json から読む) */
+const version = __TAZUNA_VERSION__;
+---
+
+{version ? <>{version}</> : <>最新版</>}

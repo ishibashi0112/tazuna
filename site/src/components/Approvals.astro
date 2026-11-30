@@ -1,0 +1,75 @@
+---
+/** 4 つの承認。画面の例は説明用 (実際の出力を短くしたもの) */
+---
+
+<div class="tz-block not-content">
+  <div class="tz-apv">
+    <div class="tz-card">
+      <div class="hd">
+        <span class="n">1</span>
+        <div><h3>前提を承認する</h3><p class="when">AI が「継続判定: 設計確定」を返し、当てた後</p></div>
+      </div>
+      <pre class="tz-term">業務ルール:
+  R-1  締めた月の受注は修正できない  [確かめ方: 自動]
+         例1  3 月を締めた後に 3 月分を直す → 保存できない
+         例2  3 月を締めた後に 4 月分を直す → 保存できる
+操作の場面:
+  S-1  締めた月の受注を直す  [確かめ方: 自動 + DB]
+承認しますか (y/n)</pre>
+      <dl>
+        <dt>見る所</dt><dd>例の値と期待する結果が、業務の決まりと合っているか。特に境目ちょうどの例</dd>
+        <dt>違ったら</dt><dd>承認せず、チャットで直してもらう</dd>
+        <dt>残るもの</dt><dd><code>premise=3f9a0c1d2e4b</code></dd>
+      </dl>
+    </div>
+    <div class="tz-card">
+      <div class="hd">
+        <span class="n">2</span>
+        <div><h3>テストを承認する</h3><p class="when">AI が「継続判定: テスト確定」を返し、<kbd>v</kbd> で検証した後</p></div>
+      </div>
+      <pre class="tz-term">✓ R-1  [自動]
+      tests/受注入力.test.ts:4  R-1 例1 締めた月の受注は保存できない
+      今のコードで: ✓ 落ちる (2 件のうち 2 件が失敗)
+✓ S-1  [自動 + DB]
+      checks/受注.verify.md:3  S-1 締めた月の受注を直す
+承認しますか (y/n)</pre>
+      <dl>
+        <dt>見る所</dt><dd>ID とテストの名前が合うか、足りない ID が無いか。「! 今のコードで通る」は何も確かめていない疑い</dd>
+        <dt>違ったら</dt><dd>verify がコピーした見直しの依頼をチャットに貼る</dd>
+        <dt>残るもの</dt><dd><code>tests=8e1d0a3b9c2f red=2/2</code></dd>
+      </dl>
+    </div>
+    <div class="tz-card">
+      <div class="hd">
+        <span class="n">3</span>
+        <div><h3>実装を済みにする</h3><p class="when">承認したテストがすべて通った後</p></div>
+      </div>
+      <pre class="tz-term">tazuna verify の結果 (レポート 2026-11-29_140512):
+  ✓ R-1  通る (2 件)
+  ✓ S-1  通る (1 件)
+人が確かめる項目:
+  - S-1 (DB)  tazuna-db verify で画面を操作して確かめる
+実装を済みにしますか (y/n)</pre>
+      <dl>
+        <dt>見る所</dt><dd>DB・手動の項目を自分で確かめたか。印の付いた行 (DB への書き込みなど) を承認したか</dd>
+        <dt>違ったら</dt><dd>失敗の文面をチャットに貼り、実装を直してもらう</dd>
+        <dt>残るもの</dt><dd><code>impl=ok</code></dd>
+      </dl>
+    </div>
+    <div class="tz-card">
+      <div class="hd">
+        <span class="n">4</span>
+        <div><h3>完了にする</h3><p class="when">AI が「継続判定: 記録完了」を返し、<code>docs check</code> の後</p></div>
+      </div>
+      <pre class="tz-term">━━ 文書の検査 (設計書 1・仕様書 1・引継ぎ書・決まり)
+直すもの 0 件、確かめるもの 0 件
+記録の段: 業務ルール・場面 2 のうち 2 が仕様書にあります
+完了にしますか (y/n)</pre>
+      <dl>
+        <dt>見る所</dt><dd>仕様書に同じ ID と例の値がそろったか</dd>
+        <dt>違ったら</dt><dd>記録の段のパックを作り直して頼む</dd>
+        <dt>残るもの</dt><dd><code>docs=ok</code></dd>
+      </dl>
+    </div>
+  </div>
+</div>

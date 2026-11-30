@@ -1,0 +1,41 @@
+---
+/** 3 者の役割 */
+---
+
+<div class="tz-block not-content">
+  <div class="tz-roles">
+    <div class="tz-role h">
+      <h3>あなた</h3>
+      <p class="vb">決める・運ぶ・確かめる</p>
+      <ul>
+        <li>何を作るか、業務ルールと例が正しいかを決める</li>
+        <li>4 か所で承認して段を進める (<code>flow next</code>)</li>
+        <li>パックを貼り、changes.md を保存する</li>
+        <li>差分と、tazuna が印を付けた行だけを見る</li>
+      </ul>
+      <p class="no">しないこと: コードを手で写す・全部の差分を読む・テストが通ったかを目で判定する</p>
+    </div>
+    <div class="tz-role ai">
+      <h3>AI チャット</h3>
+      <p class="vb">書く</p>
+      <ul>
+        <li>設計書: 目的・業務ルール (R-n) と例・場面 (S-n)</li>
+        <li>ID ごとのテスト、テストが通るコード</li>
+        <li>同じ ID のまま仕様書・引継ぎ書</li>
+        <li>すべて changes.md で返し、迷えば推奨の答えを添える</li>
+      </ul>
+      <p class="no">しないこと: PC に触れる・承認したテストを変える・段を進める</p>
+    </div>
+    <div class="tz-role t">
+      <h3>tazuna</h3>
+      <p class="vb">渡す・当てる・判定する・残す</p>
+      <ul>
+        <li>段に合ったパックを作る (モードは自動)</li>
+        <li>changes.md を検証して当てる。undo できる</li>
+        <li>今の段で出してよいファイルか、コメントを検査する</li>
+        <li>テストが落ちる・通るを ID ごとに判定し、コミットに残す</li>
+      </ul>
+      <p class="no">しないこと: 通信する・承認する (段を進められるのは人だけ)</p>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,83 @@
+---
+title: はじめる
+description: インストール、初回のセットアップ、最初の 1 往復。
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components";
+
+## 用意するもの
+
+- Node.js 20.19 以降
+- Git のリポジトリ (コードのあるフォルダ)
+- ブラウザで使えるチャット AI (M365 Copilot Chat など、社内で許可されたもの)
+- VS Code (差分を見るのに使います。無くても動きます)
+
+## インストール
+
+`npx tazuna` でそのまま使えます。毎回の取得を避けたいときは、グローバルに入れます。
+
+```sh
+npm install -g tazuna   # または pnpm add -g tazuna
+```
+
+審査した版に固定したいときは `npm install -g tazuna@<版>` のように版数を付けます ([導入審査の方へ](/security/))。
+
+## 初回のセットアップ
+
+リポジトリの直下で 1 回だけ打ちます。対話はなく、何度打っても同じ結果になります。
+
+```sh
+npx tazuna init
+```
+
+`init` は次をまとめて準備します。
+
+| 作るもの | 中身 |
+|---|---|
+| `tazuna.config.json` | 構成の判定。`.sln` / `.vbproj` / `.csproj` があればその場所、無ければ generic 構成と、Git の管理するファイルの拡張子から決めた `include` / `exclude` |
+| `docs/` | 設計書と仕様書の置き場 (`docs/design/`・`docs/spec/`) と、文書の役割を書いた `docs/README.md`。ひな型はパックで AI に渡り、設計書・仕様書・引継ぎ書は AI が書く |
+| `.gitignore` | パックの出力 (`repomix-output.xml` など) と `.tazuna/` を足す |
+| `.tazuna/config.json` | PC ごとの設定 (新しいファイルの文字コードの推定など) |
+
+## 最初の 1 往復
+
+<Steps>
+
+1. 作業の始めに watch を起動しておきます。届いた changes.md を確認なしで当て続け、パック・ビルド・検証もこの画面の
+   キー 1 つでできるので、端末は 1 つで足ります。
+
+   ```sh
+   npx tazuna watch
+   ```
+
+2. watch の画面で `p` を打って Enter。パックができ、貼るものがクリップボードに入ります。設計書がまだ無ければ、
+   tazuna は設計書を作るモード (design) を選びます。
+
+3. ブラウザで**新しいチャット**を開き、貼り付けて、作りたいものを書いて送ります。パックが大きいときは、端末の最後の行に
+   出るとおり `repomix-output.xml` も添付します。
+
+4. AI が返した changes.md をダウンロードします。watch が届いたものを検証して当て、結果をターミナルのタイトルでも
+   知らせます。
+
+5. VS Code のソース管理で差分を見ます。コードの変更なら `b` Enter でビルド、`v` Enter で検証します。失敗したら
+   エラーの文面 (伏せ字済み) がクリップボードに入っているので、同じチャットに貼り返します。
+
+</Steps>
+
+<Aside type="tip" title="依頼には 1 行を添える">
+`tazuna pack` が作る貼るもの (本文用テキスト) には、次の 1 行がもう入っています。自分で依頼文を書くときも、
+必ず添えてください。チャットサービスは長い貼り付けを要約して読むことがあり、末尾の規約がモデルに届かないことがあるためです。
+
+> 変更は、貼り付けた内容の末尾にある規約 (instruction) に従って changes.md として出力してください。
+</Aside>
+
+watch を使わないときは、changes.md をダウンロードした後に `npx tazuna` と打つと、ダウンロードフォルダとリポジトリ直下から
+直近 30 分の changes.md を見つけて当てます。リモートデスクトップ越しに受け渡すときは `npx tazuna --clip` で
+クリップボードから当てます。
+
+## 次に読むもの
+
+- 設計書に業務ルールの表を書いて段を進める流れ: [全体の流れ](/flow/overview/)
+- 毎回の往復の詳しい形: [1 回の往復](/daily/loop/)
+- slnmix・petari から移るとき: `npx tazuna migrate` で旧名のファイルを tazuna の名前にそろえられます
+  ([コマンド早見表](/reference/commands/))
