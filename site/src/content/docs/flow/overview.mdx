@@ -4,13 +4,13 @@ description: 前提 → テスト → 実装 → 記録 → 完了の 5 つの�
 ---
 
 import { Aside } from "@astrojs/starlight/components";
-import Swimlane from "../../../components/Swimlane.astro";
+import FlowChart from "../../../components/FlowChart.astro";
 
 業務ルール・場面の表がある設計書は、前提 → テスト → 実装 → 記録 → 完了 の順に進みます。段と段の間の 4 か所
-(朱の丸) で、あなたが `tazuna flow next` (watch の画面では `n` Enter) を打って承認するまで、tazuna は次の段の
+(朱のひし形) で、あなたが `tazuna flow next` (watch の画面では `n` Enter) を打って承認するまで、tazuna は次の段の
 パックを作りません。
 
-<Swimlane />
+<FlowChart />
 
 ## 設計書の表
 

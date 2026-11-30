@@ -215,26 +215,71 @@
       stop();
     }
 
-    play.addEventListener("click", () => (timer === undefined ? start() : stop()));
+    // 説明の行の高さを、いちばん長い場面に合わせて固定する (場面が変わるたびに下の操作が上下しないように)
+    const probe = document.createElement("p");
+    probe.className = "cap measure";
+    probe.setAttribute("aria-hidden", "true");
+    box.appendChild(probe);
+    function fitCaption(): void {
+      probe.style.width = `${cap.getBoundingClientRect().width}px`;
+      let max = 0;
+      for (const sc of SCENES) {
+        probe.textContent = "";
+        const w = document.createElement("span");
+        w.className = "tz-who " + sc.a;
+        w.textContent = LABEL[sc.a];
+        probe.append(w, " " + sc.c);
+        max = Math.max(max, probe.getBoundingClientRect().height);
+      }
+      cap.style.minHeight = `${Math.ceil(max)}px`;
+    }
+    fitCaption();
+    if ("ResizeObserver" in window) {
+      let width = 0;
+      new ResizeObserver(() => {
+        const w = Math.round(cap.getBoundingClientRect().width);
+        if (w !== width) {
+          width = w;
+          fitCaption();
+        }
+      }).observe(box);
+    }
+
+    // 再生を押したときに全体が画面に入っていなければ、全体が見える所までスクロールする
+    function reveal(): void {
+      const r = box.getBoundingClientRect();
+      const top = document.querySelector("header.header")?.getBoundingClientRect().bottom ?? 0;
+      if (r.top >= top && r.bottom <= window.innerHeight) return;
+      const fits = (window.innerHeight - r.height) / 2 >= top;
+      box.scrollIntoView({ block: fits ? "center" : "start", behavior: reduce ? "auto" : "smooth" });
+    }
+
+    play.addEventListener("click", () => {
+      if (timer === undefined) {
+        start();
+        reveal();
+      } else stop();
+    });
     q<HTMLButtonElement>("[data-next]").addEventListener("click", () => go(i + 1));
     q<HTMLButtonElement>("[data-prev]").addEventListener("click", () => go(i - 1));
     seek.addEventListener("input", () => go((Number(seek.value) || 1) - 1));
     render();
 
-    // 画面に入ったら 1 回だけ自動で再生する (動きを減らす設定のときはしない)
+    // 全体 (画面より大きければ画面の 8 割) が見えたら 1 回だけ自動で再生する (動きを減らす設定のときはしない)
     if (!reduce && "IntersectionObserver" in window) {
       let started = false;
       const io = new IntersectionObserver(
         (entries) => {
           for (const e of entries) {
-            if (e.isIntersecting && !started) {
+            const enough = e.intersectionRatio >= 0.95 || e.intersectionRect.height >= window.innerHeight * 0.8;
+            if (e.isIntersecting && enough && !started) {
               started = true;
               io.disconnect();
               start();
             }
           }
         },
-        { threshold: 0.45 },
+        { threshold: [0, 0.25, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1] },
       );
       io.observe(box);
     }

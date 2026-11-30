@@ -1,0 +1,185 @@
+---
+/**
+ * 全体の流れのスイムレーン図。3 本のレーン (あなた・AI チャット・tazuna) に段ごとの作業を置き、
+ * 承認をひし形、承認しないときの差し戻しを破線の矢印で描く。
+ * 箱は HTML (文字が折り返す)、矢印は箱の位置から SVG に描く (幅が変わったら描き直す)。
+ */
+
+/** 文言は「|」の所でだけ折り返す (狭い画面で 1 文字だけが次の行に落ちないように) */
+interface Step {
+  /** 段の名前 */
+  stage: string;
+  /** あなたのレーンの箱 */
+  you: string;
+  youSub: string;
+  ai: string;
+  aiSub: string;
+  tz: string;
+  tzSub: string;
+  /** 承認のひし形の下の行 */
+  look: string;
+}
+
+const STEPS: Step[] = [
+  { stage: "前提", you: "作りたい|ものを頼む", youSub: "パックを貼って", ai: "設計書を書く", aiSub: "業務ルール・|例・場面", tz: "当てる", tzSub: "文書だけ", look: "前提を読む" },
+  { stage: "テスト", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "テストを書く", aiSub: "ID ごと。|実装はまだ", tz: "当てて判定", tzSub: "今のコードで|落ちるか", look: "対応表を見る" },
+  { stage: "実装", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "実装を書く", aiSub: "テストは|変えない", tz: "当てて判定", tzSub: "テストが|通るか", look: "結果を確かめる" },
+  { stage: "記録", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "仕様書へ移す", aiSub: "同じ ID の|まま", tz: "文書を検査", tzSub: "docs check", look: "検査を見る" },
+];
+
+const parts = (text: string) => text.split("|");
+---
+
+<figure class="tz-block not-content tz-fc-fig">
+  <div class="tz-fc" data-tz-fc>
+    <svg class="lines" aria-hidden="true" data-lines></svg>
+    <div class="lane h" style="grid-column: 2" aria-hidden="true"></div>
+    <div class="lane ai" style="grid-column: 3" aria-hidden="true"></div>
+    <div class="lane t" style="grid-column: 4" aria-hidden="true"></div>
+    <div class="hd h" style="grid-column: 2">あなた</div>
+    <div class="hd ai" style="grid-column: 3">AI チャット</div>
+    <div class="hd t" style="grid-column: 4">tazuna</div>
+    {
+      STEPS.map((s, i) => {
+        const task = 2 + i * 2;
+        const gate = task + 1;
+        return (
+          <>
+            {i > 0 && <div class="sep" style={`grid-row: ${task}`} aria-hidden="true" />}
+            <div class="stage" style={`grid-row: ${task} / span 2`}>
+              <span class="sr-only">{s.stage}</span>
+              <span aria-hidden="true">{[...s.stage].map((c) => <i>{c}</i>)}</span>
+            </div>
+            <div class={i === 0 ? "node h start" : "node h"} style={`grid-column: 2; grid-row: ${task}`} data-n={`h${i}`}>
+              <b>{parts(s.you).map((x) => <span>{x}</span>)}</b>
+              <small>{parts(s.youSub).map((x) => <span>{x}</span>)}</small>
+            </div>
+            <div class="node ai" style={`grid-column: 3; grid-row: ${task}`} data-n={`ai${i}`}>
+              <b>{parts(s.ai).map((x) => <span>{x}</span>)}</b>
+              <small>{parts(s.aiSub).map((x) => <span>{x}</span>)}</small>
+            </div>
+            <div class="node t" style={`grid-column: 4; grid-row: ${task}`} data-n={`t${i}`}>
+              <b>{parts(s.tz).map((x) => <span>{x}</span>)}</b>
+              <small class={s.tzSub === "docs check" ? "mono" : undefined}>{parts(s.tzSub).map((x) => <span>{x}</span>)}</small>
+            </div>
+            <div class="gate" style={`grid-column: 2; grid-row: ${gate}`} data-n={`g${i}`}>
+              <b>承認 {i + 1}</b>
+              <small>{s.look}</small>
+            </div>
+          </>
+        );
+      })
+    }
+    <div class="sep" style="grid-row: 10" aria-hidden="true"></div>
+    <div class="stage last" style="grid-row: 10">
+      <span class="sr-only">完了</span>
+      <span aria-hidden="true"><i>完</i><i>了</i></span>
+    </div>
+    <div class="node h end" style="grid-column: 2; grid-row: 10" data-n="end">
+      <b>完了</b>
+      <small>次の機能へ</small>
+    </div>
+  </div>
+  <figcaption>
+    <span class="key"><i class="dia" aria-hidden="true"></i><span>あなたが <code>tazuna flow next</code> (watch の画面では <kbd>n</kbd> Enter) で承認する所</span></span>
+    <span class="key"><i class="ng" aria-hidden="true"></i><span>承認しないときは、同じチャットで直してもらう</span></span>
+  </figcaption>
+</figure>
+
+<script>
+  const SVG = "http://www.w3.org/2000/svg";
+  /** [から, へ, 形] h = 横、in = 判定からひし形へ、ok = ひし形から下へ、ng = 差し戻し */
+  const EDGES: [string, string, "h" | "in" | "ok" | "ng"][] = [];
+  for (let i = 0; i < 4; i++) {
+    EDGES.push([`h${i}`, `ai${i}`, "h"], [`ai${i}`, `t${i}`, "h"], [`t${i}`, `g${i}`, "in"], [`g${i}`, `ai${i}`, "ng"]);
+    EDGES.push([`g${i}`, i < 3 ? `h${i + 1}` : "end", "ok"]);
+  }
+
+  function draw(box: HTMLElement): void {
+    const svg = box.querySelector<SVGSVGElement>("[data-lines]")!;
+    const base = box.getBoundingClientRect();
+    const rect = (n: string) => {
+      const r = box.querySelector<HTMLElement>(`[data-n="${n}"]`)!.getBoundingClientRect();
+      const x = r.left - base.left;
+      const y = r.top - base.top;
+      return { l: x, r: x + r.width, t: y, b: y + r.height, cx: x + r.width / 2, cy: y + r.height / 2 };
+    };
+    svg.setAttribute("viewBox", `0 0 ${base.width} ${base.height}`);
+    svg.setAttribute("width", String(base.width));
+    svg.setAttribute("height", String(base.height));
+    svg.textContent = "";
+
+    const defs = document.createElementNS(SVG, "defs");
+    for (const id of ["a", "n"]) {
+      const m = document.createElementNS(SVG, "marker");
+      m.setAttribute("id", `tz-fc-${id}`);
+      m.setAttribute("viewBox", "0 0 10 10");
+      m.setAttribute("refX", "9");
+      m.setAttribute("refY", "5");
+      m.setAttribute("markerWidth", "7");
+      m.setAttribute("markerHeight", "7");
+      m.setAttribute("orient", "auto-start-reverse");
+      const p = document.createElementNS(SVG, "path");
+      p.setAttribute("d", "M0 0 L10 5 L0 10 z");
+      p.setAttribute("class", id === "a" ? "hd-a" : "hd-n");
+      m.appendChild(p);
+      defs.appendChild(m);
+    }
+    svg.appendChild(defs);
+
+    const path = (pts: [number, number][], ng: boolean) => {
+      const p = document.createElementNS(SVG, "path");
+      p.setAttribute("d", pts.map(([x, y], j) => `${j ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" "));
+      p.setAttribute("class", ng ? "ln ng" : "ln");
+      p.setAttribute("marker-end", `url(#tz-fc-${ng ? "n" : "a"})`);
+      svg.appendChild(p);
+    };
+    const label = (x: number, y: number, text: string, anchor: string, ng: boolean) => {
+      const t = document.createElementNS(SVG, "text");
+      t.setAttribute("x", x.toFixed(1));
+      t.setAttribute("y", y.toFixed(1));
+      t.setAttribute("text-anchor", anchor);
+      t.setAttribute("dominant-baseline", "middle");
+      t.setAttribute("class", ng ? "lb ng" : "lb");
+      t.textContent = text;
+      svg.appendChild(t);
+      // 線や破線の上でも読めるように、文字の下に地の色の札を敷く
+      let bb = t.getBBox();
+      const dy = y - (bb.y + bb.height / 2);
+      t.setAttribute("y", (y + dy).toFixed(1));
+      bb = t.getBBox();
+      const bg = document.createElementNS(SVG, "rect");
+      bg.setAttribute("x", (bb.x - 4).toFixed(1));
+      bg.setAttribute("y", (bb.y - 1).toFixed(1));
+      bg.setAttribute("width", (bb.width + 8).toFixed(1));
+      bg.setAttribute("height", (bb.height + 2).toFixed(1));
+      bg.setAttribute("rx", "4");
+      bg.setAttribute("class", ng ? "chip ng" : "chip");
+      svg.insertBefore(bg, t);
+    };
+
+    for (const [from, to, kind] of EDGES) {
+      const a = rect(from);
+      const b = rect(to);
+      if (kind === "h") {
+        path([[a.r, a.cy], [b.l - 1, b.cy]], false);
+      } else if (kind === "in") {
+        path([[a.cx, a.b], [a.cx, b.cy], [b.r + 1, b.cy]], false);
+      } else if (kind === "ok") {
+        path([[a.cx, a.b], [b.cx, b.t - 1]], false);
+        label(a.cx + 8, a.b + 10, "OK", "start", false);
+      } else {
+        // 判定のひし形の上から、上の行との間を通って AI の箱の下へ戻る
+        const row = ["h", "ai", "t"].map((k) => rect(k + from.slice(1)).b);
+        const y = (Math.max(...row) + a.t) / 2;
+        path([[a.cx, a.t], [a.cx, y], [b.cx, y], [b.cx, b.b + 1]], true);
+        label((a.cx + b.cx) / 2, y, "直す", "middle", true);
+      }
+    }
+  }
+
+  for (const box of document.querySelectorAll<HTMLElement>("[data-tz-fc]")) {
+    draw(box);
+    if ("ResizeObserver" in window) new ResizeObserver(() => draw(box)).observe(box);
+  }
+</script>
