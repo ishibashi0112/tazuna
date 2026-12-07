@@ -42,3 +42,28 @@ export function interpretWatchInput(lines: readonly string[]): WatchInput {
   const command = COMMANDS[text.toLowerCase()];
   return command === undefined ? { kind: "unknown", text } : { kind: "command", command };
 }
+
+/** 番号で選ぶ候補 (watch の p・n で、対象の設計書が決まらないとき) */
+export interface WatchChoice {
+  /** 名前 (設計書のファイル名から .md を除いたもの。--design / flow next に渡す) */
+  name: string;
+  /** 名前の後ろに添える状態 (「draft 必須 3 / 後回し 1」など。無ければ空) */
+  note: string;
+}
+
+/**
+ * 候補を出した後に打った 1 行から、選んだ候補の位置 (0 から) を求める。番号 (1 から。全角の数字も) か名前
+ * (.md は省略可・大文字小文字を区別しない) で選ぶ。どれにも当たらない・コマンドの文字・Enter だけ・貼り付けは null
+ * (選ばずにやめる)。純粋関数
+ */
+export function pickWatchChoice(choices: readonly WatchChoice[], input: WatchInput | null): number | null {
+  if (input === null || input.kind !== "unknown") return null;
+  const text = input.text;
+  if (/^[0-9]+$/.test(text)) {
+    const n = Number(text);
+    return n >= 1 && n <= choices.length ? n - 1 : null;
+  }
+  const wanted = text.replace(/\\/g, "/").split("/").pop()?.replace(/\.md$/i, "").toLowerCase() ?? "";
+  const index = choices.findIndex((c) => c.name.toLowerCase() === wanted);
+  return index === -1 ? null : index;
+}

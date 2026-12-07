@@ -3,10 +3,14 @@
  * 貼るものの決め方は tazuna pack と同じ (pack/handoff.ts の planHandoff。パックが貼付上限の目安以内なら
  * パック全体、超えるなら本文用テキスト)。読むのはルートの既定の出力 (repomix-output.xml と .prompt.md) で、
  * パックの中身は作ったときに伏せてあるものをそのまま使う (ここで新しく読むソースはない)。
+ * p の前に、対象の設計書が決まらない (draft や前提が未承認の設計書が複数ある) かを tazuna pack と同じ決め方で
+ * 確かめ、決まらなければ番号で選んでもらう (findPackChoices。選んだものを --design で渡す)。
  */
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PACK_COMMAND } from "../brand.ts";
+import type { WatchChoice } from "../core/watch-keys.ts";
+import { decideMode, describeDesignState } from "../pack/docs.ts";
 import { GENERATED_OUTPUTS } from "../pack/initProject.ts";
 import { PASTE_LIMIT_CHARS, type HandoffPlan } from "../pack/handoff.ts";
 import { listHistoryIds, readManifest } from "../infra/history.ts";
@@ -173,4 +177,35 @@ export function describeCopy(
         headline: `✓ 本文用テキスト (約 ${kiloChars(plan.text)}K 文字) をクリップボードにコピーしました → ${last.packName} を添付し、本文に貼って送信してください`,
         details: [made, ...stale],
       };
+}
+
+/** p の前に番号で選んでもらう設計書 (tazuna pack が「--design <名前> で対象を指定してください」で止まる候補) */
+export interface PackChoices {
+  /** 何の候補か (「draft か前提が未承認の設計書」など) */
+  what: string;
+  choices: WatchChoice[];
+}
+
+/**
+ * 引数なしの tazuna pack が、対象の設計書を決められずに止まるか (docs/ 連携の設計書の読み方と作業モードの決め方は
+ * tazuna pack と同じ。commands/flow.ts の lookupFlow と pack/docs.ts の decideMode)。止まるならその候補、
+ * 止まらない・docs/ 連携が無い・読めないなら null (そのまま tazuna pack を行い、理由は pack が出す)
+ */
+export async function findPackChoices(root: string): Promise<PackChoices | null> {
+  try {
+    const { lookupFlow } = await import("./flow.ts");
+    const lookup = lookupFlow(root);
+    if (lookup.kind !== "found") return null;
+    const decided = decideMode(lookup.docs, {});
+    if (decided.kind !== "error" || decided.choices === undefined) return null;
+    return {
+      what: decided.choices.what,
+      choices: decided.choices.designs.map((d) => ({
+        name: basename(d.relativePath).replace(/\.md$/i, ""),
+        note: describeDesignState(d),
+      })),
+    };
+  } catch {
+    return null;
+  }
 }

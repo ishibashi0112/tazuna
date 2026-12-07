@@ -84,6 +84,7 @@ import { describeCoverage, type CoverageRecord } from "../core/coverage.ts";
 import { isTestPath, REVIEW_LABELS } from "../core/verify-flags.ts";
 import { pendingFlags, type ReviewedFlag } from "../core/verify-report.ts";
 import { renderUnifiedDiff } from "../core/verify-gate.ts";
+import type { WatchChoice } from "../core/watch-keys.ts";
 import { sha256 } from "../infra/files.ts";
 import {
   readFlowState,
@@ -956,8 +957,18 @@ export type NextResult =
 export interface NextOptions {
   /** 承認するか聞く (端末か watch の画面) */
   confirm: (question: string) => Promise<boolean>;
+  /**
+   * 設計書を指定せず、承認を待っている設計書 (承認を待つものが無ければ実装の段の設計書) が複数あるとき、
+   * どれにするかを聞く (watch の画面で番号を打ってもらう)。選んだ位置か、選ばなければ null。
+   * 無ければ今までどおり設計書の名前の指定を案内して止める
+   */
+  choose?: (question: string, choices: WatchChoice[]) => Promise<number | null>;
   now?: Date;
 }
+
+/** 番号で選んでもらう候補 (設計書の名前と段) */
+const stageChoices = (designs: readonly FlowDesign[]): WatchChoice[] =>
+  designs.map((d) => ({ name: basename(d.entry.relativePath).replace(/\.md$/i, ""), note: `${STAGE_LABELS[d.stage]}の段` }));
 
 /** name (設計書のファイル名。.md は省略可) の設計書を探す */
 function findNamed(
@@ -997,6 +1008,19 @@ export async function runFlowNext(root: string, name: string | undefined, option
     const implementing = designs.filter((d) => d.stage === "implement");
     if (waiting.length === 0 && implementing.length === 1) {
       waiting.push(implementing[0] as FlowDesign);
+    }
+    // 複数あれば (watch の画面では) 番号で選んでもらう
+    const pickFrom = waiting.length > 1 ? waiting : waiting.length === 0 && implementing.length > 1 ? implementing : null;
+    if (pickFrom !== null && options.choose !== undefined) {
+      const picked = await options.choose(
+        `${waiting.length > 1 ? "承認を待っている" : "実装の段の"}設計書が ${pickFrom.length} つあります。承認する設計書を選んでください`,
+        stageChoices(pickFrom),
+      );
+      if (picked === null) {
+        out("設計書を選ばなかったため、承認していません");
+        return { kind: "declined" };
+      }
+      waiting.splice(0, waiting.length, pickFrom[picked] as FlowDesign);
     }
     if (waiting.length === 0) {
       out(

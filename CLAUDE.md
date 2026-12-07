@@ -426,6 +426,15 @@ npm の tazuna は 2026-11-01 時点で空き。
   打ったものはその後。同じものは 1 回にまとめる)、打つと観測の待ちを切り上げる。標準入力は cli が `input: process.stdin` で渡し、
   指定がなければ読まない (テストで実行機の標準入力を読まないように。pack / build / writeClipboard / buildAvailable もテスト用に
   差し替えられる)。Windows の実機では未確認 (コンソールの行入力・IME・Ctrl+C)。テストは tests/watch-keys.test.ts
+- watch の p・n で設計書を番号で選ぶ (v0.42.0 / 2026-12-07、利用者の「途中段階の design があるとパック化できない。watch の p でも
+  選べると助かる」から): 引数なしの tazuna pack は draft か前提が未承認の設計書 (テスト・記録の段の設計書) が 2 件以上あると
+  `--design <名前>` を求めて止まる。docs.ts の decideMode はそのエラーに候補 (choices: what + designs。ambiguous) を添え (文面は同じ)、
+  p は先に commands/watch-pack.ts の findPackChoices (lookupFlow + decideMode。pack と同じ決め方) で確かめ、候補があれば番号付きで出して
+  次に打った 1 行 (core/watch-keys.ts の pickWatchChoice: 番号 (全角も)・名前。ほかは選ばずにやめる) で選んだ設計書を `--design <名前>` で
+  packCommand に渡す (packCommand は同期のままにするため、パックの途中で聞かずに前に確かめる。設計書の読み直しは 1 回増える)。
+  n は runFlowNext の NextOptions.choose (承認を待つ設計書、無ければ実装の段の設計書が複数のとき) で同じく選ぶ。CLI の pack / flow next は
+  今までどおり名前の指定を案内する。watch の「次の 1 行」の答え (pendingAnswer) は WatchInput を受け取る形にした (nextLine)。
+  テストは tests/watch-choose.test.ts (設計書の並びは localeCompare なので、ja のロケールでは漢字の順が変わる。番号を決め打ちしない)
 - まとめてコミット (v0.25.0 / 2026-11-06、利用者が「実装と docs の整理が別の changes.md・別のコミットになる」点から選んだ):
   infra/history.ts の findUncommittedApplies が、直近の適用から遡って同じ gitHead の未コミットの履歴を集める (コミット済み・
   HEAD が違う・HEAD の記録がない履歴の手前で止める。記録のない古い履歴まで遡ると、とうにコミットしたファイルの関係のない
@@ -1015,6 +1024,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   PC 全体の設定を tazuna の名前にそろえる。既定は確認だけ、--yes で変える)。
   v0.41.0: 2026-11-30 ashiato の改名 (@tazuna/db・コマンド tazuna-db) に合わせる (手順文 v21 のコマンド、パックから .tazuna-db/・
   .ashiato/ を除く、migrate が ashiato の名残も知らせる)。@tazuna/db 0.4.0 を公開してから公開する。
+  v0.42.0: 2026-12-07 watch の p で、対象の設計書が決まらない (draft や前提が未承認の設計書が複数ある) ときに候補を番号付きで出し、
+  番号 Enter で選んだ設計書のパックを作る。n も承認を待つ設計書が複数なら番号で選ぶ。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、
