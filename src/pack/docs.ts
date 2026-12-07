@@ -268,7 +268,27 @@ export interface ModeDecisionInput {
 
 export type ModeDecisionResult =
   | { kind: "decided"; decision: ModeDecision }
-  | { kind: "error"; message: string };
+  /**
+   * choices: 対象の設計書が決まらない (候補が複数ある) とき、その候補と何の候補か (watch の p で番号で選ぶため。
+   * --design <名前> で指定すれば決まる)
+   */
+  | { kind: "error"; message: string; choices?: DesignChoices };
+
+/** 対象を決められなかった設計書の候補 (decideMode のエラー) */
+export interface DesignChoices {
+  /** 何の候補か (「draft か前提が未承認の設計書」など) */
+  what: string;
+  designs: DocEntry[];
+}
+
+/** 候補が複数あって決められないときのエラー */
+function ambiguous(what: string, designs: DocEntry[]): ModeDecisionResult {
+  return {
+    kind: "error",
+    message: `${what}が複数あります。--design <名前> で対象を指定してください: ${designs.map((d) => d.relativePath).join(", ")}`,
+    choices: { what, designs },
+  };
+}
 
 function fileStem(relativePath: string): string {
   return path.posix.basename(relativePath).replace(/\.md$/i, "");
@@ -396,18 +416,17 @@ export function decideMode(
     if (designTarget !== undefined && designTarget.entry === undefined) {
       return { kind: "error", message: `--design の設計書が見つかりません: ${input.designArg ?? ""}` };
     }
+    if (candidates.length > 1) return ambiguous("テストの段の設計書", candidates);
     const entry = candidates.length === 1 ? candidates[0] : undefined;
     if (entry === undefined || entry.stage !== "tests") {
       const why =
-        candidates.length > 1
-          ? `テストの段の設計書が複数あります。--design <名前> で対象を指定してください: ${candidates.map((d) => d.relativePath).join(", ")}`
-          : entry === undefined
-            ? `テストの段の設計書がありません(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
-            : entry.stage === undefined
-              ? `${entry.relativePath} には業務ルール・場面の ID がないため、テストの段はありません`
-              : entry.stage === "premise"
-                ? `${entry.relativePath} は前提の段です(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
-                : `${entry.relativePath} は実装の段です(テストを直すときは ${FLOW_COMMAND} back でテストの段に戻します)`;
+        entry === undefined
+          ? `テストの段の設計書がありません(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
+          : entry.stage === undefined
+            ? `${entry.relativePath} には業務ルール・場面の ID がないため、テストの段はありません`
+            : entry.stage === "premise"
+              ? `${entry.relativePath} は前提の段です(前提を ${FLOW_COMMAND} next で承認すると、テストの段になります)`
+              : `${entry.relativePath} は実装の段です(テストを直すときは ${FLOW_COMMAND} back でテストの段に戻します)`;
       return { kind: "error", message: why };
     }
     return {
@@ -432,16 +451,15 @@ export function decideMode(
     if (designTarget !== undefined && designTarget.entry === undefined) {
       return { kind: "error", message: `--design の設計書が見つかりません: ${input.designArg ?? ""}` };
     }
+    if (candidates.length > 1) return ambiguous("記録の段の設計書", candidates);
     const entry = candidates.length === 1 ? candidates[0] : undefined;
     if (entry === undefined || entry.stage !== "record") {
       const why =
-        candidates.length > 1
-          ? `記録の段の設計書が複数あります。--design <名前> で対象を指定してください: ${candidates.map((d) => d.relativePath).join(", ")}`
-          : entry === undefined
-            ? `記録の段の設計書がありません(実装の段でテストが通ったら ${FLOW_COMMAND} next で記録の段に進めます)`
-            : entry.stage === undefined
-              ? `${entry.relativePath} には業務ルール・場面の ID がないため、記録の段はありません`
-              : `${entry.relativePath} は${STAGE_LABELS[entry.stage]}の段です(記録の段は、実装の段でテストが通ってから ${FLOW_COMMAND} next で進めます)`;
+        entry === undefined
+          ? `記録の段の設計書がありません(実装の段でテストが通ったら ${FLOW_COMMAND} next で記録の段に進めます)`
+          : entry.stage === undefined
+            ? `${entry.relativePath} には業務ルール・場面の ID がないため、記録の段はありません`
+            : `${entry.relativePath} は${STAGE_LABELS[entry.stage]}の段です(記録の段は、実装の段でテストが通ってから ${FLOW_COMMAND} next で進めます)`;
       return { kind: "error", message: why };
     }
     return {
@@ -489,12 +507,7 @@ export function decideMode(
     return { kind: "decided", decision };
   }
   if (drafts.length >= 2) {
-    return {
-      kind: "error",
-      message: `${drafts.some(awaitsApproval) ? "draft か前提が未承認" : "draft"}の設計書が複数あります。--design <名前> で対象を指定してください: ${drafts
-        .map((d) => d.relativePath)
-        .join(", ")}`,
-    };
+    return ambiguous(`${drafts.some(awaitsApproval) ? "draft か前提が未承認" : "draft"}の設計書`, drafts);
   }
   if (drafts.length === 1) {
     const entry = drafts[0]!;
@@ -698,15 +711,18 @@ export function renderTemplatesBlock(
 }
 
 /** CLI の 1 行表示用 */
+/** 設計書の状態の短い表記 (「draft 必須 3 / 後回し 1」「状態行なし / 前提 未承認 / 前提の段」など) */
+export function describeDesignState(d: DocEntry): string {
+  const s = d.status;
+  const state =
+    s === undefined ? "状態行なし" : `${s.status}${s.blocking + s.deferred > 0 ? ` 必須 ${s.blocking} / 後回し ${s.deferred}` : ""}`;
+  const premise =
+    d.premise === undefined ? "" : ` / 前提 ${PREMISE_STATE_LABELS[d.premise]}${d.stage === undefined ? "" : ` / ${STAGE_LABELS[d.stage]}の段`}`;
+  return `${state}${premise}`;
+}
+
 export function describeDocs(docs: DocsResolution): string {
-  const designs = docs.design.map((d) => {
-    const s = d.status;
-    const state =
-      s === undefined ? "状態行なし" : `${s.status}${s.blocking + s.deferred > 0 ? ` 必須 ${s.blocking} / 後回し ${s.deferred}` : ""}`;
-    const premise =
-      d.premise === undefined ? "" : ` / 前提 ${PREMISE_STATE_LABELS[d.premise]}${d.stage === undefined ? "" : ` / ${STAGE_LABELS[d.stage]}の段`}`;
-    return `${path.posix.basename(d.relativePath)} [${state}${premise}]`;
-  });
+  const designs = docs.design.map((d) => `${path.posix.basename(d.relativePath)} [${describeDesignState(d)}]`);
   const parts = [
     `設計書 ${docs.design.length} 件${designs.length > 0 ? `(${designs.join(", ")})` : ""}`,
     `仕様書 ${docs.spec.length} 件`,

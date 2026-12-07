@@ -11,6 +11,8 @@
  * v で tazuna verify と同じ検証 (0.30.0。commands/verify.ts)。走らせる前の確認は、次に打った y Enter で答える。
  * n で tazuna flow next と同じ承認 (0.31.0 は前提、0.32.0 からテストも。commands/flow.ts)。承認は次に打った y Enter で
  * 答える。前提・テストがそろった設計書があれば、当てた結果の後に 1 行で知らせる。
+ * p・n で対象の設計書が決まらない (draft や前提が未承認の設計書・承認を待つ設計書が複数ある) ときは、候補を番号付きで
+ * 出し、次に打った番号 Enter で選んでもらう (0.42.0。選んだものを --design / flow next <設計書> で渡すのと同じ)。
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, relative } from "node:path";
@@ -19,7 +21,7 @@ import { parseArgs } from "node:util";
 import { BUILD_COMMAND, FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
 import { hasChangesHeading } from "../core/parser.ts";
 import { initialWatchState, observeWatch, type WatchedFile } from "../core/watch.ts";
-import type { WatchCommand, WatchInput } from "../core/watch-keys.ts";
+import { pickWatchChoice, type WatchChoice, type WatchCommand, type WatchInput } from "../core/watch-keys.ts";
 import { writeClipboardSync, type ClipboardResult } from "../infra/clipboard.ts";
 import { loadConfig } from "../infra/config.ts";
 import { listChangesFiles, resolveDownloadsDir } from "../infra/downloads.ts";
@@ -38,7 +40,7 @@ import {
 } from "../infra/watch-lock.ts";
 import { PASTE_LIMIT_CHARS, planHandoff } from "../pack/handoff.ts";
 import { runApply, type ApplyOutcomeKind, type ApplyResult, type DetectedChanges } from "./apply.ts";
-import { describeCopy, readLastPack } from "./watch-pack.ts";
+import { describeCopy, findPackChoices, readLastPack, type PackChoices } from "./watch-pack.ts";
 
 export interface WatchOptions {
   /** 監視を止める合図 (テスト用。指定がなくても Ctrl+C で止まる) */
@@ -56,6 +58,11 @@ export interface WatchOptions {
   input?: NodeJS.ReadableStream;
   /** p で作るパック (既定は tazuna pack と同じ packCommand)。テスト用 */
   pack?: (argv: string[]) => number | Promise<number>;
+  /**
+   * p の前に、引数なしの tazuna pack が対象の設計書を決められずに止まるかを確かめる (既定は findPackChoices)。
+   * 止まるなら候補を番号で選んでもらう。テスト用
+   */
+  packChoices?: () => PackChoices | null | Promise<PackChoices | null>;
   /** b で行うビルド (既定は tazuna build と同じ buildCommand)。テスト用 */
   build?: (argv: string[]) => number | Promise<number>;
   /**
@@ -75,7 +82,10 @@ export interface WatchOptions {
   /** v を案内するか (検証の手順があるか)。既定は tazuna verify と同じ探し方で決める。テスト用 */
   verifyAvailable?: boolean;
   /** n で行う承認 (既定は tazuna flow next と同じ runFlowNext)。テスト用 */
-  flowNext?: (hooks: { confirm: (question: string) => Promise<boolean> }) => Promise<{ kind: string; what?: string }>;
+  flowNext?: (hooks: {
+    confirm: (question: string) => Promise<boolean>;
+    choose: (question: string, choices: WatchChoice[]) => Promise<number | null>;
+  }) => Promise<{ kind: string; what?: string }>;
   /** n を案内するか (docs/ 連携があるか)。既定は tazuna flow と同じ読み方で決める。テスト用 */
   flowAvailable?: boolean;
 }
@@ -317,7 +327,7 @@ export function describeVerifyTitle(result: {
 export function describeWatchKeys(options: { build: boolean; verify?: boolean; flow?: boolean }): string[] {
   return [
     "画面で 1 文字打って Enter:",
-    `  p  パックを作る (この端末で ${PACK_COMMAND} と打つのと同じ。貼るものをクリップボードへ)`,
+    `  p  パックを作る (この端末で ${PACK_COMMAND} と打つのと同じ。貼るものをクリップボードへ。設計書が決まらなければ番号で選ぶ)`,
     "  c  前回のパックで貼るものを、もう一度クリップボードへ (別のものをコピーした後や、新しいチャットに貼り直すとき)",
     ...(options.build
       ? [`  b  ビルドする (${BUILD_COMMAND} と同じ。失敗したらエラーと周辺のコードをクリップボードへ)`]
@@ -453,13 +463,13 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   type QueuedCommand = { kind: "command"; command: WatchCommand } | { kind: "note"; line: string; withKeys: boolean };
   const commands: QueuedCommand[] = [];
   let listener: WatchInputListener | null = null;
-  // v の検証の「走らせますか?」の答え (次に打った 1 行。y だけが「はい」)
-  let pendingAnswer: ((yes: boolean) => void) | null = null;
+  // 聞いたことへの答え (次に打った 1 行。v の「走らせますか?」・n の承認は y だけが「はい」、p・n の設計書は番号)
+  let pendingAnswer: ((input: WatchInput) => void) | null = null;
   const onInput = (input: WatchInput): void => {
     if (pendingAnswer !== null) {
       const answer = pendingAnswer;
       pendingAnswer = null;
-      answer(input.kind === "unknown" && /^(y|yes)$/i.test(input.text));
+      answer(input);
       return;
     }
     if (input.kind === "empty") return;
@@ -511,21 +521,43 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   const targetArgs = rootOption === null ? [] : [root, "--root", root];
   const commandLabel = (command: string): string =>
     rootOption === null ? command : `${command} ${quoted(root)} --root ${quoted(root)}`;
-  /** パック・ビルドを行う。例外でも監視ごと止めない */
-  const runTool = async (run: (args: string[]) => number | Promise<number>): Promise<number> => {
+  /** パック・ビルドを行う。例外でも監視ごと止めない。extra: 足す引数 (p で選んだ設計書の --design) */
+  const runTool = async (run: (args: string[]) => number | Promise<number>, extra: readonly string[] = []): Promise<number> => {
     try {
-      return await run([...targetArgs]);
+      return await run([...targetArgs, ...extra]);
     } catch (e) {
       err(`${TOOL_NAME}: ${e instanceof Error ? e.message : String(e)}`);
       return 1;
     }
   };
   const runPack = options.pack ?? (async (args: string[]) => (await import("./pack.ts")).packCommand(args));
+  const packChoices = options.packChoices ?? (() => findPackChoices(root));
   const packNow = async (): Promise<void> => {
     out("");
-    out(`━━ ${clock(new Date())} パックを作ります (${commandLabel(PACK_COMMAND)})`);
+    // 対象の設計書が決まらない (tazuna pack が --design の指定を求めて止まる) なら、番号で選んでもらう
+    let extra: string[] = [];
+    let found: PackChoices | null = null;
+    try {
+      found = await packChoices();
+    } catch {
+      found = null;
+    }
+    if (found !== null && found.choices.length > 1) {
+      out(`━━ ${clock(new Date())} パックを作る設計書を選びます`);
+      const picked = await chooseInWatch(`${found.what}が ${found.choices.length} 件あります。パックを作る設計書を選んでください`, found.choices);
+      const choice = picked === null ? undefined : found.choices[picked];
+      if (choice === undefined) {
+        out("");
+        outEmphasis(`– パックを作りませんでした (設計書を選ばなかったため。${PACK_COMMAND} --design <名前> でも指定できます)`);
+        title(`– パック取りやめ (${hhmm()})`);
+        return;
+      }
+      extra = ["--design", choice.name];
+    }
+    const designLabel = extra.length === 0 ? "" : ` --design ${/\s/.test(extra[1] as string) ? quoted(extra[1] as string) : extra[1]}`;
+    out(`━━ ${clock(new Date())} パックを作ります (${commandLabel(PACK_COMMAND)}${designLabel})`);
     title("パック作成中");
-    const code = await runTool(runPack);
+    const code = await runTool(runPack, extra);
     out("");
     if (code === 0) {
       outEmphasis("✓ パックを作りました (Copilot Chat への渡し方は上に出ています)");
@@ -575,43 +607,64 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     title(`${report.title} (${hhmm()})`);
   };
 
-  // v: 検証。走らせる前の確認は、次に打った 1 行で答えてもらう (y Enter で走らせる)
-  const askInWatch = (question: string, purpose: "run" | "approve" | "advance" = "run"): Promise<boolean> =>
+  /** 次に打った 1 行を待つ (Ctrl+C で止めたら null) */
+  const nextLine = (): Promise<WatchInput | null> =>
     new Promise((resolve) => {
-      if (!keysEnabled) {
-        out(
-          purpose === "run"
-            ? "走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません"
-            : purpose === "advance"
-              ? "承認が必要ですが、この watch は画面の入力を受け付けていないため承認しません"
-              : "人の確認が必要な所がありますが、この watch は画面の入力を受け付けていないため要確認のまま記録します",
-        );
-        resolve(false);
+      if (stop.signal.aborted) {
+        resolve(null);
         return;
       }
-      out("");
-      outEmphasis(
-        purpose === "run"
-          ? `${question} → y を打って Enter で走らせます (それ以外は止めます)`
-          : purpose === "advance"
-            ? `${question} → y を打って Enter で承認します (それ以外は承認しません)`
-            : `${question} → y を打って Enter で承認します (それ以外は要確認のまま記録します)`,
-      );
-      title(purpose === "run" ? "確認待ち (y Enter で検証)" : purpose === "advance" ? "段の承認待ち (y Enter で承認)" : "承認待ち (y Enter で承認)");
-      if (values.bell) ringBell();
       const onStop = (): void => {
-        if (pendingAnswer === finish) {
+        if (pendingAnswer === take) {
           pendingAnswer = null;
-          resolve(false);
+          resolve(null);
         }
       };
-      const finish = (yes: boolean): void => {
+      const take = (input: WatchInput): void => {
         stop.signal.removeEventListener("abort", onStop);
-        resolve(yes);
+        resolve(input);
       };
-      pendingAnswer = finish;
+      pendingAnswer = take;
       stop.signal.addEventListener("abort", onStop, { once: true });
     });
+
+  // p・n: 対象の設計書が決まらないとき、候補を番号付きで出して、次に打った番号 (か名前) で選んでもらう
+  const chooseInWatch = async (question: string, choices: readonly WatchChoice[]): Promise<number | null> => {
+    if (!keysEnabled) return null;
+    out(`${question}:`);
+    for (const [i, c] of choices.entries()) out(`  ${String(i + 1).padStart(2)}  ${c.name}${c.note === "" ? "" : `  [${c.note}]`}`);
+    out("");
+    outEmphasis("→ 番号を打って Enter で選びます (それ以外はやめます)");
+    title("設計書の選択待ち (番号 Enter)");
+    if (values.bell) ringBell();
+    return pickWatchChoice(choices, await nextLine());
+  };
+
+  // v: 検証。走らせる前の確認は、次に打った 1 行で答えてもらう (y Enter で走らせる)
+  const askInWatch = async (question: string, purpose: "run" | "approve" | "advance" = "run"): Promise<boolean> => {
+    if (!keysEnabled) {
+      out(
+        purpose === "run"
+          ? "走らせる前の確認が必要ですが、この watch は画面の入力を受け付けていないため走らせません"
+          : purpose === "advance"
+            ? "承認が必要ですが、この watch は画面の入力を受け付けていないため承認しません"
+            : "人の確認が必要な所がありますが、この watch は画面の入力を受け付けていないため要確認のまま記録します",
+      );
+      return false;
+    }
+    out("");
+    outEmphasis(
+      purpose === "run"
+        ? `${question} → y を打って Enter で走らせます (それ以外は止めます)`
+        : purpose === "advance"
+          ? `${question} → y を打って Enter で承認します (それ以外は承認しません)`
+          : `${question} → y を打って Enter で承認します (それ以外は要確認のまま記録します)`,
+    );
+    title(purpose === "run" ? "確認待ち (y Enter で検証)" : purpose === "advance" ? "段の承認待ち (y Enter で承認)" : "承認待ち (y Enter で承認)");
+    if (values.bell) ringBell();
+    const input = await nextLine();
+    return input !== null && input.kind === "unknown" && /^(y|yes)$/i.test(input.text);
+  };
   const runVerifyNow =
     options.verify ??
     (async (hooks: { confirm: (question: string, purpose?: "run" | "approve") => Promise<boolean>; signal: AbortSignal }) => {
@@ -636,16 +689,16 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   // n: 前提・テスト・実装・記録の承認 (tazuna flow next と同じ)。承認は次に打った 1 行で答えてもらう
   const runFlowNow =
     options.flowNext ??
-    (async (hooks: { confirm: (question: string) => Promise<boolean> }) => {
+    (async (hooks: { confirm: (question: string) => Promise<boolean>; choose: (question: string, choices: WatchChoice[]) => Promise<number | null> }) => {
       const { runFlowNext } = await import("./flow.ts");
-      return runFlowNext(root, undefined, { confirm: hooks.confirm });
+      return runFlowNext(root, undefined, { confirm: hooks.confirm, choose: hooks.choose });
     });
   const flowNow = async (): Promise<void> => {
     out("");
     out(`━━ ${clock(new Date())} 次の段に進むための承認 (${rootOption === null ? `${FLOW_COMMAND} next` : `${FLOW_COMMAND} next --root ${quoted(root)}`})`);
     let kind: string;
     try {
-      const result = await runFlowNow({ confirm: (question) => askInWatch(question, "advance") });
+      const result = await runFlowNow({ confirm: (question) => askInWatch(question, "advance"), choose: chooseInWatch });
       kind = result.kind === "approved" && result.what !== undefined && result.what !== "premise" ? `approved-${result.what}` : result.kind;
       if (result.kind === "error" && "message" in result && typeof result.message === "string") err(`${TOOL_NAME}: ${result.message}`);
     } catch (e) {
