@@ -479,16 +479,25 @@ suite("procedureFile: docs/ 連携(フェーズ 6)", () => {
     assert.ok(assembleOutput("本文\n", t).includes("<docs>\n"));
   });
 
-  test("仕様書がなければ <docs> の注記で初版の作成を求める(パック・本文とも)", () => {
+  test("仕様書がなければ <docs> の注記で、動作確認が取れた回にコードから作るよう求める(パック・本文とも)", () => {
     const t = tail({ docs: docsTail({ "docs/design/a.md": "<!-- slnmix design: status=ready -->\n# d\n" }, "full") });
     for (const text of [assembleOutput("本文\n", t), buildPromptText(t, "p.xml") ?? ""]) {
-      assert.ok(text.includes("- 仕様書(kind=\"spec\")はまだありません。最初の回答で docs/spec/a.md の初版"));
+      assert.ok(text.includes("- 仕様書(kind=\"spec\")はまだありません。バッチの動作確認が取れた回に、今のコードから"));
       assert.ok(text.includes("- 引継ぎ書(kind=\"handoff\")はまだありません"));
     }
     const designTail = tail({ docs: docsTail({ "docs/design/a.md": DRAFT }) });
     const designText = buildPromptText(designTail, "p.xml") ?? "";
-    assert.ok(!designText.includes("はまだありません。最初の回答で"));
-    assert.ok(designText.includes("現状の仕様書(as-is)"));
+    assert.ok(!designText.includes("はまだありません。バッチの動作確認が取れた回に"));
+    assert.ok(designText.includes("改修対象の画面・機能に限った今の仕様書"));
+  });
+
+  test("済んだ設計書 (status=done) はパックの <docs> に入れない", () => {
+    const t = tail({
+      docs: docsTail({ "docs/design/a.md": "<!-- slnmix design: status=done blocking=0 deferred=0 -->\n# 古い設計\n", "docs/spec/a.md": "# 仕様\n" }, "full"),
+    });
+    const packed = assembleOutput("本文\n", t);
+    assert.ok(!packed.includes("# 古い設計"));
+    assert.ok(packed.includes("# 仕様"));
   });
 
   test("transform(認証情報マスク)はパックと本文の両方に効く", () => {

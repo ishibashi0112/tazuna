@@ -62,16 +62,14 @@ AI が `[MASKED]` を含む行を一字も変えずに残したときだけ、ta
 
 ## モード
 
-モードは、設計書の状態と承認から tazuna が自動で選びます。実行の「文書:」「モード:」の行に出ます。
-draft や前提が未承認の設計書が 2 つ以上あると、どれを対象にするか決められないので止まります。`--design <名前>` で
+モードは、設計書の状態から tazuna が自動で選びます。実行の「文書:」「モード:」の行に出ます。
+draft の設計書が 2 つ以上あると、どれを対象にするか決められないので止まります。`--design <名前>` で
 指定するか、watch の画面の `p` で候補から番号で選びます。
 
 | モード | いつ | AI が出すもの |
 |---|---|---|
-| `design` | 設計書が無い・draft・前提が未承認 | 設計書 (changes.md)・確認事項 |
-| `tests` | 前提を承認し、テストが未承認 | ID ごとのテストと verify.md (コードは出さない) |
-| `full` | 設計書が ready で承認済み、または設計書が無い小さな変更 | コード (changes.md)・自己検証 |
-| `record` | 実装を済みにした | 仕様書・引継ぎ書・決まり (文書だけ) |
+| `design` | 設計書が無い・すべて済んだ (done)・draft | 設計書 (changes.md)・確認事項 |
+| `full` | 設計書が ready、または `--mode full` を付けた小さな変更 | コード (changes.md)・自己検証。動作確認が取れた回は、仕様書をコードから書き直したもの |
 | `plan` / `implement` | 大きめの変更を 2 回に分けたいとき (`--mode plan` → `--mode implement --plan plan.md`) | 方針と質問 → 承認した方針での変更 |
 
 よく使うオプション:
@@ -79,8 +77,8 @@ draft や前提が未承認の設計書が 2 つ以上あると、どれを対�
 ```sh
 npx tazuna pack --task "依頼文"           # 依頼文を自分で指定する
 npx tazuna pack --design 受注入力         # その設計書を新規作成・継続する design モード
-npx tazuna pack --quick --task "…"        # 段を分けない小さな変更
-npx tazuna pack --adopt 売上集計          # 途中から開発の流れに入れる
+npx tazuna pack --mode full --task "…"    # 設計書を書かない小さな変更
+npx tazuna pack --mode design --design 受注入力  # 済んだ設計書を開き直す
 npx tazuna pack --no-clip                 # クリップボードに入れない
 ```
 

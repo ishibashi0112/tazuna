@@ -1,5 +1,5 @@
 /**
- * コード中のコメントの検査 (v0.37.0、開発の流れの段階 3b)。純粋関数。
+ * コード中のコメントの検査 (v0.37.0)。純粋関数。当てた結果の後に知らせるだけで、止めない (0.43.0 で厳しさ「厳格」を無くした)。
  *
  * changes.md が足した・変えた行のコメントだけを見る (すでにファイルにあった行・場所を移しただけの行は見ない)。
  * 見つけるもの:
@@ -10,8 +10,7 @@
  * - Designer.vb / Designer.cs の、Windows フォーム デザイナーが読めない書き方 (designer): 条件分岐・繰り返し・
  *   ラムダ・AddHandler。デザイナーで開き直すと読めない・消える
  *
- * 見分け方は行の文字だけで決める (意味は推測しない)。止める (厳しさが厳格) ことがあるので、誤って止めるより
- * 見逃す側に寄せる: 日付だけ・「変更する」のような今の決まりの説明は経緯にしない、英語の文らしいもの・日本語の
+ * 見分け方は行の文字だけで決める (意味は推測しない)。誤って知らせるより見逃す側に寄せる: 日付だけ・「変更する」のような今の決まりの説明は経緯にしない、英語の文らしいもの・日本語の
  * 文はコードにしない。業務上の理由は「R-3: 締めた月は直せない」のように ID を添えて書く (指摘しない)
  */
 import { commentRegions, sourceLanguageOf, type SourceLanguage } from "./source-lexer.ts";
@@ -539,42 +538,6 @@ export function describeCommentIssues(issues: readonly CommentIssue[], maskLine:
   return lines;
 }
 
-/**
- * 厳しさが厳格で当てなかったときに、AI に貼るレポート。comments はコメントの指摘、docs は文書の検査の指摘の
- * 箇条書き (commands/docs.ts の describeBlockingDocs)。行は maskLine で伏せる
- */
-export function buildCheckReport(
-  input: { comments: readonly CommentIssue[]; docs: readonly string[]; usesIds?: boolean },
-  maskLine: (text: string) => string,
-): string {
-  const { comments, docs } = input;
-  const what = comments.length > 0 && docs.length > 0 ? "コメントと文書" : comments.length > 0 ? "コメント" : "文書";
-  const out: string[] = [
-    `## tazuna の適用結果: ${what}の検査で止めました (何も書き込んでいません)`,
-    "",
-    `厳しさが「厳格」のため、changes.md の全体を当てていません。次の${what}だけを直して、同じ変更の changes.md を最初から出し直してください。` +
-      "ほかの変更・SEARCH は前のままで構いません。",
-  ];
-  if (comments.length > 0) {
-    const groups = groupIssues(comments);
-    out.push("", "### コメントの指摘", "", "changes.md が足した・変えた行のコメントです (すでにファイルにあった行は対象外です)。", "");
-    for (const g of groups) {
-      const label = COMMENT_ISSUE_LABELS[g.first.kind];
-      out.push(`- ${g.first.path} ${lineRange(g)} (${label}${g.first.reason === label ? "" : `。${g.first.reason}`})`);
-      for (const l of g.lines.slice(0, 6)) out.push(`    ${clip(maskLine(l.text))}`);
-      if (g.lines.length > 6) out.push(`    … (ほか ${g.lines.length - 6} 行)`);
-    }
-    out.push("", "直し方:", "");
-    for (const kind of [...new Set(comments.map((i) => i.kind))]) out.push(`- ${COMMENT_ISSUE_LABELS[kind]}: ${COMMENT_FIXES[kind]}`);
-    if (input.usesIds === true) out.push("- 業務上の理由は「' R-3: 締めた月は直せない」のように、業務ルール・場面の ID を添えて 1 行で書けます");
-  }
-  if (docs.length > 0) {
-    out.push("", "### 文書の指摘", "", "changes.md が書いた文書の検査 (tazuna docs check) の指摘です。", "");
-    for (const line of docs) out.push(maskLine(line));
-  }
-  return `${out.join("\n")}\n`;
-}
-
 // ---- ID を指すコメント (tazuna docs check) ----
 
 export interface CommentIdRef {
@@ -588,7 +551,7 @@ export interface CommentIdRef {
 
 const COMMENT_ID = /(?<![A-Za-z0-9_-])([RS])-(\d{1,4})(?![\d.]|-\d)/g;
 
-/** コメントの中の業務ルール・場面の ID (テストのファイルは flow-tests.ts で見る) */
+/** コメントの中の業務ルール・場面の ID (テストのファイルは id-refs.ts で見る) */
 export function findCommentIdRefs(path: string, lines: readonly string[]): CommentIdRef[] {
   const refs: CommentIdRef[] = [];
   if (!lines.some((l) => /[RS]-\d/.test(l))) return refs;

@@ -2,7 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { TOOL_NAME } from "./brand.ts";
+import { FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
 const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit", "migrate"] as const;
@@ -36,15 +36,9 @@ Usage:
                         .tazuna/reports/ に記録 (コミットに Tazuna-Verified: が残る)。ビルド・
                         テストの定義の変更と外へ出る / 消す操作は、見て OK するまで走らせない。
                         通った後、テストを弱める変更・DB への書き込みなど人が見る所を出して
-                        承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ。開発の流れのテストの
-                        段では、新しいテストが今のコードで落ちるかを業務ルール・場面の ID ごとに確かめる
-  ${T} flow           設計書ごとの段 (前提 / テスト / 実装 / 記録 / 完了)・承認の状態・ID ごとのテスト。
-                        flow next で、前提 (目的・業務ルール R-n・場面 S-n)、テストの対応表、テストの結果、
-                        仕様書への記録を見て承認し、次の段に進める。flow back で 1 つ前の段に戻す
-                        (承認の後に変われば承認し直すまで前の段。コミットに Tazuna-Flow:)。
-                        flow adopt で、途中から入れるときの今の状態と勧める順 (pack --adopt)
+                        承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ
   ${T} docs check     docs/ の文書を検査する (ひな型の章・記入指示の残り・大きさ・仕様書の業務ルールと
-                        場面の ID とテストのつながり・対象ファイル)
+                        場面の ID とテストのつながり・対象ファイル・理由のコメントの ID)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
   ${T} migrate        旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (slnmix.config.json・
@@ -53,6 +47,14 @@ Usage:
 Options:
   -h, --help            ヘルプを表示
   -v, --version         バージョンを表示
+`;
+
+/** tazuna flow を打ったときの案内 (0.43.0 で開発の流れの段と承認を無くした) */
+export const FLOW_REMOVED_NOTE = `${FLOW_COMMAND} (開発の流れの段と承認) は ${TOOL_NAME} 0.43.0 で無くなりました。承認は要りません。
+  設計書が ready になれば ${PACK_COMMAND} で実装に進み、動作確認が取れた回に AI が仕様書をコードから書き直します。
+  最後のバッチの回に AI が設計書を status=done にし、done の設計書はパックに入らなくなります。
+  .tazuna/flow.json は読まなくなっただけで消していません (要らなければ消して構いません)。
+  流れは docs/WORKFLOW.md を見てください。
 `;
 
 export async function main(argv: string[]): Promise<number> {
@@ -126,8 +128,9 @@ export async function main(argv: string[]): Promise<number> {
       return docsCommand(rest);
     }
     case "flow": {
-      const { flowCommand } = await import("./commands/flow.ts");
-      return flowCommand(rest);
+      // 0.31.0〜0.42.0 の開発の流れ (段と承認)。0.43.0 で無くした。前の版の打ち方には案内だけ出す
+      for (const line of FLOW_REMOVED_NOTE.trimEnd().split("\n")) errLine(line);
+      return 0;
     }
     case "migrate": {
       const { migrateCommand } = await import("./commands/migrate.ts");

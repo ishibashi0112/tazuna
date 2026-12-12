@@ -506,6 +506,13 @@ export function loadSlnmixConfig(
         }
       }
       config.docs = parseDocsConfig(parsed["docs"], fileName, diagnostics);
+      // 0.31.0〜0.42.0 の開発の流れの厳しさ (flow.strictness)。0.43.0 で段と承認を無くしたので読まない
+      if (parsed["flow"] !== undefined) {
+        diagnostics.push({
+          severity: "warning",
+          message: `${fileName}: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。消して構いません)`,
+        });
+      }
       const schema = asString(parsed["contractSchema"]);
       if (schema !== undefined && schema.trim() !== "") {
         explicitSchema = normalizeRootRelative(schema);

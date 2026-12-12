@@ -245,6 +245,18 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
     assert.strictEqual(config.docs, undefined);
     assert.strictEqual(diagnostics.length, 1);
   });
+
+  test("0.42.0 までの flow(開発の流れの厳しさ)は読まず、使わなくなったと 1 行で知らせる", () => {
+    const { config, diagnostics } = loadSlnmixConfig(
+      ROOT,
+      fakeDeps({ "tazuna.config.json": '{ "docs": true, "flow": { "strictness": "standard" } }' }),
+    );
+    assert.ok(config.docs !== undefined);
+    assert.deepStrictEqual(
+      diagnostics.map((d) => [d.severity, d.message]),
+      [["warning", "tazuna.config.json: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。消して構いません)"]],
+    );
+  });
 });
 
 suite("slnmixConfig: target", () => {

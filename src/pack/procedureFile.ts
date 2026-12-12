@@ -49,7 +49,7 @@ import {
   renderProcedureTemplate,
 } from "./assets/procedure.ts";
 import {
-  allDocs,
+  packDocs,
   type DocsResolution,
   missingDocNotes,
   type ModeDecision,
@@ -150,8 +150,6 @@ export interface ProcedureOptions {
   layout?: ProcedureLayout | undefined;
   /** solution 構成のプロジェクトの言語(C# があれば C# の語句にする。省略時は Visual Basic) */
   languages?: readonly ProjectLanguage[] | undefined;
-  /** 開発の流れの段(手順文に「開発の流れ」の節を入れる。ID のある設計書が無ければ省略。v16) */
-  flow?: "implement" | "quick" | "adopt" | undefined;
 }
 
 /**
@@ -174,7 +172,6 @@ export function resolveProcedure(
     db: options.db === "data" ? ("data" as const) : options.db === true,
     layout: options.layout ?? DEFAULT_PROCEDURE_LAYOUT,
     languages: options.languages,
-    flow: options.flow,
   };
   if (options.explicitPath !== undefined) {
     const absolutePath = path.resolve(cwd, options.explicitPath);
@@ -232,8 +229,6 @@ export interface OutputTail {
    * <file_summary> の直後に入っているので、本文用テキストにだけ再掲する
    */
   environment?: string | undefined;
-  /** 開発の流れの <flow> ブロック(閉じタグ・末尾改行込み。v0.32.0)。パックと本文用テキストの <docs> の後に入れる */
-  flow?: string | undefined;
 }
 
 function hasProcedure(tail: OutputTail): boolean {
@@ -270,9 +265,6 @@ export function buildNotice(tail: OutputTail): string | undefined {
   const blocks: string[] = [];
   if (hasDocs) {
     blocks.push("<docs>(プロジェクト文書: 設計書 / 仕様書 / 引継ぎ書)");
-  }
-  if (tail.flow !== undefined) {
-    blocks.push("<flow>(開発の流れの今の段と、ID ごとのテスト)");
   }
   if (hasDbSchema) {
     blocks.push(`<db_schema>(テスト用 DB のテーブル定義${tail.dbSchema?.hasData === true ? "とデータの姿" : ""})`);
@@ -409,10 +401,6 @@ export function buildPromptText(
       content = appendRawBlock(content, renderTemplatesBlock(tail.docs.docs, kinds));
     }
   }
-  if (tail.flow !== undefined) {
-    header.push("続く <flow> は開発の流れの今の段と、業務ルール・場面の ID ごとのテストの対応表です(添付にも同じものがあります)。");
-    content = appendRawBlock(content, tail.flow);
-  }
   if (tail.dbSchema !== undefined) {
     header.push(
       `添付の <db_schema> にはテスト用 DB のテーブル定義${tail.dbSchema.hasData === true ? "とデータの姿" : ""}(${tail.dbSchema.relativePath})があります。`,
@@ -438,14 +426,11 @@ export function assembleOutput(body: string, tail: OutputTail): string {
     content = appendRawBlock(
       content,
       renderDocsBlock(
-        allDocs(tail.docs.docs),
+        packDocs(tail.docs.docs),
         tail.docs.transform ?? ((t) => t),
         missingDocNotes(tail.docs.docs, tail.docs.decision.mode),
       ),
     );
-  }
-  if (tail.flow !== undefined) {
-    content = appendRawBlock(content, tail.flow);
   }
   if (tail.dbSchema !== undefined) {
     content = appendRawBlock(

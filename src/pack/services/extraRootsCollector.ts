@@ -230,7 +230,8 @@ export function collectGitFiles(
     }
     const elsewhere = deps.shownElsewhere?.(relativePath);
     if (elsewhere !== undefined) {
-      skipped.push({ relativePath, reason: `${elsewhere} に入れたため <file> には入れない` });
+      // "<docs>" などのブロック名はそこに入れた旨、それ以外 (済んだ設計書) は理由そのもの
+      skipped.push({ relativePath, reason: elsewhere.startsWith("<") ? `${elsewhere} に入れたため <file> には入れない` : elsewhere });
       continue;
     }
     const ignoreSource = deps.ignoreReasonFor?.(absolutePath);

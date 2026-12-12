@@ -7,12 +7,12 @@
  * 誤って画面に貼り付けた長い文章の中の 1 文字に反応してしまうため (Vite の開発サーバーと同じ「打って Enter」)。
  */
 
-export type WatchCommand = "pack" | "copy" | "build" | "verify" | "flow" | "help";
+export type WatchCommand = "pack" | "copy" | "build" | "verify" | "help";
 
 /** 1 回の入力 (ひとかたまりで届いた行) の解釈 */
 export type WatchInput =
   | { kind: "command"; command: WatchCommand }
-  /** p / c / b / v / n / h 以外の 1 行 (キーの一覧を出す) */
+  /** p / c / b / v / h 以外の 1 行 (キーの一覧を出す) */
   | { kind: "unknown"; text: string }
   /** 複数行がまとめて届いた (画面への貼り付け。何もしない) */
   | { kind: "pasted"; lines: number }
@@ -24,7 +24,6 @@ const COMMANDS: Readonly<Record<string, WatchCommand>> = {
   c: "copy",
   b: "build",
   v: "verify",
-  n: "flow",
   h: "help",
   "?": "help",
 };
@@ -43,9 +42,9 @@ export function interpretWatchInput(lines: readonly string[]): WatchInput {
   return command === undefined ? { kind: "unknown", text } : { kind: "command", command };
 }
 
-/** 番号で選ぶ候補 (watch の p・n で、対象の設計書が決まらないとき) */
+/** 番号で選ぶ候補 (watch の p で、対象の設計書が決まらないとき) */
 export interface WatchChoice {
-  /** 名前 (設計書のファイル名から .md を除いたもの。--design / flow next に渡す) */
+  /** 名前 (設計書のファイル名から .md を除いたもの。--design に渡す) */
   name: string;
   /** 名前の後ろに添える状態 (「draft 必須 3 / 後回し 1」など。無ければ空) */
   note: string;
