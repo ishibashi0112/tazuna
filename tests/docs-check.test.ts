@@ -238,6 +238,17 @@ describe("仕様書の ID とテスト", () => {
     expect(checkDocs(input({ specText: text, refs: [] })).issues).toEqual([]);
   });
 
+  it("DB の確認 (verify.md) と手動確認だけのプロジェクトでも、ID ごとのテストを求めない (変更ごとの手順で、前からある ID には無い)", () => {
+    const verify = findIdReferences("checks/受注入力.verify.md", "# 受注入力\n\n## 1. S-1 受注を登録する\n");
+    const text = spec({ tests: ["| S-1 | 該当なし | checks/受注入力.verify.md の手順 1 |", "| R-2 | - | 手動 |"] });
+    expect(checkDocs(input({ specText: text, refs: verify })).issues).toEqual([]);
+    // 自動テストの行が 1 つでもあれば、ほかの ID も求める
+    const withTest = spec({ tests: ["| S-1 | 該当なし | checks/受注入力.verify.md の手順 1 |", "| R-2 | tests/受注入力.test.ts R-2 | |"] });
+    expect(checkDocs(input({ specText: withTest, refs: verify })).issues.map((i) => [i.code, i.message])).toEqual([
+      ["spec-untested", "R-1 を確かめるテスト・確認の項目がありません (「テスト」の章に R-1 の行を書くか、テストの名前の先頭に R-1 を付けます)"],
+    ]);
+  });
+
   it("テストの章・テストの名前が、どこにも無い ID を指していたら知らせる。設計書で話し合い中の ID は知っている ID", () => {
     const text = spec({ tests: ["| R-1 | x | |", "| R-2 | x | |", "| S-1 | x | |", "| R-5 | tests/x.test.ts | |", "| R-7 | tests/x.test.ts | |"] });
     const extraRefs = findIdReferences("tests/古い.test.ts", 'it("R-9 消した", () => {});\nit("R-9 もう一つ", () => {});\n');

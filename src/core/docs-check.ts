@@ -8,7 +8,7 @@
  * - ひな型の残り: ひな型の記入指示 (HTML コメント)・記入例 (<画面名…>)・YYYY/MM/DD
  * - 大きさ: 本文用テキストに貼れる大きさ (約 12 万文字) の 4 分の 1 を超える文書 (済んだ設計書は見ない)
  * - 仕様書の ID: 業務ルール・場面 (R-n / S-n) ごとに、確かめるテストか「テスト」の章の確認の項目があるか
- *   (テストを使っているときだけ: 「テスト」の章に ID の行があるか、ID を指すテストがあるとき)。
+ *   (自動テストを使っているときだけ: 「テスト」の章のテストの列に書いてあるか、ID を指すテストのファイルがあるとき。verify.md と手動確認だけでは求めない)。
  *   テストが指す ID・「テスト」の章の ID が業務ルール・場面の表にあるか
  * - 対象ファイル (仕様書の §13): 書いたファイルがあるか
  * - コードのコメントが指す ID (理由のコメント「' R-3: …」): 廃止の ID・どこにも無い ID
@@ -324,6 +324,12 @@ export interface SpecIds {
   targets: Array<{ path: string; line: number }>;
 }
 
+/** 「テスト」の章の行のテストの列に自動テストが書いてあるか (空・「-」・「該当なし」・「なし」は無い) */
+const hasAutomatedTest = (cell: string | undefined): boolean => {
+  const text = (cell ?? "").replace(/[`*]/g, "").trim();
+  return text !== "" && text !== "-" && !/^(?:該当なし|なし)/.test(text);
+};
+
 /** 対象ファイルの列のパスをそろえる (`…` を外し、先頭の ./ と区切りの \ をそろえる) */
 const normalizeTarget = (cell: string): string =>
   cell
@@ -412,10 +418,12 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
   const designIds = new Set(designs.flatMap((d) => d.items.map((i) => i.id)));
   const designExampleIds = new Set(designs.flatMap((d) => d.examples.map((e) => e.id)));
   const referenced = new Set(input.refs.map((r) => r.id));
+  const testReferenced = new Set(input.refs.filter((r) => r.kind === "test").map((r) => r.id));
   for (const spec of specs) {
     const testRows = new Map(spec.tests.map((t) => [t.id, t]));
-    // テストを使っていない仕様書 (自動テストの無いプロジェクト) では、ID ごとのテストを求めない
-    const usesTests = spec.tests.length > 0 || spec.items.some((row) => referenced.has(row.id));
+    // 自動テストを使っていない仕様書では、ID ごとのテストを求めない。DB の確認 (verify.md) と手動確認だけの行は
+    // 変更ごとに書くもので、前からある業務ルール・場面にまで求めると知らせが ID の数だけ並ぶ (VB.NET の AI 役で 16 件)
+    const usesTests = spec.tests.some((t) => hasAutomatedTest(t.cells[0])) || spec.items.some((row) => testReferenced.has(row.id));
     for (const row of usesTests ? spec.items : []) {
       if (row.retired) continue;
       const testRow = testRows.get(row.id);

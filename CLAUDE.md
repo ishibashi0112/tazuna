@@ -520,7 +520,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   純粋。**すべて知らせるだけ** (warning。終了コードは 0、docs/ 連携が無いときだけ 1)): 仕様書・引継ぎ書・決まり (RULES.md) の章
   (ひな型の `## ` の見出し。missing-chapter / empty-chapter。「該当なし」は空でない)、記入指示 (template-comment)・記入例 (placeholder)、
   大きさ (too-large)、仕様書の ID (core/id-table.ts で表の最初の列が R-n / S-n / `R-1 例2` の行を読む) ごとにテストか「テスト」の章の行
-  (spec-untested。テストを使っている仕様書だけ)、どこにも無い ID を指すテスト・テストの章の行 (unknown-ref / spec-test-unknown)、
+  (spec-untested。自動テストを使っている仕様書だけ: 「テスト」の章のテストの列か、ID を指すテストのファイル。verify.md と手動確認だけなら求めない)、どこにも無い ID を指すテスト・テストの章の行 (unknown-ref / spec-test-unknown)、
   対象ファイル (§13) が無い (missing-target。existsInRoot は lstat だけ)、理由のコメントが廃止・無い ID を指す (comment-retired /
   comment-unknown。設計書にも仕様書にも ID が無いリポジトリでは見ない)。ID を指すテスト (core/id-refs.ts の findIdReferences) は git の一覧の
   isTestPath と `*.verify.md` から、`S-3` / `S3_` の形と直後の `例2` を読む (0.32.0〜の flow-tests.ts から名前を拾う部分だけを残した)。
@@ -549,7 +549,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   `cov=<動いた>/<実行される行>`・`nocov=<測っていない言語のファイル数>`。ツールの実際の出力は tests/fixtures/coverage/ (JaCoCo は書式の
   説明から作ったもの。.NET Framework の VB は未確認)。テストは tests/coverage.test.ts
   ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
-  記録は /mnt/project-files/source-as-truth-eval/)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
+  記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
+  既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
   突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
