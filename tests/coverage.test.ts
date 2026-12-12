@@ -1,5 +1,5 @@
 /**
- * 開発の流れの段階 3c (v0.38.0): 変えた行がテストで動いたか。カバレッジのファイルの読み方 (実際のツールの出力:
+ * 変えた行がテストで動いたか (v0.38.0)。カバレッジのファイルの読み方 (実際のツールの出力:
  * node --test の lcov・vitest の lcov と Clover・coverage.py の Cobertura と lcov・coverlet の VB の Cobertura・Go の coverprofile。
  * JaCoCo は書式の説明から作った見本)、リポジトリのファイルへの結びつけ、変えた行との突き合わせ、verify の記録・印・コミットの記録
  */
@@ -20,7 +20,6 @@ import {
   type CoverageRecord,
   type ParsedCoverage,
 } from "../src/core/coverage.ts";
-import { buildFlowReportSection, type FlowVerifyRecord } from "../src/core/flow-results.ts";
 import { parseVerifyConfig } from "../src/core/verify-config.ts";
 import { uncoveredFlags } from "../src/core/verify-flags.ts";
 import { buildReportMarkdown, verifiedTrailer, type VerifyRecord } from "../src/core/verify-report.ts";
@@ -266,7 +265,7 @@ describe("記録・レポート・コミットの記録", () => {
     expect(verifiedTrailer({ kind: "matched", record: record(), files, extra: 0 })).toMatch(/^Tazuna-Verified: test=ok files=/);
   });
 
-  it("レポートに「変えた行とテスト」の節と、開発の流れの実装の段に 1 行 (coverage が無ければ未計測)", () => {
+  it("レポートに「変えた行とテスト」の節 (coverage が無ければ出さない)", () => {
     const md = buildReportMarkdown(record({ coverage }));
     expect(md).toContain("テスト: 変えた行のうちテストで動いた行 3 / 4 (動かなかった 1 行、測っていない言語のファイル 1)");
     expect(md).toContain("## 変えた行とテスト");
@@ -274,21 +273,9 @@ describe("記録・レポート・コミットの記録", () => {
     expect(md).toContain("| Form1.vb | 2 | - | - | 測っていない言語 |");
     expect(md).toContain("読んだカバレッジ: coverage/lcov.info (単体テスト、lcov、3 ファイル)");
     expect(buildReportMarkdown(record())).not.toContain("## 変えた行とテスト");
-    const flow = {
-      expectedRed: false,
-      unexpected: { count: 0, names: [] },
-      codeChanged: [],
-      designs: [
-        { design: "docs/design/受注.md", stage: "implement", premise: "p".repeat(64), tests: "t".repeat(64), premiseApproval: null, testsApproval: null, changedFiles: [], reapproval: false, rows: [] },
-      ],
-    } as unknown as FlowVerifyRecord;
-    expect(buildFlowReportSection(flow, (s) => s).join("\n")).toContain("変えた行がテストで動いたか: 未計測 (PC ごとの設定の verify の手順に coverage がありません)");
-    expect(buildFlowReportSection(flow, (s) => s, describeCoverage(coverage)).join("\n")).toContain(
-      "変えた行がテストで動いたか: 変えた行のうちテストで動いた行 3 / 4 (動かなかった 1 行、測っていない言語のファイル 1) (この検証の変更全体)",
-    );
   });
 
-  it("記録の coverage の形が違えば外す (数を読む flow next とコミットの記録のため)", () => {
+  it("記録の coverage の形が違えば外す (数を読むコミットの記録のため)", () => {
     const raw = JSON.parse(JSON.stringify(record({ coverage }))) as Record<string, unknown>;
     expect(validateRecord(raw, raw["id"] as string)?.coverage).toEqual(coverage);
     const broken = { ...raw, coverage: { ...coverage, files: [{ ...coverage.files[0], covered: 9 }] } };

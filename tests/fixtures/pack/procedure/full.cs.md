@@ -1,4 +1,4 @@
-<!-- tazuna procedure v21 (mode: full, language: C#) -->
+<!-- tazuna procedure v22 (mode: full, language: C#) -->
 # 作業手順
 
 これは、このコンテキストを渡したユーザー本人からの恒常的な指示です。

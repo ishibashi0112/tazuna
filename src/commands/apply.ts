@@ -54,29 +54,15 @@ import {
 import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { commitPending, lookupPendingCommit, shortSha, type PendingLookup } from "./commit-apply.ts";
-import { premiseChangesIn, readFlowSettings, resolveGate, type GateTarget } from "./flow.ts";
-import { describeBlockingDocs, findAppliedDocs, noteAppliedDocs } from "./docs.ts";
+import { noteAppliedDocs } from "./docs.ts";
 import {
-  buildCheckReport,
   checkComments,
   COMMENT_FIXES,
   describeCommentIssues,
   type CommentFile,
 } from "../core/comment-check.ts";
 import { maskCredentials } from "../core/mask.ts";
-import {
-  buildFlowSettingsReport,
-  buildStageReport,
-  blocksOutside,
-  checkStage,
-  describeStageCheck,
-  flowSettingsChanged,
-  isStageClean,
-  STAGE_LABELS,
-  type ApplyFlowRecord,
-} from "../core/flow-gate.ts";
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
-import { CONFIG_FILE_NAMES } from "../pack/slnmixConfig.ts";
 import { formatVbprojPlan, planVbprojRegistrations, type VbprojPlan } from "./vbproj-register.ts";
 
 /** このファイルは書き込み対象か (適用済みのみのファイルは書き込み不要なので含めない) */
@@ -326,24 +312,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     out("");
   }
 
-  // 開発の流れ (業務ルール・場面の ID のある設計書があるときだけ): 今の段で changes.md に含めてよいファイルか。
-  // 厳しさが標準なら外れたものがあれば何も当てない (記録なら当てて、履歴とコミットに残す)
-  let gate: GateTarget | null = null;
-  try {
-    gate = resolveGate(root);
-  } catch (e) {
-    err(`${TOOL_NAME}: 開発の流れの段を読めませんでした (${e instanceof Error ? e.message : String(e)})。段の検査をせずに続けます`);
-  }
-  if (gate !== null) {
-    for (const note of gate.notes) err(`${TOOL_NAME}: ${note}`);
-    const pre = checkStage({ stage: gate.stage, paths: changeSet.files.map((f) => f.path), docs: gate.docs });
-    if (gate.stage !== "quick" && pre.outside.length > 0 && blocksOutside(gate.settings.strictness)) {
-      err(`${TOOL_NAME}: 開発の流れの「${STAGE_LABELS[gate.stage]}」の段では出せない変更が入っています。何も書き込んでいません。\n`);
-      await emitReport(buildStageReport({ stage: gate.stage, design: gate.design?.entry.relativePath ?? null, check: pre }));
-      return done("failed", 1);
-    }
-  }
-
   // 同じ changes.md を以前に適用していないか (取り違え・二重実行の検出・§6.1)。
   // 旧形式の履歴は保存済みの changes.md 原本をパースして指紋を算出する
   const fingerprint = changeSetFingerprint(changeSet);
@@ -474,81 +442,12 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     );
     return done("failed", 1);
   }
-  // 開発の流れ: 設定の flow (厳しさ) は changes.md では変えさせない。前提 (業務ルール・場面) の変更は文書だけで
-  let flowRecord: ApplyFlowRecord | undefined;
-  let stageLines: string[] = [];
-  if (gate !== null) {
-    const textOf = decodeText;
-    const configChange = applicable.find((o) => CONFIG_FILE_NAMES.some((name) => name.toLowerCase() === o.change.path.toLowerCase()));
-    if (
-      configChange !== undefined &&
-      flowSettingsChanged(textOf(states.get(configChange.change.path)?.bytes), configChange.change.op === "delete" ? null : textOf(configChange.afterBytes))
-    ) {
-      err(`${TOOL_NAME}: changes.md が ${configChange.change.path} の flow (開発の流れの厳しさ) を変えようとしています。何も書き込んでいません。\n`);
-      await emitReport(buildFlowSettingsReport(configChange.change.path));
-      return done("failed", 1);
-    }
-    const designDir = `${gate.lookup.docs.config.design.replace(/\/+$/, "")}/`.toLowerCase();
-    const premiseChanges = premiseChangesIn(
-      gate,
-      applicable.map((o) => {
-        const lower = o.change.path.toLowerCase();
-        return {
-          path: o.change.path,
-          after: o.change.op === "delete" ? null : textOf(o.afterBytes),
-          isDesign: lower.startsWith(designDir) && !lower.slice(designDir.length).includes("/") && lower.endsWith(".md"),
-        };
-      }),
-    );
-    const check = checkStage({
-      stage: gate.stage,
-      paths: applicable.map((o) => o.change.path),
-      docs: gate.docs,
-      premiseChanges,
-    });
-    if (gate.stage !== "quick" && !isStageClean(check) && blocksOutside(gate.settings.strictness)) {
-      err(`${TOOL_NAME}: 開発の流れの「${STAGE_LABELS[gate.stage]}」の段では出せない変更が入っています。何も書き込んでいません。\n`);
-      await emitReport(buildStageReport({ stage: gate.stage, design: gate.design?.entry.relativePath ?? null, check }));
-      return done("failed", 1);
-    }
-    const design = gate.design?.entry.relativePath ?? null;
-    flowRecord = { stage: gate.stage, design, outside: [...check.outside, ...check.mixedPremise].map((o) => o.path) };
-    stageLines = describeStageCheck({ stage: gate.stage, design, strictness: gate.settings.strictness, check });
-  }
-  // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0)。
-  // 厳しさが厳格なら、この changes.md が書く文書の検査の指摘とあわせて、当てずに AI に貼るレポートを返す
-  const strictness = gate?.settings.strictness ?? readFlowSettings(root).settings.strictness;
+  // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0)。知らせるだけ
   const commentIssues = checkComments(commentFilesOf(applicable, states));
   const commentLines =
     commentIssues.length === 0 ? [] : ["コメントの検査 (changes.md が足した・変えた行):", ...describeCommentIssues(commentIssues, maskLine)];
   if (commentIssues.length > 0) {
     for (const kind of [...new Set(commentIssues.map((i) => i.kind))]) commentLines.push(`  → ${COMMENT_FIXES[kind]}`);
-  }
-  if (strictness === "strict") {
-    let blockingDocs: string[] = [];
-    try {
-      const overlay = new Map(applicable.map((o) => [o.change.path, o.change.op === "delete" ? null : (o.afterBytes ?? null)] as const));
-      const found = findAppliedDocs(root, applicable.map((o) => o.change.path), changeSet.header, gate?.stage ?? null, overlay);
-      if (found !== null) blockingDocs = describeBlockingDocs(found);
-    } catch (e) {
-      err(`${TOOL_NAME}: 文書の検査ができませんでした (${e instanceof Error ? e.message : String(e)})。文書の検査をせずに続けます`);
-    }
-    if (commentIssues.length > 0 || blockingDocs.length > 0) {
-      const what = commentIssues.length > 0 && blockingDocs.length > 0 ? "コメントと文書" : commentIssues.length > 0 ? "コメント" : "文書";
-      if (values["dry-run"]) {
-        stageLines = [...stageLines, `${what}の検査に指摘があるため、厳しさが「厳格」の実際の適用では止まります:`, ...commentLines, ...blockingDocs.map((l) => `  ${maskLine(l)}`)];
-      } else {
-        err(`${TOOL_NAME}: ${what}の検査に指摘があります (厳しさ: 厳格)。何も書き込んでいません。\n`);
-        for (const line of commentLines) err(line);
-        if (blockingDocs.length > 0) err("文書の検査 (changes.md が書いた文書):");
-        for (const line of blockingDocs) err(`  ${maskLine(line)}`);
-        err("");
-        await emitReport(buildCheckReport({ comments: commentIssues, docs: blockingDocs, usesIds: gate !== null }, maskLine));
-        return done("failed", 1);
-      }
-    }
-  } else if (commentLines.length > 0) {
-    commentLines.push(`  (当てる前に止めて AI に直させるには、tazuna.config.json の flow.strictness を "strict" (厳格) にします)`);
   }
   // 適用済みの changes.md で、なお書き込みが発生する = 二重適用のおそれ。--force なしでは止める
   if (previousNote !== null) {
@@ -591,8 +490,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     printPreview(applicable);
     printExtras();
     printCommitPlan();
-    for (const line of stageLines) out(line);
-    if (strictness !== "strict") for (const line of commentLines) out(line);
+    for (const line of commentLines) out(line);
     printAlreadyApplied(plan.outcomes);
     const dryRunNote = buildBlankInsensitiveNote(plan.outcomes);
     if (dryRunNote !== null) out(dryRunNote);
@@ -619,7 +517,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     out(`  (検証失敗 ${plan.failures.length} 件は --partial によりスキップ)`);
   }
   printCommitPlan();
-  for (const line of stageLines) out(line);
   const dirty = await gitDirtyFiles(root);
   if (dirty !== null && dirty.length > 0) {
     out(`警告: Git 作業ツリーに未コミットの変更が ${dirty.length} 件あります`);
@@ -645,7 +542,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     if (r.kind === "committed") {
       out(`前回の適用 (${p.label}) をコミットしました: ${shortSha(r.sha)} ${p.subject}`);
       if (p.verified !== null) out(`  ${p.verified}`);
-      if (p.flow !== null) out(`  ${p.flow}`);
     } else if (r.kind === "nothing") {
       out(`前回の適用 (${p.label}) のファイルには変更が無いため、コミットしませんでした`);
     } else if (r.kind === "not-repo") {
@@ -738,7 +634,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     source,
     changesFingerprint: fingerprint,
     ...(gitHead !== undefined ? { gitHead } : {}),
-    ...(flowRecord !== undefined ? { flow: flowRecord } : {}),
     files: entries,
   };
   finishHistory(root, id, manifest, after);
@@ -763,15 +658,9 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   const sjisNote = buildSjisFoldNote(plan.outcomes, true);
   if (sjisNote !== null) out(sjisNote);
   for (const line of commentLines) out(line);
-  // 文書の検査: この changes.md が書いた文書の指摘と、quick の変更で仕様書の対象ファイルを変えたこと (止めない)
+  // 文書の検査: この changes.md が書いた文書と、書いたコードのコメントが指す ID の指摘 (止めない)
   try {
-    const notes = noteAppliedDocs(
-      root,
-      applicable.map((o) => o.change.path),
-      changeSet.header,
-      gate?.stage ?? null,
-    );
-    for (const line of notes) out(line);
+    for (const line of noteAppliedDocs(root, applicable.map((o) => o.change.path))) out(line);
   } catch {
     // 検査できなくても適用の結果は変えない
   }

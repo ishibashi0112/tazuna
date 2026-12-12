@@ -1,19 +1,16 @@
 /**
- * 開発の流れの段階 3b (v0.37.0): コードのコメントの検査 (変更の経緯・コメントアウトしたコード・Designer の手書き)、
- * 厳しさ「厳格」(当てる前のコメントと文書の検査・段を進める承認)、理由のコメントの ID (docs check)、verify の
- * 足したコメントの数
+ * コードのコメントの検査 (v0.37.0。変更の経緯・コメントアウトしたコード・Designer の手書き)、理由のコメントの ID
+ * (docs check)、verify の足したコメントの数。0.43.0 で厳しさ「厳格」を無くし、当てた後に知らせるだけにした
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
 import { docsCommand } from "../src/commands/docs.ts";
-import { runFlowNext } from "../src/commands/flow.ts";
 import {
   addedLineIndexes,
-  buildCheckReport,
   checkComments,
   commentedCodeReason,
   commentStats,
@@ -24,8 +21,6 @@ import {
   type CommentLanguage,
 } from "../src/core/comment-check.ts";
 import { checkDocs } from "../src/core/docs-check.ts";
-import { parseFlowSettings } from "../src/core/flow-gate.ts";
-import { parsePremise } from "../src/core/flow.ts";
 import { buildReportMarkdown, RECORD_FORMAT, type VerifyRecord } from "../src/core/verify-report.ts";
 import { validateRecord } from "../src/infra/verify.ts";
 
@@ -240,21 +235,6 @@ describe("足した・変えた行だけを見る (checkComments)", () => {
   });
 });
 
-describe("厳格のレポート (buildCheckReport)", () => {
-  it("コメントの指摘・直し方・文書の指摘。行は伏せて載せる", () => {
-    const issues = checkComments([{ path: "a.ts", before: null, after: ['// const password = "Zx9!kQ2#mLp7"; 2024/01/05 修正'] }]);
-    const mask = (t: string): string => t.replace(/"[^"]*"/g, '"[MASKED]"');
-    const report = buildCheckReport({ comments: issues, docs: ['- docs/spec/a.md: "秘密" の行'] }, mask);
-    expect(report).toContain("## tazuna の適用結果: コメントと文書の検査で止めました (何も書き込んでいません)");
-    expect(report).toContain("- a.ts 1 行目 (変更の経緯。");
-    expect(report).toContain('// const password = "[MASKED]"; 2024/01/05 修正');
-    expect(report).not.toContain("Zx9!kQ2#mLp7");
-    expect(report).toContain("変更の経緯 (日付・担当者・追加 / 修正の印) はコメントに書かず、CHANGES の概要に書きます");
-    expect(report).toContain('- docs/spec/a.md: "[MASKED]" の行');
-    expect(buildCheckReport({ comments: [], docs: ["- x"] }, mask)).toContain("文書の検査で止めました");
-  });
-});
-
 describe("理由のコメントの ID (findCommentIdRefs と docs check)", () => {
   it("コメントの中の R-n / S-n だけ。「R-3: 」で始まる書き方を見分ける", () => {
     const refs = findCommentIdRefs("a.vb", ['s = "R-1"', "x = 1 ' R-3: 締めた月は直せない", "' S-2 の画面から呼ぶ (R-10.5 は版数)"]);
@@ -280,7 +260,7 @@ describe("理由のコメントの ID (findCommentIdRefs と docs check)", () =>
     const comments = [
       ...findCommentIdRefs("src/a.vb", ["' R-1: 締めた月は直せない", "' R-2: 上限は 99", "' R-9: 書き違い", "' S-5 の続き"]),
     ];
-    const result = checkDocs({ docs: [{ kind: "spec", path: "docs/spec/a.md", content: SPEC }], templates: {}, designs: [], refs: [], exists: () => true, comments });
+    const result = checkDocs({ docs: [{ kind: "spec", path: "docs/spec/a.md", content: SPEC }], templates: {}, refs: [], exists: () => true, comments });
     const found = result.issues.filter((i) => i.code.startsWith("comment-")).map((i) => [i.code, i.path, i.line]);
     expect(found).toEqual([
       ["comment-retired", "src/a.vb", 2],
@@ -290,22 +270,17 @@ describe("理由のコメントの ID (findCommentIdRefs と docs check)", () =>
 
   it("ID を使っていないリポジトリでは見ない (別の決まりの R-1 かもしれない)", () => {
     const comments = findCommentIdRefs("src/a.vb", ["' R-9: 要件番号"]);
-    const result = checkDocs({ docs: [], templates: {}, designs: [], refs: [], exists: () => true, comments });
+    const result = checkDocs({ docs: [], templates: {}, refs: [], exists: () => true, comments });
     expect(result.issues).toEqual([]);
   });
 
   it("設計書の廃止も見る", () => {
-    const design = parsePremise(doc("| ID | ルール | 確かめ方 |", "|---|---|---|", "| R-1 | 廃止 (締めた月) | 自動 |", "| R-2 | 上限 | 自動 |"));
+    const design = doc("| ID | ルール |", "|---|---|", "| R-1 | 廃止 (締めた月) |", "| R-2 | 上限 |");
     const comments = findCommentIdRefs("src/a.ts", ["// R-1: 締めた月"]);
-    const result = checkDocs({ docs: [], templates: {}, designs: [{ path: "docs/design/a.md", stage: "implement", premise: design }], refs: [], exists: () => true, comments });
-    expect(result.issues.filter((i) => i.code === "comment-retired").map((i) => i.design)).toEqual(["docs/design/a.md"]);
-  });
-});
-
-describe("厳しさの設定", () => {
-  it("strict / 厳格 を読む", () => {
-    expect(parseFlowSettings({ strictness: "strict" })).toEqual({ settings: { strictness: "strict" }, message: null });
-    expect(parseFlowSettings({ strictness: "厳格" }).settings.strictness).toBe("strict");
+    const result = checkDocs({ docs: [{ kind: "design", path: "docs/design/a.md", content: design }], templates: {}, refs: [], exists: () => true, comments });
+    expect(result.issues.filter((i) => i.code === "comment-retired").map((i) => i.message)).toEqual([
+      expect.stringContaining("(docs/design/a.md)"),
+    ]);
   });
 });
 
@@ -392,7 +367,7 @@ describe("当てるときの検査", () => {
     "",
   ];
 
-  it("記録 (既定): 当てて、コメントの指摘を行番号つきで知らせる", async () => {
+  it("当てて、コメントの指摘を行番号つきで知らせる (止めない)", async () => {
     const root = project({});
     expect(await applyCommand([changes(historyChange()), "--root", root, "--yes"])).toBe(0);
     expect(readFileSync(join(root, "src", "order.ts"), "utf8")).toContain("q + 500");
@@ -400,46 +375,10 @@ describe("当てるときの検査", () => {
     expect(shown).toContain("コメントの検査 (changes.md が足した・変えた行):");
     expect(shown).toContain("src/order.ts 2 行目 (変更の経緯): // 2026/11/29 tanaka: 送料を追加");
     expect(shown).toContain("src/order.ts 3 行目 (コメントアウトしたコード): // return q;");
-    expect(shown).toContain('flow.strictness を "strict" (厳格) にします');
+    expect(shown).not.toContain("strictness");
   });
 
-  it("厳格: 当てずに、コメントだけ直して出し直す依頼のレポートを返す。dry-run は止まることを知らせる", async () => {
-    const root = project({ flow: { strictness: "strict" } });
-    const file = changes(historyChange());
-    expect(await applyCommand([file, "--root", root, "--yes", "--dry-run"])).toBe(0);
-    expect(output.join("")).toContain("コメントの検査に指摘があるため、厳しさが「厳格」の実際の適用では止まります");
-    output = [];
-    expect(await applyCommand([file, "--root", root, "--yes"])).toBe(1);
-    expect(readFileSync(join(root, "src", "order.ts"), "utf8")).not.toContain("500");
-    const shown = output.join("");
-    expect(shown).toContain("コメントの検査に指摘があります (厳しさ: 厳格)。何も書き込んでいません");
-    expect(shown).toContain("## tazuna の適用結果: コメントの検査で止めました (何も書き込んでいません)");
-    expect(shown).toContain("コメントだけを直して、同じ変更の changes.md を最初から出し直してください");
-    expect(existsSync(join(root, ".tazuna", "history"))).toBe(false);
-
-    // コメントを直した changes.md は当たる
-    output = [];
-    const fixed = changes(["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-1: 送料は 1 件ごとに足す", "  return q + 500;", ">>>>>>> REPLACE", ""]);
-    expect(await applyCommand([fixed, "--root", root, "--yes"])).toBe(0);
-    expect(output.join("")).not.toContain("コメントの検査");
-  });
-
-  it("厳格: 書く前の中身で文書を検査する (作る仕様書の章の不足・無い ID で始まる理由のコメント)", async () => {
-    const spec = doc("# 受注 仕様書", "", "## 7. 業務ルール・制約", "", "| ID | ルール | 根拠 |", "|---|---|---|", "| R-1 | 送料は 1 件ごと | 設計書 |", "");
-    const root = project({ docs: true, flow: { strictness: "strict" } });
-    const file = changes(
-      ["### FILE: docs/spec/受注.md (create)", "<<<<<<< CONTENT", ...spec.split("\n"), ">>>>>>> END", ""],
-      ["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-9: 送料は 1 件ごと", "  return q + 500;", ">>>>>>> REPLACE", ""],
-    );
-    expect(await applyCommand([file, "--root", root, "--yes"])).toBe(1);
-    const shown = output.join("");
-    expect(shown).toContain("## tazuna の適用結果: 文書の検査で止めました");
-    expect(shown).toMatch(/- docs\/spec\/受注\.md: .*(章|見出し)/);
-    expect(shown).toContain("- src/order.ts 2 行目: コメントが指す R-9 は、設計書にも仕様書にもありません");
-    expect(existsSync(join(root, "docs", "spec", "受注.md"))).toBe(false);
-  });
-
-  it("標準・記録: 書いたコードのコメントが無い ID を指せば、当てた後に知らせる", async () => {
+  it("書いたコードのコメントが無い ID を指せば、当てた後に知らせる", async () => {
     const spec = doc("# 受注 仕様書", "", "| ID | ルール | 根拠 |", "|---|---|---|", "| R-1 | 送料は 1 件ごと | 設計書 |", "");
     const root = project({ docs: true }, { "docs/spec/受注.md": spec });
     const file = changes(["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-9: 送料", "  return q + 500;", ">>>>>>> REPLACE", ""]);
@@ -469,50 +408,3 @@ describe("当てるときの検査", () => {
   });
 });
 
-describe.skipIf(!hasGit)("厳格の承認 (flow next)", () => {
-  let savedXdg: string | undefined;
-  beforeEach(() => {
-    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    savedXdg = process.env["XDG_CONFIG_HOME"];
-    process.env["XDG_CONFIG_HOME"] = mkdtempSync(join(tmpdir(), "tazuna-comment-config-"));
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    if (savedXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
-    else process.env["XDG_CONFIG_HOME"] = savedXdg;
-  });
-
-  function project(strictness: string, status = "ready blocking=0"): string {
-    const root = mkdtempSync(join(tmpdir(), "tazuna-comment-flow-"));
-    writeFileSync(join(root, "tazuna.config.json"), JSON.stringify({ kind: "generic", docs: true, flow: { strictness } }));
-    mkdirSync(join(root, "docs", "design"), { recursive: true });
-    writeFileSync(
-      join(root, "docs", "design", "受注.md"),
-      doc(
-        `<!-- slnmix design: status=${status} deferred=0 -->`,
-        "# 受注 設計書",
-        "",
-        "| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |",
-        "|---|---|---|---|---|---|",
-        "| S-1 | 受注を登録する | 得意先がある | 保存 | 一覧に出る | 手動 |",
-        "| S-2 | 受注を消す | 受注がある | 削除 | 一覧から消える | |",
-        "",
-      ),
-    );
-    mkdirSync(join(root, ".tazuna"));
-    spawnSync("git", ["init", "-q", "."], { cwd: root });
-    return root;
-  }
-  const yes = { confirm: async () => true, now: new Date("2026-11-29T06:00:00Z") };
-
-  it("確かめ方の決まっていない行 (!) は、記録・標準なら承認でき、厳格なら承認しない", async () => {
-    expect(await runFlowNext(project("record"), undefined, yes)).toMatchObject({ kind: "approved", what: "premise" });
-    expect(await runFlowNext(project("strict"), undefined, yes)).toMatchObject({ kind: "error" });
-  });
-
-  it("厳格: 必須の確認事項が残る draft の設計書は承認しない", async () => {
-    const root = project("strict", "draft blocking=1");
-    expect(await runFlowNext(root, undefined, yes)).toMatchObject({ kind: "error" });
-  });
-});

@@ -20,9 +20,8 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | `npx tazuna pack` | パックと本文用テキストを作る (モード・依頼文は自動)。貼るものがクリップボードに入る |
 | `npx tazuna pack --task "依頼文"` | 依頼文を自分で指定する |
 | `npx tazuna pack --design 画面名` | その設計書を新規作成・継続する design モード |
-| `npx tazuna pack --mode design --design 画面名` | どの段の設計書でも、業務ルール・場面を足す・変える design モード |
-| `npx tazuna pack --quick --task "…"` | 段を分けない小さな変更 (テストとコードを 1 つの changes.md で) |
-| `npx tazuna pack --adopt 画面名` | すでにある設計書・画面を開発の流れに入れる (区分つき) |
+| `npx tazuna pack --mode design --design 画面名` | 済んだ (done) 設計書も開き直して、仕様を足す・変える design モード |
+| `npx tazuna pack --mode full --task "…"` | 設計書を書かない小さな変更 |
 | `npx tazuna pack --mode plan` | 方針だけを先に出させる |
 | `npx tazuna pack --no-clip` | クリップボードに入れない |
 
@@ -30,7 +29,7 @@ description: tazuna と tazuna-db のコマンドの一覧。
 
 | コマンド | すること |
 |---|---|
-| `npx tazuna watch` | 起動したままにすると、届いた changes.md を確認なしで当て続ける。画面で `p` `c` `b` `v` `n` `h` + Enter |
+| `npx tazuna watch` | 起動したままにすると、届いた changes.md を確認なしで当て続ける。画面で `p` `c` `b` `v` `h` + Enter |
 | `npx tazuna` | ダウンロードフォルダ (またはリポジトリ直下) の changes.md を当てる |
 | `npx tazuna --clip` | クリップボードの changes.md を当てる |
 | `npx tazuna --dry-run` | 当てずに、当てたらどうなるかだけを見る |
@@ -47,15 +46,14 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | `npx tazuna verify` | PC ごとの設定のビルド・テストを順に走らせ、人が見る行に印を付け、レポートに残す |
 | `npx tazuna verify --dry-run` | 走らせる手順と、確かめる定義の変更だけを表示する |
 
-## 開発の流れ
+## 文書
 
 | コマンド | すること |
 |---|---|
-| `npx tazuna flow` | 設計書ごとの段 (前提 / テスト / 実装 / 記録 / 完了)・承認の状態・ID ごとのテストを見る |
-| `npx tazuna flow next` | 前提・テストの対応表・テストの結果・仕様書への記録を見て承認し、次の段に進める |
-| `npx tazuna flow back` | 承認を取り消して 1 つ前の段に戻す (完了 → 記録 → 実装 → テスト → 前提) |
-| `npx tazuna flow adopt` | 途中から入れるときの、今の状態と勧める順 |
-| `npx tazuna docs check` | `docs/` の文書を検査する (ひな型の章・記入指示の残り・仕様書の ID とテスト・対象ファイル) |
+| `npx tazuna docs check` | `docs/` の文書を検査して知らせる (ひな型の章・記入指示の残り・仕様書の ID とテスト・対象ファイル・理由のコメントの ID)。止めない |
+
+0.42.0 までの `npx tazuna flow` (`flow next` / `flow back` / `flow adopt`) は 0.43.0 で無くなりました。打つと、無くなったと
+1 行出すだけです ([今あるプロジェクトで使う](/flow/adopt/))。
 
 ## テスト用 DB (tazuna-db)
 

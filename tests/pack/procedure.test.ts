@@ -16,7 +16,6 @@ import {
   DB_SECTIONS,
   DB_SECTIONS_WITH_DATA,
   DOCS_SECTIONS,
-  FLOW_SECTIONS,
   isProcedureMode,
   LAYOUT_TEXT,
   MODE_SECTIONS,
@@ -161,9 +160,7 @@ suite("procedure: スナップショット", () => {
     // v5 のスナップショットはこの版数置換だけで v6 に更新した。v6 で足したものは
     // すべて {{TEST_SECTIONS}} の中にあり、テストなしでは空文字になる。
     // v7(layout)も solution 構成では版数の行だけが変わる。
-    // v16 の tests モード(開発の流れのテストの段)はテストを書くモード、v18 の record モード(記録の段)は
-    // 仕様書のテストの章を書くモードなので除く
-    for (const mode of PROCEDURE_MODES.filter((m) => m !== "tests" && m !== "record")) {
+    for (const mode of PROCEDURE_MODES) {
       const plain = renderBuiltinProcedure(mode);
       assert.ok(plain.startsWith(`<!-- tazuna procedure v${PROCEDURE_VERSION} (mode: `));
       assert.ok(!plain.includes("テスト"), `${mode}: テストなしの本文にテストの記述がある`);
@@ -308,49 +305,51 @@ suite("procedure: 描画", () => {
     }
   });
 
-  test("テンプレートには {{MODE}} / {{MODE_SECTIONS}} / {{DOCS_SECTIONS}} / {{TEST_SECTIONS}} / {{DB_SECTIONS}} / {{FLOW_SECTIONS}} が 1 回ずつあり、docs → テスト → DB → 開発の流れの順で末尾", () => {
+  test("テンプレートには {{MODE}} / {{MODE_SECTIONS}} / {{DOCS_SECTIONS}} / {{TEST_SECTIONS}} / {{DB_SECTIONS}} が 1 回ずつあり、docs → テスト → DB の順で末尾", () => {
     assert.strictEqual(PROCEDURE_TEMPLATE.split("{{MODE}}").length, 2);
     assert.strictEqual(PROCEDURE_TEMPLATE.split("{{MODE_SECTIONS}}").length, 2);
     assert.strictEqual(PROCEDURE_TEMPLATE.split("{{DOCS_SECTIONS}}").length, 2);
     assert.strictEqual(PROCEDURE_TEMPLATE.split("{{TEST_SECTIONS}}").length, 2);
     assert.strictEqual(PROCEDURE_TEMPLATE.split("{{DB_SECTIONS}}").length, 2);
-    assert.strictEqual(PROCEDURE_TEMPLATE.split("{{FLOW_SECTIONS}}").length, 2);
-    assert.ok(PROCEDURE_TEMPLATE.endsWith("{{DOCS_SECTIONS}}{{TEST_SECTIONS}}{{DB_SECTIONS}}{{FLOW_SECTIONS}}"));
+    assert.ok(!PROCEDURE_TEMPLATE.includes("{{FLOW_SECTIONS}}"));
+    assert.ok(PROCEDURE_TEMPLATE.endsWith("{{DOCS_SECTIONS}}{{TEST_SECTIONS}}{{DB_SECTIONS}}"));
   });
 
-  test("開発の流れ(v16): 段の節は末尾に足すだけで、指定がなければ本文は変わらない", () => {
-    for (const mode of PROCEDURE_MODES) {
-      const plain = renderBuiltinProcedure(mode, { docs: true, tests: true, db: true });
-      assert.strictEqual(renderBuiltinProcedure(mode, { docs: true, tests: true, db: true, flow: "implement" }), plain + FLOW_SECTIONS.implement);
-      assert.strictEqual(renderBuiltinProcedure(mode, { docs: true, tests: true, db: true, flow: "quick" }), plain + FLOW_SECTIONS.quick);
-      assert.ok(!plain.includes("## 開発の流れ"));
-    }
-    // 実装の段: 承認済みのテスト・手順を変えず、食い違いは変更を出さずに知らせる
-    for (const phrase of ["承認済みのテスト・手順が通ることを完了の条件", "この段では変えず、新しく出さないでください", "flow back でテストの段に戻して"]) {
-      assert.ok(FLOW_SECTIONS.implement.includes(phrase), `実装の段の節に「${phrase}」がない`);
-    }
-    // --print-procedure の procedure.md は {{FLOW_SECTIONS}} を残し、実行時に置換される
-    const printed = renderBuiltinProcedure("full", { docs: "placeholder", tests: "placeholder", db: "placeholder", flow: "placeholder" });
-    assert.ok(printed.endsWith("{{FLOW_SECTIONS}}"));
-    assert.strictEqual(renderProcedureTemplate(printed, "full", { flow: "implement" }), renderBuiltinProcedure("full", { flow: "implement" }));
-    assert.strictEqual(renderProcedureTemplate(printed, "full"), renderBuiltinProcedure("full"));
-  });
-
-  test("tests モード(v16): ID ごとのテスト・手順だけを出し、実装は変えない", () => {
-    const body = renderBuiltinProcedure("tests", { docs: true, tests: true, db: true });
+  test("v22: 仕様書はコードから書く (正はコード・業務の言葉・メッセージはコードのまま・不具合に見えても既知の制限・docs: 変更なし)", () => {
     for (const phrase of [
-      "<flow> の「今の段」の設計書の業務ルール(R-n)と操作の場面(S-n)",
-      "テストの名前と手順の見出しの先頭に ID を書いてください",
-      "S3_締めた月の受注は保存できない",
-      "まだ実装していない今のコードでは失敗するように",
-      "実装のコード(画面・処理・設定)は変えず、足さないでください",
-      "テストのファイルは設計書ごとに分けてください",
-      "継続判定: テスト確定",
-      "tests モードでは「テスト確定」が「引継ぎ」に相当し",
+      "正はコードです。",
+      "済んだ設計書(status=done)はパックに入りません",
+      "## 仕様書をコードから書く",
+      "ユーザーは仕様書の差分を読んで変更を確かめます",
+      "中身はすべてコードから書きます",
+      "関数名・コントロール名は括弧で添えるだけ",
+      "コードの文言をそのまま書きます",
+      "コードが設計書と違う・不具合に見えるときも、仕様書はコードのとおりに書き",
+      "読むのは式そのものです(コードのコメント・メッセージ・前の回答の方針は、式と食い違っていることがあります)",
+      "docs: 変更なし (理由)",
+      "仕様書の「判断の記録」へ移し、設計書の状態行を status=done にする",
     ]) {
-      assert.ok(body.includes(phrase), `tests モードに「${phrase}」がない`);
+      assert.ok(DOCS_SECTIONS.includes(phrase), `docs の節に「${phrase}」がない`);
     }
-    assert.ok(isProcedureMode("tests"));
+    const design = renderBuiltinProcedure("design", { docs: true });
+    assert.ok(design.includes("設計書は、今回の変更 1 回分の依頼と判断のメモです"));
+    assert.ok(design.includes("§1-3「仕様書の変わる所」"));
+    assert.ok(design.includes("まだ実装していない振る舞いを仕様書に書かないでください"));
+  });
+
+  test("0.43.0 で開発の流れを無くした: tests / record モードは無く、前の版の procedure.md の {{FLOW_SECTIONS}} は空にする", () => {
+    assert.deepStrictEqual([...PROCEDURE_MODES], ["full", "plan", "implement", "design"]);
+    assert.ok(!isProcedureMode("tests"));
+    assert.ok(!isProcedureMode("record"));
+    for (const mode of PROCEDURE_MODES) {
+      const body = renderBuiltinProcedure(mode, { docs: true, tests: true, db: true });
+      for (const phrase of ["flow next", "flow back", "<flow>", "承認済みのテスト", "テストの段", "記録の段"]) {
+        assert.ok(!body.includes(phrase), `${mode}: 「${phrase}」が残っている`);
+      }
+    }
+    // 0.31.0〜0.42.0 の --print-procedure が書いた procedure.md は末尾に {{FLOW_SECTIONS}} がある
+    const older = renderBuiltinProcedure("full", { docs: "placeholder", tests: "placeholder", db: "placeholder" }) + "{{FLOW_SECTIONS}}";
+    assert.strictEqual(renderProcedureTemplate(older, "full", { docs: true }), renderBuiltinProcedure("full", { docs: true }));
   });
 
   test("db: \"placeholder\" は {{DB_SECTIONS}} を残し、実行時に設定に応じて置換される", () => {

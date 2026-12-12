@@ -426,15 +426,15 @@ npm の tazuna は 2026-11-01 時点で空き。
   打ったものはその後。同じものは 1 回にまとめる)、打つと観測の待ちを切り上げる。標準入力は cli が `input: process.stdin` で渡し、
   指定がなければ読まない (テストで実行機の標準入力を読まないように。pack / build / writeClipboard / buildAvailable もテスト用に
   差し替えられる)。Windows の実機では未確認 (コンソールの行入力・IME・Ctrl+C)。テストは tests/watch-keys.test.ts
-- watch の p・n で設計書を番号で選ぶ (v0.42.0 / 2026-12-07、利用者の「途中段階の design があるとパック化できない。watch の p でも
-  選べると助かる」から): 引数なしの tazuna pack は draft か前提が未承認の設計書 (テスト・記録の段の設計書) が 2 件以上あると
-  `--design <名前>` を求めて止まる。docs.ts の decideMode はそのエラーに候補 (choices: what + designs。ambiguous) を添え (文面は同じ)、
-  p は先に commands/watch-pack.ts の findPackChoices (lookupFlow + decideMode。pack と同じ決め方) で確かめ、候補があれば番号付きで出して
-  次に打った 1 行 (core/watch-keys.ts の pickWatchChoice: 番号 (全角も)・名前。ほかは選ばずにやめる) で選んだ設計書を `--design <名前>` で
+- watch の p で設計書を番号で選ぶ (v0.42.0 / 2026-12-07、利用者の「途中段階の design があるとパック化できない。watch の p でも
+  選べると助かる」から): 引数なしの tazuna pack は draft の設計書が 2 件以上あると `--design <名前>` を求めて止まる。docs.ts の
+  decideMode はそのエラーに候補 (choices: what + designs。ambiguous) を添え (文面は同じ)、p は先に commands/watch-pack.ts の
+  findPackChoices (resolveDocs + decideMode。pack と同じ決め方) で確かめ、候補があれば番号付きで出して次に打った 1 行
+  (core/watch-keys.ts の pickWatchChoice: 番号 (全角も)・名前。ほかは選ばずにやめる) で選んだ設計書を `--design <名前>` で
   packCommand に渡す (packCommand は同期のままにするため、パックの途中で聞かずに前に確かめる。設計書の読み直しは 1 回増える)。
-  n は runFlowNext の NextOptions.choose (承認を待つ設計書、無ければ実装の段の設計書が複数のとき) で同じく選ぶ。CLI の pack / flow next は
-  今までどおり名前の指定を案内する。watch の「次の 1 行」の答え (pendingAnswer) は WatchInput を受け取る形にした (nextLine)。
-  テストは tests/watch-choose.test.ts (設計書の並びは localeCompare なので、ja のロケールでは漢字の順が変わる。番号を決め打ちしない)
+  watch の「次の 1 行」の答え (pendingAnswer) は WatchInput を受け取る形 (nextLine)。0.42.0 の n (承認を待つ設計書を選ぶ) は
+  0.43.0 で開発の流れと一緒に無くし、n は無くなったと知らせるだけ。テストは tests/watch-choose.test.ts (設計書の並びは
+  localeCompare なので、ja のロケールでは漢字の順が変わる。番号を決め打ちしない)
 - まとめてコミット (v0.25.0 / 2026-11-06、利用者が「実装と docs の整理が別の changes.md・別のコミットになる」点から選んだ):
   infra/history.ts の findUncommittedApplies が、直近の適用から遡って同じ gitHead の未コミットの履歴を集める (コミット済み・
   HEAD が違う・HEAD の記録がない履歴の手前で止める。記録のない古い履歴まで遡ると、とうにコミットしたファイルの関係のない
@@ -490,245 +490,68 @@ npm の tazuna は 2026-11-01 時点で空き。
   ⑥`git.requireVerified` (.tazuna/config.json。既定 false): lookupPendingCommit が unverifiedReason (none / stale / 通っていない /
   未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
   Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
-- 開発の流れ・前提の承認 (v0.31.0 / 2026-11-28、利用者の「AI に 前提 → テスト → 実装 → 判定 → 記録 の流れを守らせたい」から。
-  設計は Claude Docs の開発の流れの設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 1 (前提を形にする)。段階 2a (テストの段・適用の関所) は v0.32.0、段階 2b (今のコードで落ちるかの確かめ・ID ごとの結果) は v0.33.0、段階 2c (業務ルールの例) は v0.34.0、段階 3a (記録の段・文書の検査) は v0.35.0、段階 3b (コメントの検査・厳格) は v0.37.0、段階 3c (変えた行がテストで動いたか) は v0.38.0、段階 4 (途中からの導入・区分) は v0.39.0 (下記)): 設計書のひな型 v5 に §1-4 業務ルール (`| ID | ルール(〜のとき、〜する) | 確かめ方 |`) と §1-5 操作の場面
-  (`| ID | 場面 | 前提 | 操作 | 期待する結果 | 確かめ方 |`) を足し、仕様書の §3-4・§7・§10 にも ID の列を置いた。
-  core/flow.ts の parsePremise は**最初の列が R-n / S-n の表の行だけ**を読み (どの章でもよい。見出しで列を読む。HTML コメントと
-  コードブロックの中は読まない)、前提 = 目的 (§1-1)・やらないこと (§1-2)・その行。指紋 (premiseFingerprint) は空白・空行・表の
-  書式に依存しない。同じ ID が 2 つ・ひな型のまま (山かっこの中に日本語)・中身が空は承認しない (error)、確かめ方の無い行は警告。
-  **R / S の行が 1 つも無い設計書は枠組みの外** (今までどおり状態行だけで決まる。既存の設計書の挙動は変えない)。
-  承認は `tazuna flow next [<設計書>]` (watch の `n`) が前提を見せて y を待ち、状態ディレクトリの flow.json (infra/flow.ts。
-  非信頼入力として形を確かめ、キーは Object.create(null)) に 指紋・人 (git の user.name か OS のユーザー名)・行の中身を残す。
-  端末でなければ承認しない (verify と同じ)。changes.md は状態ディレクトリを書けない (0.22.1) ので AI が承認を書くことはない。
-  承認し直すときは前回からの変更 (diffPremise) を見せる。docs.ts の isPendingDesign: ID のある設計書は承認済み (指紋が一致) でなければ
-  ready でも design モードのまま (承認の後に変われば戻る)。`--mode full` の明示は通す (トレーラーに unapproved と残る)。
-  コミットには ID のある設計書ごとに `Tazuna-Flow: <設計書名> premise=<指紋 12 桁|unapproved|changed>` (ID のある設計書が無ければ
-  書かない = 従来のコミットと同じ)。`tazuna flow` / `flow status` は各設計書の状態と次にすることを出す。
-  手順文 v15 は docs 連携の節にだけ ID の扱い (design で ID を振る・振り直さない・廃止・承認まで実装しない・CHANGES の概要の
-  「ID: 」の行・テスト / verify.md / 手動確認の名前の先頭・理由のコメント・前提の変更は表だけの changes.md) を足した
-  (docs 連携の無い本文は版数の行だけ)。AI 役での v14 / v15 比較は設計書 §17 の 2026-11-28 (design で 5 件とも R / S を確かめ方つきで書き、
-  必須の確認事項は増えず、実装で「ID: 」の行・verify.md の見出し・理由のコメントに ID が付いた)。変える場合も同じ方法
-  (/mnt/project-files/procedure-v15-eval/ のスクリプト) で比べる。テストは tests/flow.test.ts
-- 開発の流れ・テストの段 (v0.32.0 / 2026-11-29、設計の段階 2a。利用者の「md で確実に管理できなければ SQLite でも」には、正本を md と
-  テストのコードに置き、対応表を毎回ファイルから作る方針で答えた (DB を持つと正本が 2 つになり、AI の書いたものと食い違う)):
-  ID のある設計書は 前提 → テスト → 実装 の段を進む (commands/flow.ts の FlowDesign.stage)。前提の段 = 前提が未承認か承認の後に変わった。
-  テストの段 = 前提は承認済みで、テストが未承認・承認の後に変わった (changed)・前提を承認し直して古い (outdated。承認したときの前提の指紋と違う)。
-  確かめ方が手動だけの設計書はテストの段を飛ばす (前提の承認と同時にテストも承認として記録)。
-  **ID を指すテスト** (core/flow-tests.ts の findIdReferences): git の一覧 (infra/git.ts の listGitFiles) のうち isTestPath と `*.verify.md`
-  (`.tazuna/`・`.petari/`・`checks/*.sql`・1MB 超・NUL・symlink は読まない)。テストのファイルはどの行でも `S-3` (後ろが空白・区切りの記号・
-  日本語のときだけ。`"S-1"` のテストのデータや `S-1.5` は拾わない) と `S3_` / `S3_R2_` (小文字も日本語も無い名前 `S3_BUCKET` は定数として除く)、
-  verify.md は見出しの行だけ (コードブロックの SQL のコメントは見ない)。対応表 (buildCoverage): 自動にはテスト、DB には verify.md が要り、
-  手動は設計書の行が確認の項目。足りない・確かめ方が決まっていない行は error でテストを承認しない。無い ID・廃止の ID を指すものは警告。
-  テストの指紋 (testsFingerprint) は ID を指すファイルの パス + sha256 の並び (ファイルの単位。2 つの設計書のテストが 1 つのファイルにあると
-  両方の承認が外れるため、手順文で設計書ごとに分けさせる)。ID は設計書をまたいで重ならないようにする (重なれば前提を承認しない)。
-  承認 (`flow next` の 2 回目) は flow.json の tests に指紋・ファイルごとの sha256・ID ごとの名前・前提の指紋を残し、承認し直すときに
-  diffTests で変わった所を見せる。`tazuna flow back` は 実装 → テスト (テストの承認を取り消す)、テスト → 前提 (両方)。取り消した承認は
-  revokedAt を付けて残す (変わった所を見せるのにだけ使う)。
-  **パック**: docs.ts の decideMode はテストの段の設計書があれば tests モード (`--mode tests` / `--design` でも)。手順文 v16 の tests モードは
-  ID ごとのテスト・verify.md だけを出させ (今のコードでは失敗するように・実装のコードは足さない・テストのファイルは設計書ごと・
-  「継続判定: テスト確定」)、テンプレートの末尾の `{{FLOW_SECTIONS}}` に実装の段 (承認済みのテストを変えない・食い違いは変更を出さずに
-  知らせる) と quick の節。`<flow>` (renderFlowBlock。伏せる) に今の段・ID ごとの確かめ方とテスト・変えてはいけないファイル。
-  `--quick` (--task 必須。design / tests / --design と併用不可) は段を分けない小さな変更。どの段のパックを作ったかを flow.json の
-  session に書く (--print-prompt では書かない)。
-  **当てる前の段の検査** (core/flow-gate.ts の checkStage。apply.ts の計画の前と後): 種類は docs (`docs/`・設計書 / 仕様書のディレクトリ・
-  引継ぎ書)・test (isTestPath と .verify.md)・check (`checks/*.sql`。いつでも可)・code。前提 = docs、テスト = docs + test、
-  実装 = docs + code、quick = 全部。段は chooseStage (session の設計書の今の段 > 前提の段 > テストの段 > 実装)。
-  前提 (表) を変える設計書の変更と code / test を混ぜたものは mixedPremise。厳しさは tazuna.config.json の `flow.strictness`
-  (`record` = 記録。既定、当てて履歴の manifest.flow と Tazuna-Flow の outside に残す / `standard` = 標準、buildStageReport を出して
-  何も当てない。日本語の 記録 / 標準 も可)。**changes.md が設定の flow を変えるものは厳しさによらず当てない** (flowSettingsChanged。
-  壊した JSON も flow があれば変えるとみなす)。コミット (commit-apply.ts) は使った回の manifest.flow (readApplyFlowRecord で形を確かめる) から
-  `Tazuna-Flow: <設計書名> stage=<当てたときの段> premise=<…> tests=<指紋 12 桁|unapproved|changed|outdated>[ outside=N]`。
-  手順文 v16 の AI 役の確かめ (/mnt/project-files/procedure-v16-eval/) は設計書 §17 の 2026-11-29。テストは tests/flow-stages.test.ts
-- 開発の流れ・判定 (v0.33.0 / 2026-11-29、設計の段階 2b。設計書の「機械が判定する」(テストが今のコードで落ちる・実装の後に通る)
-  と「ID ごとの対応表」): verify の結果のファイルのテストを 1 件ずつ読み (core/verify-results.ts の TestCounts.cases。名前は入れ子の
-  スイートの名前を「 > 」でつなぐ。JUnit は testsuites 直下の testcase (node --test のファイルの読み込みの失敗) も読む)、記録には
-  ID の付いたものとテストのファイルのパスの名前で失敗したものだけを残す (core/flow-results.ts の isRelevantCase)。ID は
-  flow-tests.ts の idsInName (テストのファイルと同じ書き方)。判定 (buildFlowVerify。純粋): 前提を承認した設計書ごとに
-  (commands/flow.ts の flowVerifyInputs / toDesignInput)、確かめ方が自動の ID の結果を judgeAuto (1 件でも落ちれば failed。
-  名前に ID の無い失敗はファイルのパスがその ID のテストのファイルなら file。結果を出す前に手順が失敗したら blocked) で出し、
-  段で読む。テストの段 (テストが未承認・outdated) は failed / blocked が red (正しい)、すべて通れば green (要確認)、
-  前回のテストの承認 (取り消し・古くなったものも) と名前とファイルの中身が同じ ID は kept (確かめない。flow back・前提の承認し直しで
-  実装済みの分が通るのは正しいため)。実装の段 (approved) と changed は ok / ng。**ID ごとに見る**のは、境目の「当たらない側」の
-  テストが今のコードでも通るため (2a の評価で AI が自分から書いた)。結果を出す前に手順が失敗した ID はテストの段では blocked (確かめられない。red にしない: 2b の評価で、
-  node --test の junit が結果の置き場のフォルダが無いと止まり、それがすべて「落ちる」に数えられたため。ビルドの要る言語で新しい名前を
-  呼ぶテストはこの形で、承認ではそれを知らせ、Tazuna-Flow に ` blocked=N`)。expectedRed = テストの段の設計書があり、失敗がすべてテストの段の
-  red の ID のもの (ID の無いテストの失敗・起動できない・時間切れ・blocked が無い) で red が 1 つ以上。そのときの記録は verifiedTrailer の先頭が
-  `red`、unverifiedReason も通す (git.requireVerified でテストのコミットを止めない)、人の確認 (reviewAfterRun) も見る。
-  文面: テストの段では実装を頼む失敗の文面をコピーしない。落ちない ID (green / none) があれば buildRedCheckText (直すか、今の振る舞いを
-  守るテストかを答えさせる)、ID の無いテストの失敗・ビルドの失敗 (blocked) は失敗の文面 + stageFailureNote (実装のコードは出さない・
-  これから作る名前が無いだけのビルドエラーならそのままでよい)。実装の段の失敗の文面にも stageFailureNote (承認済みのテストは変えない・
-  テストの誤りなら changes.md を出さずに答える)。成功の報告に flowSuccessLines、レポートに buildFlowReportSection (ID・内容・確かめ方・
-  テスト・結果の表と承認した人)。verifySucceeded: テストの段は red だけなら終了コード 0。watch の v のタイトルは describeVerifyTitle。
-  テストの承認 (approveTests): 直近 30 件の検証の記録から、同じテストの指紋でテストの段の結果を探し (findRedCheck)、対応表に
-  「今のコードで: ✓ 落ちる / ! 通る」を添え、通る ID は「今の振る舞いを守るテストとして」と聞く。標準では確かめる前は承認しない
-  (記録では警告)。flow.json のテストの承認に redCheck (report・checked・red・green・none。確かめずに承認したら null)、
-  Tazuna-Flow に ` red=<落ちた数>/<確かめた数>` (null は `red=unchecked`、0.32.0 の承認には付けない)。flow status にも出す。
-  実装の段で承認したテストが通ったら (passedApprovedTests)、
-  verify の「テストの無い変更」(untested) の印を外す (テストは前の段で承認したので、実装のコミットで変わらないのが正しい)。
-  verify は結果のファイルの置き場のフォルダが無ければ手順の前に作る (ensureResultsDirectory。ルートの中だけ)。
-  テストを故意に壊して見つかるか (ミューテーション) は verify の設計の段階 3 で扱う。AI 役での確かめ (今の振る舞いを守るテストへの答え・
-  名前だけ合ったテストの直し) は /mnt/project-files/flow-2b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-results.test.ts
-- 開発の流れ・業務ルールの例 (v0.34.0 / 2026-11-29、段階 2c。利用者の「テストを書くのは AI。テスト自体が間違っていない担保は」から、
-  段階 3 より先にやると利用者が選んだ): 誤ったテストを承認した後の実装の段の AI は、設計書がはっきりしていれば 6 回とも食い違いで止まった
-  (/mnt/project-files/flow-2c-eval/ の X)。残る穴は設計書そのものの曖昧さ (テストと実装が同じ設計書に合うので食い違いが出ない) なので、
-  人が読む前提を具体的な値にする。設計書のひな型 v6 の §1-4 に例の表 (`| 例 | 入力・状況 | 期待する結果 |`。最初の列が `R-1 例2`)。
-  core/flow.ts の parsePremise は最初の列が `R-n 例m` の行を Premise.examples に読み (EXAMPLE_CELL。ルールの ID にはしない)、
-  表に無い ID・同じ番号・ひな型のまま・空を error、自動・DB で確かめる業務ルールに例が無ければ warning (code "missing-example"。
-  厳しさが標準なら approvePremise が承認しない)、ルールの文の値 (numbersIn。桁区切り・万をそろえ、英字に続く数字・日付・時刻は除く)
-  ちょうどの例が無ければ warning (以上か超えるかの読み違いが見えない)。指紋は例があるときだけ examples を足す (**例の無い設計書の指紋は
-  0.33.0 と同じ** = 承認を外さない)。storedItems に例の行も入れ、diffPremise が変わった例を名指しする。承認の一覧は例をルールの下に出す。
-  core/flow-tests.ts は ID の直後の `例2`・`例1・例3`・`R1_例2_`・`S3_R2_例1_` (最後の ID の例) を IdReference.examples に読み
-  (「例外」は例ではない)、buildCoverage が例ごとに確かめ方 (自動 → テスト、DB → verify.md) に見合う名前があるかを出す
-  (足りない例は error でテストを承認しない。手動だけのルールの例と廃止の例は要らない。設計書に無い例の番号は warning)。
-  `<flow>` の表に例ごとの行。verify の判定は ID ごとのまま (例ごとにはしない)。手順文 v17: design で例を書かせ (境目ちょうどとその両側・
-  「または」の条件ごと・当たらないふつうの場合。境目が決まらなければ例の値で決めて必須の確認事項に)、tests で例ごとのテストと名前の
-  例の番号 (値は変えない)、文書の扱いで仕様書へ例も移す、実装の段の食い違いの対象に例。AI 役での確かめ (曖昧な依頼 5 件の設計の段を
-  v15 と比べる・例ごとのテスト) は /mnt/project-files/flow-2c-eval/ (設計書 §17 の 2026-11-29)。テストは tests/flow-examples.test.ts
-- 開発の流れ・記録の段と文書の検査 (v0.35.0 / 2026-11-29、段階 3a。設計 (https://claude.ai/artifact/HopCMqiTYJ3b3VfgNEaXEV) の段階 3 の
-  前半。後半のコメントの検査・厳しさ「厳格」は 3b、変えた行のテストの網羅は 3c。段階 4 (途中からの導入) は未着手): FlowStage に record / done。
-  flow.json の設計書ごとに `implemented` / `done` (StageApproval: 日時・人・前提とテストの指紋・確かめた検証の記録・ok・指摘の数。
-  infra/flow.ts の readStageApproval で形を確かめる)。前提かテストの指紋が変われば外れる (commands/flow.ts の current)。
-  **実装を済みにする** (`flow next` の 3 回目。approveImplemented): implementReady (最後の verify の記録で、同じ前提・テストの指紋の
-  実装の段の結果が、確かめ方が自動の ID すべて ok。自動の ID が無ければ常に ready) を見せ、DB・手動の項目を並べる。ready でなければ
-  標準は進めず、記録は `impl=unchecked`。**記録の段**: decideMode が record モード (手順文 v18 の RECORD_*。`--mode record` も)。
-  `<flow>` に docs check の指摘 (docsIssuesForDesign)。本文用テキストの文書は spec + handoff (+ rules のひな型)。段の検査 (core/flow-gate.ts)
-  は docs + check だけで、設計書の前提を変えるもの (premiseChanges) も外す。完了の段は docs + code + check。**完了にする** (`flow next` の
-  4 回目。approveDone): docs check の error が残れば標準は完了しない、記録は `docs=missing`。`flow back` は 完了 → 記録 → 実装 → …。
-  Tazuna-Flow に ` impl=ok|unchecked` ` docs=ok|missing` (finishToken)。
-  **`tazuna docs check`** (commands/docs.ts → docs-check-run.ts の runDocsCheck → core/docs-check.ts の checkDocs。純粋): 仕様書・引継ぎ書・
-  決まり、記録・完了の設計書を見る。章はひな型の `## ` の見出し (missing-chapter / empty-chapter)、記入指示 (template-comment)・記入例
-  (placeholder)、大きさ (too-large。30,000 文字)。仕様書の ID (readSpecIds。「テスト」の章の行は tests、それ以外の `R-1 例2` は examples、
-  R-n / S-n は items。SpecRow は cells を持つ) ごとにテストの行か ID を指すテスト (spec-untested)、テストの行・テストが無い ID を指す
-  (spec-test-unknown / unknown-ref)。記録・完了の設計書の業務ルール・場面・例が仕様書に無ければ error (record-missing-id /
-  record-missing-example。廃止は record-retired)、仕様書の項目に「テスト」の章の行が無い (record-test-row)、例の値・期待する結果が設計書と
-  違う (record-example-changed。sameCells は NFKC・`**`・空白・末尾の「。」・末尾の空の列をそろえる)。**業務ルールの文は比べない**
-  (記録で実装の詳細を書き足すのが正しいため。AI 役では TypeScript の 3 回が業務ルールの文すべてに書き足した)。対象ファイル (§13) は existsInRoot (lstat だけ。invalidPathReason と
-  isInsideRoot) で無いもの (missing-target)、設計書ごとの作業 (collectDesignWork: その設計書の段で当てた、巻き戻していない履歴の manifest の
-  code のファイル。**isDefinitionFile は数えない** (.vbproj への登録・package.json)) で対象ファイルに無いもの (target-unlisted)。適用の後
-  (noteAppliedDocs) はその changes.md が書いた文書の指摘と、quick で対象ファイルを変えて仕様書を直していないもの (spec-not-updated。
-  CHANGES の概要の `docs: 変更なし (理由)` = NO_DOCS_CHANGE で外す) を知らせるだけ。直すものがあれば終了コード 1。
-  **決まり** (docs.ts の rulesPath: 引継ぎ書と同じディレクトリの RULES.md、ひな型 v7 の rules): どのモードでもパックと本文用テキストに入れ、
-  無ければ design / record で create を指示する。前提の承認 (describeRulesForApproval) で前回からの差分を出し、承認に sha256 と行を残す。
-  手順文 v18 は record モードの節と、文書の扱いに決まり・対象ファイル・`docs: 変更なし` を足した。AI 役での確かめ (Opus 5 回・Haiku 5 回で
-  10 回中 9 回が指摘 0、止まった 1 回は「〜」と「～」の見た目だけの違い → 手順文に例外を足して Haiku 3 回とも通過・過去の AI の文書 41 件・
-  記録の回答に誤りを 10 通り入れて 9 通りを検出) は /mnt/project-files/flow-3a-eval/ (設計書 §17 の 2026-11-29)。テストは
-  tests/docs-check.test.ts と tests/flow-record.test.ts
-- 途中で仕様を足す・変える (v0.36.0 / 2026-11-29、利用者の「途中で仕様が追加されることもあるが、そのフローは考慮されているか」から、
-  段階 3b より先に直すと利用者が選んだ): ①**段の検査** (core/flow-gate.ts の checkStage): changes.md のファイルがすべて前提を変える設計書
-  (premiseChanges) なら記録の段でも通す (premiseOnly。表とほかの文書・コードを混ぜたものは今までどおり段の外)。テスト・実装・完了の段は
-  もともと docs を通し、コード・テストと混ぜたものは mixedPremise。設計書を直すパックは `pack --mode design --design <名前>` でどの段でも作れる
-  (decideMode。`--design` だけではテスト・記録の段の設計書はその段のパック) ②**前からある ID を確かめ直さない** (core/flow-results.ts の
-  keptSinceApproval): テストの承認 (TestsApproval) に `items` (承認したときの storedItems) と files[].lines (core/flow-tests.ts の lineHashes:
-  行ごとの sha256 の先頭 8 桁。2 万行を超えるファイルは持たない) を残し、前提を承認し直した後のテストの段で、ID の前提の行 (itemLinesOf:
-  その ID と「ID 例n」の行) とテストの名前が同じで、ファイルが同じか addedTestsOnly (前の行がすべて順に残り、足したまとまりごとに前回の承認に
-  無かった名前の行があるか空行だけ) なら kept。前提を変えた ID はテストが同じでも確かめ、テストも前のままなら flow next に警告。
-  0.35.0 以前の承認 (items / lines なし) はファイルの中身が同じときだけ ③**`<flow>`** (commands/flow.ts の premiseSinceTests /
-  describePremiseSinceTests): テストの段で、前にテストを承認したときからの増えた・変わった・消えた ID と、その ID のテストだけを書かせる文。
-  テストの承認の画面にも同じ変更を出す ④**手順文 v19**: 文書の扱いの 4 をどの段・ユーザーが頼んだときにも広げ (設計書だけを直す。足す ID は
-  最大の番号の次から。継続判定は継続で、承認し直してから新しいチャットでテスト)、tests で「前提の変更」があれば増えた・変わった ID のテストだけ・
-  前からある行は変えず新しいファイルか末尾に (import・定数・下準備が要れば新しいファイル)、record と実装の段でユーザーが頼んだら設計書だけ。
-  AI 役での確かめは /mnt/project-files/flow-spec-add-eval/ (設計書 §17 の 2026-11-29。実装・記録の段で足すよう頼んだ 7 回とも設計書だけ・
-  R-5 / S-6 と例を最大の番号の次から・前からある ID は不変。テストの段 4 回とも新しいファイルに書き、前からある 9 ID が `=`。v18 の手順文では
-  2 回とも前からあるファイルの先頭に定数を足し、9 ID が「今のコードで通る」になった)。テストは tests/flow-spec-add.test.ts
-- 開発の流れ・コメントの検査と厳格 (v0.37.0 / 2026-11-29、設計の段階 3b。変えた行がテストで動いたかの計測は 3c、途中からの導入は段階 4):
-  ①**コメントの検査** (core/comment-check.ts。純粋): 言語 (commentLanguageOf: source-lexer の言語 + VB (.vb .bas .cls .frm .ctl .vbs) + SQL) ごとに
-  行のコメント (lineComments。VB は文字列の外の `'`・‘’・文頭の REM、`'''` は説明。SQL は `--` と `/* */`。ほかは source-lexer の
-  commentRegions (Lexer が字句解析の途中で記録したコメントの範囲)) を読み、changes.md が足した・変えた行 (addedLineIndexes: diffLines の
-  ins から、空行と、消した行と同じ文字の行 (字下げ・移動だけ) を除く) だけを見る。historyReason = 日付 + 変更の種類 / 作成日・更新日の印 /
-  日付 + 短い残り (文の助詞が無い) / 先頭の日付 + 担当者らしい語 (「2014/04/01 山田 税率8%対応」。「以降」「onwards」などは除く) / ADD・MOD などの英字の印 (大文字小文字を区別) / 範囲の印 (START・END・▼▲・ここから) / 括弧の印 / 変更履歴の
-  見出し / 文末の「〜しました・〜した」/ 「済み」で終わる / 文頭の「以前は・旧処理」/ 「から…に変更」/ 英語の was changed・bug fix など /
-  チケット番号 + 対応。**文の中の「変更する」「追加料金」「変更前の」は数えない** (説明のコメントと見分けられないため。「端数処理を四捨五入に
-  変更」のような文末の体言止めも数えない)。commentedCodeReason = 言語ごとの形 (代入・呼び出し・制御構文・`;` で終わる文・`{` / `}`・Python の
-  `for … in …:`・SQL の大文字のキーワード) で、英語の 3 語以上の文・日本語は強い形 (End If など) のときだけ、TODO / eslint / @ などの指示は除く。
-  説明のコメント (`'''`・`/**`・`///`) と行末のコメントはコメントアウトとみなさない。Designer.vb / .cs (isDesignerPath) は、コメントの外の
-  コードの部分が制御構文・ラムダ・AddHandler などなら designer。検査の順は経緯 → コメントアウト → designer で 1 行 1 つ。
-  過去の AI の回答 137 件で、手順文 v10 より前 (v9) の 5 + 2 件だけが当たり (すべて正しい)、v10 以降は 0 件。tazuna 自身の 4,536 コメントで
-  経緯 13 (どれも本物の変更履歴か自分の文の引用)・コード 0、英語の node_modules の 10,282 コメントで経緯 0・コード 17 (本物のコメントアウトかコードの書き方の例)
-  ②**適用** (commands/apply.ts): 書くファイル (commentFilesOf: 消すもの・読めないもの・1 MiB 超は見ない) を検査し、記録・標準は当てた結果の後に
-  行番号つきで知らせる (止めない。ID の設計書が無いプロジェクトでも)。**厳しさ「厳格」**(core/flow-gate.ts の Strictness に strict。`"strict"` /
-  `"厳格"`。blocksOutside は標準と厳格) なら、コメントの指摘か、その changes.md が書く文書の検査の指摘 (commands/docs.ts の findAppliedDocs に
-  書き込む前の中身 (FileOverlay = パス → 変更後のバイト列 / null。docs-check-run.ts) を渡す。lookupFlow・resolveDocs (overlayDocsDeps)・
-  scanIdReferences・runDocsCheck の exists が overlay を読む。blocksStrict は too-large 以外) があれば何も当てず、buildCheckReport (コメントの指摘と
-  直し方・文書の指摘。ID の設計書があるときだけ「' R-3: 」の書き方を添える) を返す。dry-run は「実際の適用では止まります」とだけ出す。行は
-  maskCredentials (strict) で伏せる (書き込む前の行は伏せ字を戻した後のものであり得るため)
-  ③**厳格の承認** (commands/flow.ts): 前提は警告 (確かめ方の無い行・例の無いルール・値ちょうどの例が無い) と draft / 必須の確認事項が残る
-  設計書を承認しない。テストは対応表の警告と結果の無い ID (none) で承認しない (今のコードで通る ID (green)・確かめられない ID (blocked) は
-  人が判断するので止めない)。完了は文書の確かめるもの (blocksStrict) で止める。標準でしていた「確かめていない」での停止は厳格でもする
-  ④**理由のコメントの ID** (findCommentIdRefs + core/docs-check.ts の comment-retired / comment-unknown。警告): docs-check-run.ts の
-  scanCommentIds が git の一覧のコードのファイル (コメントを読める言語・テストのファイルと状態ディレクトリを除く・1 MiB 以下・NUL なし) の
-  コメントの R-n / S-n を読み、どこかで廃止 (セルが「廃止」で始まる) の ID と、設計書にも仕様書にも無い ID で始まる理由のコメント (「R-3: 」の
-  形だけ) を挙げる。**設計書にも仕様書にも ID が無いリポジトリでは見ない** (別の決まりの番号かもしれない)。適用の後の知らせ (noteAppliedDocs)
-  と厳格の検査では書いたファイルだけ (commentPaths)
-  ⑤**verify** (commands/verify.ts の findFlags): 印と同じ HEAD との差 (ReviewInput は CommentFile と同じ形) から commentStats を求め、
-  VerifyRecord.comments (行が無ければ付けない。validateRecord は形が違えば外す) とレポートの「コメント: 足した行 N のうちコメント M 行 (x%)」・端末の 1 行。
-  手順文は変えていない (版数も)。AI 役での確かめ (v9 の回答で止めたレポートを貼り、コメントだけを直した changes.md が返るか) は
-  /mnt/project-files/flow-3b-eval/ (設計書 §17 の 2026-11-29)。テストは tests/comment-check.test.ts
-- 開発の流れ・変えた行とテスト (v0.38.0 / 2026-11-29、設計の段階 3c。途中からの導入は段階 4): verify の手順 (PC ごとの設定。
-  core/verify-config.ts) に `coverage` (文字列か配列、10 個まで。invalidPathReason で確かめ、msbuild の手順には書けない。手順の key は
-  RESERVED_KEYS (cov・nocov・files・extra・report) を避けて振り直す) を書くと、手順が通った後にカバレッジのファイルを読み
-  (commands/verify.ts の readCoverageFiles。結果のファイルと同じ条件: ルートの中の通常のファイル・手順の開始 - 2 秒より新しい・64MB 以下。
-  グロブ (`*` `?` `{`) は最初のグロブの前のディレクトリから symlink をたどらず 8 階層・5,000 件・20 ファイルまで。グロブでないものは
-  手順の前に置き場を作り (ensureResultsDirectory)、無い・古いは notes に残す)、**core/coverage.ts** (純粋) で突き合わせる。
-  ①**読む** (parseCoverage): lcov (`SF:` / `DA:`)・Cobertura (`<sources><source>` + `<class filename>` の `<line number hits>`)・
-  Clover (`<coverage clover>` か `<project>` の `<file path|name>` の `<line num count>`)・JaCoCo (`<package name>` + `<sourcefile name>` の
-  `<line nr ci>`)・Go (`mode:` の後の `file:sl.sc,el.ec stmts count`。行は区間のどれかが動けば動いた)。XML は木を作らないタグの
-  走査 (xmlTags。コメント・PI・DOCTYPE・CDATA を飛ばし、名前空間の接頭辞を外す)。形は根の要素と先頭の行で決める
-  ②**ファイルを決める** (resolveCoverage): 絶対パスはルート (と realpath。win32 / darwin は大文字小文字を同一視) からの相対、Cobertura は
-  source + filename、相対はカバレッジのファイルの cwd → ルートの順。Go の import パス (suffixOnly) だけは後ろの一致で、一意のときだけ。
-  同じファイルの重複は回数の大きい方。カバレッジに出た拡張子の集合 (extensions) を持つ
-  ③**突き合わせ** (changedLineCoverage): 印と同じ HEAD との差 (ReviewInput = CommentFile) から addedLineIndexes の行のうち、コメントだけの行
-  (lineComments の whole) と文字・数字の無い行 (`}` など) を除いたものを数える。measured = カバレッジに載った行だけが「実行される行」、
-  not-loaded (拡張子は測っているのにファイルが無い) = 数えた行すべてが動かなかった行、unmeasured (拡張子を測っていない) = 数えない。
-  動かなかった行は 1 ファイル 50 行 (UNCOVERED_LINES_MAX) まで伏せて (maskCredentials strict) 記録する
-  ④**印** (core/verify-flags.ts の uncoveredFlags): ReviewKind "uncovered" (「テストで動かなかった変えた行」)。ファイルごとに 1 つ、理由に数を
-  入れない (指紋を保つ。行が同じなら承認を聞き直さない)。手順が通ったときだけ。coverage.files があり unmeasured が無ければ "untested" を外して
-  notes に残す (カバレッジで確かめたため)。reviewAfterRun は uncovered を聞くときに、業務ルール・場面に無い振る舞いなら AI に消してもらうか
-  業務ルール・場面を足す、エラー処理なら承認、の 1 行を出す
-  ⑤**記録** (VerifyRecord.coverage = CoverageRecord。infra/verify.ts の validCoverageRecord で形を確かめ、違えば外す): Tazuna-Verified: に
-  `cov=<動いた>/<実行される行>` (実行される行が 0 なら書かない)・`nocov=<測っていない言語のファイル数>`。レポートに「テスト: …」の行と
-  「## 変えた行とテスト」の表。成功の報告にも「テスト: …」。buildFlowReportSection の実装の段以降に「変えた行がテストで動いたか」(無ければ未計測)
-  ⑥**flow next の実装を済みにする** (commands/flow.ts の findImplementCheck): 確かめた検証の記録の coverage と未承認の印 (pendingFlags) を出し、
-  未承認が残れば厳格は進めない (記録・標準は「! 」で知らせる)。
-  限り: 行単位なので、すでに動く行に足した条件・動くが結果を確かめていない行・データの行は見つけない。確かめ (過去の AI の実装 5 件で挙げた行 0、
-  テストの通る余計な振る舞いを別の行に足した 8 通りはすべて挙げ、見つけない形 4 通り) は /mnt/project-files/flow-3c-eval/ (設計書 §17 の 2026-11-29)。
-  ツールの実際の出力 (node・vitest の lcov / Clover・coverage.py の Cobertura / lcov・coverlet の VB.NET・Go) は tests/fixtures/coverage/。
-  JaCoCo は書式の説明から作ったもの。.NET Framework の VB (OpenCover / AltCover) は未確認。手順文は変えていない。テストは tests/coverage.test.ts
-- 開発の流れ・途中からの導入 (v0.39.0 / 2026-11-29、設計の段階 4): ①**区分** (core/flow.ts の ItemOrigin。ひな型 v8 の §1-4・§1-5 の
-  「区分」の列。見出しに「区分」を含む列を NFKC で読み、値の先頭が 現状 → as-is・変更 → change・新規 / 追加 → new、空・廃止 → null、
-  ほかは警告して null)。PremiseItem.origin、isAsIs (現状で廃止でない)。区分の列は業務ルールの文に数えない (isOriginField。docs-check の
-  shortText・承認の画面の場面の行・例の値の確かめも)。itemText は区分があれば先頭に「(現状) 」など (**列の無い設計書の表示・指紋は
-  0.38.0 と同じ**。列があれば区分も指紋に入る = 区分を変えれば承認し直す)。describeCounts に「うち現状 N」
-  ②**判定** (core/flow-results.ts): テストの段の現状の ID は、通れば pinned (正しい: 今の振る舞いを固定した)、落ちれば misread
-  (テストか前提の読み違い。ファイルごとの失敗も misread で、落ちるはずのテストと別のファイルに分けさせる)、結果なし・blocked は今までどおり。
-  CheckRow.asIs。misread は ID に結びつかない失敗に数えず (attributable)、expectedRed にもしない。summarizeFlow の checked は現状を除き、
-  asIs・pinned・misread を足す。stageFailureNote は現状があれば「現状の ID は通るのが正しい」、misread があれば 3 つの直し方
-  (今のコードに合わせてテストだけ / 別のファイルへ / 前提が違えば答えるだけ)。buildRedCheckText は現状の結果なしだけを入れる
-  (pinned は入れない)。実装の段は区分によらず ok / ng
-  ③**承認と記録** (commands/flow.ts): redCheckOf(found, targets, asIsIds) は**今の設計書の区分で**分ける (同じテストのまま区分だけを
-  変えた設計書で、前の記録の「通る」を読み違えない)。RedCheck に asIs / pinned / misread (現状の ID があるときだけ。infra/flow.ts は
-  形が違えば外す)。misread が残れば標準・厳格はテストを承認しない (記録は警告して問いに「現状なのに今のコードで落ちる …を含めて」)。
-  Tazuna-Flow の ` red=R/N` の分母は現状を除き、` pinned=P/M` を足す (すべて現状なら pinned だけ)。verify の端末 (misread の ✗・すべて現状が
-  通った ✓)・watch の v のタイトル (tests-pinned)・flow status / 承認の画面の 1 行 (describeRedCheck)。`<flow>` は区分のある設計書だけ
-  区分の列と、テスト・実装の段の「区分が現状の ID は…」の 1 行
-  ④**pack --adopt <名前>** (pack.ts + docs.ts の decideMode の adopt): design モード。ID の無い設計書なら currentDesign (adoptTask:
-  区分つきの §1-4・§1-5 を足す)、無い名前なら newDesignPath (今の振る舞いを守る設計書。区分はすべて現状)、ID のある設計書は断る
-  (--mode design --design を案内)。--quick・--design・design 以外の --mode とは使えない。`<flow>` の段は前提 (ほかの設計書の段で検査しない)。
-  手順文の {{FLOW_SECTIONS}} に adopt の節 (設計書だけ。仕様書・引継ぎ書も作らない。実装済みかはパックのコードで確かめ、確かめられなければ新規 +
-  確認事項。不具合に見えても現状のまま書いて確認事項に)
-  ⑤**手順文 v20**: design の本文に区分の付け方 (改修では、変更が触れる・壊してはいけない今の振る舞いを現状の行で。値も今のコードでそうなるもの)、
-  tests に現状の ID のテスト (今のコードで通るように・新規・変更と別のファイル・既存のテストは中身を変えずに名前に ID)、record に「区分の列は仕様書に
-  移さない」。docs/ 連携の無い本文は版数の行だけ
-  ⑥**tazuna flow adopt** (describeAdoption は純粋): 設計書 (ID あり / なし)・仕様書の ID・決まり・PC ごとの設定の verify (手順の数・results・coverage。
-  readGlobalVerify + parseVerifyConfig + selectSteps。commands/verify.ts は flow.ts を import するので使わない)・厳しさを出し、勧める順 (検証の手順を書く →
-  2〜4 週間は記録 → ID の無い設計書ごとに --adopt → 設計書の無い画面は変えるときに --adopt)。flow status の ID の無い設計書の行も --adopt を案内。
-  ⑦**AI 役の確かめで直したもの**: 結果の名前の ID は、入れ子のスイートの名前のうちテストの名前に近い方から ID のある最初の部分だけ
-  (core/flow-tests.ts の caseIdsInName。describe「S-4 〜 S-6」の中の S-5 の失敗が S-4・S-6 にも数えられ、今のコードで通る S-6 を「落ちる」と出した。
-  0.33.0 から)。テストの段の失敗の文面は末尾の依頼 (verify-report.ts の FAILURE_REQUEST「期待値を今の動きに合わせず実装を直す」) を
-  TESTS_STAGE_FAILURE_REQUEST に替える (現状のテストは今のコードに合わせて直すのが正しく、段の注意と食い違う)。flow status・テストの承認の
-  「今のコードで落ちるか」は、すべて現状なら「通るか」(redCheckSubject)。AI 役での確かめ (改修の設計で v19 は 2 回とも現状の行を書かず、v20 は 3 回とも
-  書いた・--adopt 5 回は設計書だけ・テストの段 5 回で現状の ID がすべて今のコードで通り新規は落ちた・読み違いの 2 通目 4 回はテストの誤りならテストだけ、
-  設計書の誤りなら changes.md なしで食い違いを名指し) は /mnt/project-files/flow-4-eval/ (設計書 §17 の 2026-11-29)。
-  テストは tests/flow-adopt.test.ts
+- **ソースを正にする (v0.43.0 / 2026-12-12)。0.31.0〜0.42.0 の開発の流れ (前提 → テスト → 実装 → 記録の段と承認) を無くした**:
+  利用者が VB.NET の実務で 0.42.0 を使い、「AI チャット且つテストツールが潤沢にはない vb.net では前の方が開発は進めやすかった」
+  「承認を挟む割には、テストはスルーしなければいけない」「ただ開発が遅くなるだけ」から、3 案 (ソースを正にする / 0.31 より前に戻す /
+  承認 1 回の軽い流れ) を示して利用者が選び、「残さず置き換えたい」とした (設計メモ https://claude.ai/artifact/U8nV6Rw9sCpKgfjS2ZZ8st。
+  設計書 §17 の 2026-12-12。段と承認の実装の細部は v0.42.0 の CLAUDE.md と git の履歴を参照)。
+  ①**考え方**: 正はコード。仕様書は今のコードが何をしているかを、コードを読まない人 (利用者・上司・次の担当・次のチャットの AI) に説明する
+  文書で、バッチの動作確認が取れた回に AI が今のコードから書き直す (振る舞いの変わらない変更は CHANGES の概要に `docs: 変更なし (理由)`)。
+  人は仕様書の差分を読んで判断する (承認の手続きは無い)。コードが設計と違う・不具合に見えるときもコードのとおりに書き、「未実装・既知の制限」に
+  挙げて確かめる。設計と相談のやり方 (design モード・実装中に AI と議論) は変えない (利用者の「従来のやり方は全然問題なし」)。
+  利用者は仕様書を薄くする案を退け、人に分かりやすく厚くすることを求めた
+  ②**手順文 v22・ひな型 v9** (assets/procedure.ts・assets/docTemplates.ts): PROCEDURE_MODES は full / plan / implement / design。
+  tests / record モードと `{{FLOW_SECTIONS}}` を外した (0.42.0 以前の procedure.md に残る `{{FLOW_SECTIONS}}` は空文字にする)。
+  docs 連携の節に「仕様書をコードから書く」(動作確認が取れた回・コードのとおり・既知の制限・判断の記録・ID の理由のコメントとテストの名前)。
+  仕様書のひな型は 13 章 (概要・用語・画面構成・操作と処理の流れ・業務ルールと例・DB の読み書き・エラー時とメッセージ一覧・操作の場面・
+  未実装と既知の制限・判断の記録・テスト・更新履歴・対象ファイル)。設計書は今回の変更 1 回分の依頼と判断のメモで、§1-3 に
+  「仕様書の変わる所 (今 → 変更後)」。確かめ方・区分の列は無くした
+  ③**設計書の done** (pack/docs.ts): 状態行 `status=done` を読む (parseDesignStatus)。最後のバッチの回に AI が判断の理由を仕様書の
+  「判断の記録」へ移して done にする。done の設計書はパック (`<docs>`。packDocs) にもモードの自動選択 (decideMode) にも入れない
+  (古い設計がコードと食い違ったまま AI に届かないため)。すべて done なら新しい設計書を作る design (小さな修正は `--mode full`)。
+  `--mode design --design <名前>` で開き直せる。docs check は done の設計書の大きさを見ない (CheckedDoc.closed)
+  ④**消したもの・残す互換**: core/flow.ts・flow-tests.ts・flow-results.ts・flow-gate.ts、commands/flow.ts、infra/flow.ts と、そのテスト。
+  `tazuna flow` (どのサブコマンドも) と watch の `n` は無くなったと知らせて終了コード 0 (cli.ts の FLOW_REMOVED_NOTE)。`--quick` は
+  `--mode full` と同じ (注記を出す)、`--adopt`・`--mode tests|record` はエラー。`.tazuna/flow.json` は読みも書きもせず消さない。
+  設定ファイルの `flow` (厳しさ) は警告して無視 (pack/slnmixConfig.ts)。適用の段の検査・厳格で当てない動き・コミットの `Tazuna-Flow:` は無い。
+  古い manifest の flow・verify の記録の flow は読み飛ばす (infra/verify.ts の validateRecord が消す)。verify はテスト 1 件ずつの結果・
+  ID ごとの判定を記録しない (ビルド・テスト・印・カバレッジ・Tazuna-Verified / Approved は同じ)
+  ⑤**文書の検査** (`tazuna docs check`。commands/docs.ts → docs-check-run.ts の lookupDocs / runDocsCheck → core/docs-check.ts の checkDocs。
+  純粋。**すべて知らせるだけ** (warning。終了コードは 0、docs/ 連携が無いときだけ 1)): 仕様書・引継ぎ書・決まり (RULES.md) の章
+  (ひな型の `## ` の見出し。missing-chapter / empty-chapter。「該当なし」は空でない)、記入指示 (template-comment)・記入例 (placeholder)、
+  大きさ (too-large)、仕様書の ID (core/id-table.ts で表の最初の列が R-n / S-n / `R-1 例2` の行を読む) ごとにテストか「テスト」の章の行
+  (spec-untested。自動テストを使っている仕様書だけ: 「テスト」の章のテストの列か、ID を指すテストのファイル。verify.md と手動確認だけなら求めない)、どこにも無い ID を指すテスト・テストの章の行 (unknown-ref / spec-test-unknown)、
+  対象ファイル (§13) が無い (missing-target。existsInRoot は lstat だけ)、理由のコメントが廃止・無い ID を指す (comment-retired /
+  comment-unknown。設計書にも仕様書にも ID が無いリポジトリでは見ない)。ID を指すテスト (core/id-refs.ts の findIdReferences) は git の一覧の
+  isTestPath と `*.verify.md` から、`S-3` / `S3_` の形と直後の `例2` を読む (0.32.0〜の flow-tests.ts から名前を拾う部分だけを残した)。
+  設計書と仕様書の突き合わせ (0.35.0〜の記録の段の検査) は外した (仕様書はコードから書くため)。適用の後 (noteAppliedDocs) は、その changes.md が
+  書いた文書の指摘と、書いたコードのコメントが指す ID を知らせる。テストは tests/docs-check.test.ts
+  ⑥**コメントの検査** (core/comment-check.ts。純粋。v0.37.0 から。0.43.0 で止める動きを無くし、知らせるだけ): 言語 (commentLanguageOf:
+  source-lexer の言語 + VB (.vb .bas .cls .frm .ctl .vbs) + SQL) ごとに行のコメント (lineComments。VB は文字列の外の `'`・‘’・文頭の REM、
+  `'''` は説明。SQL は `--` と `/* */`。ほかは source-lexer の commentRegions) を読み、changes.md が足した・変えた行 (addedLineIndexes:
+  diffLines の ins から、空行と、消した行と同じ文字の行 (字下げ・移動だけ) を除く) だけを見る。historyReason = 日付 + 変更の種類 /
+  作成日・更新日の印 / 日付 + 短い残り / 先頭の日付 + 担当者らしい語 / ADD・MOD などの英字の印 / 範囲の印 (START・END・▼▲・ここから) /
+  括弧の印 / 変更履歴の見出し / 文末の「〜しました・〜した」/「済み」で終わる / 文頭の「以前は・旧処理」/「から…に変更」/ 英語の
+  was changed・bug fix など / チケット番号 + 対応。**文の中の「変更する」「追加料金」「変更前の」は数えない** (説明のコメントと
+  見分けられないため)。commentedCodeReason = 言語ごとの形 (代入・呼び出し・制御構文・`;` で終わる文・`{` / `}`・SQL の大文字の
+  キーワード) で、英語の 3 語以上の文・日本語は強い形のときだけ、TODO / eslint / @ などの指示は除く。説明のコメントと行末のコメントは
+  コメントアウトとみなさない。Designer.vb / .cs (isDesignerPath) は、コメントの外のコードが制御構文・ラムダ・AddHandler などなら designer。
+  適用 (commands/apply.ts の commentFilesOf: 消すもの・読めないもの・1 MiB 超は見ない) は当てた結果の後に行番号つきで知らせる。
+  行は maskCredentials (strict) で伏せる。verify の記録に足した行のうちコメントの割合 (commentStats)。テストは tests/comment-check.test.ts
+  ⑦**変えた行とテスト** (v0.38.0。verify のまま残す): verify の手順 (PC ごとの設定) に `coverage` (文字列か配列、10 個まで。
+  invalidPathReason で確かめ、msbuild の手順には書けない。手順の key は RESERVED_KEYS を避けて振り直す) を書くと、手順が通った後に
+  カバレッジのファイルを読み (commands/verify.ts の readCoverageFiles。結果のファイルと同じ条件。グロブは symlink をたどらず 8 階層・
+  5,000 件・20 ファイルまで)、core/coverage.ts (純粋) で突き合わせる。parseCoverage: lcov・Cobertura・Clover・JaCoCo・Go (XML は木を作らない
+  タグの走査 xmlTags)。resolveCoverage: 絶対パスはルート (と realpath) からの相対、Cobertura は source + filename、相対は cwd → ルート、
+  Go の import パスは後ろの一致で一意のときだけ。changedLineCoverage: HEAD との差の addedLineIndexes から、コメントだけの行と文字・数字の無い行を
+  除いて数える (measured / not-loaded / unmeasured)。動かなかった行は 1 ファイル 50 行まで伏せて記録。印は ReviewKind "uncovered"
+  (ファイルごとに 1 つ。理由に数を入れない)。coverage.files があり unmeasured が無ければ "untested" を外す。Tazuna-Verified: に
+  `cov=<動いた>/<実行される行>`・`nocov=<測っていない言語のファイル数>`。ツールの実際の出力は tests/fixtures/coverage/ (JaCoCo は書式の
+  説明から作ったもの。.NET Framework の VB は未確認)。テストは tests/coverage.test.ts
+  ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
+  記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
+  既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
+  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -1026,6 +849,9 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   .ashiato/ を除く、migrate が ashiato の名残も知らせる)。@tazuna/db 0.4.0 を公開してから公開する。
   v0.42.0: 2026-12-07 watch の p で、対象の設計書が決まらない (draft や前提が未承認の設計書が複数ある) ときに候補を番号付きで出し、
   番号 Enter で選んだ設計書のパックを作る。n も承認を待つ設計書が複数なら番号で選ぶ。
+  v0.43.0: 2026-12-12 ソースを正にする (開発の流れの段と承認・`tazuna flow`・watch の n・tests / record モード・`--adopt` を無くし、
+  仕様書はバッチの動作確認が取れた回に AI が今のコードから書き直す。人は仕様書の差分で判断する。手順文 v22・ひな型 v9 (仕様書 13 章)。
+  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

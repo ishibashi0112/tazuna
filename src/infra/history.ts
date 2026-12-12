@@ -1,7 +1,6 @@
 /**
  * 履歴ディレクトリ (.tazuna/history/。旧版の .petari/ だけがあればそちら) の読み書き (§5)。
  */
-import type { ApplyFlowRecord } from "../core/flow-gate.ts";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stateDirectoryName } from "../brand.ts";
@@ -49,11 +48,6 @@ export interface Manifest {
    * 次の適用の前に自動でコミットするのは、HEAD がこのままのときだけ (利用者が先にコミットしていれば任せる)
    */
   gitHead?: string | null;
-  /**
-   * 開発の流れの段 (業務ルール・場面の ID のある設計書があるときだけ。v0.32.0)。当てたときの段と、
-   * 段の外の変更 (厳しさが記録のとき当てたもの)。非信頼入力 (読むときは readApplyFlowRecord で形を確かめる)
-   */
-  flow?: ApplyFlowRecord;
   files: ManifestFileEntry[];
 }
 

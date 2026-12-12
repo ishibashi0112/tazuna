@@ -9,7 +9,6 @@
 import { describeCommentStats, type CommentStats } from "./comment-check.ts";
 import { COVERAGE_FORMAT_LABELS, coverageTotals, describeCoverage, type CoverageRecord } from "./coverage.ts";
 import { createHash } from "node:crypto";
-import { buildFlowReportSection, flowSuccessLines, type FlowVerifyRecord } from "./flow-results.ts";
 import { maskCredentials } from "./mask.ts";
 import { countByKind, describeFlag, describeFlagLine, REVIEW_KINDS, REVIEW_LABELS, type ReviewFlag } from "./verify-flags.ts";
 import { describeCounts, type TestCounts } from "./verify-results.ts";
@@ -97,12 +96,8 @@ export interface VerifyRecord {
   definitions: DefinitionApproval[];
   steps: StepRecord[];
   outcome: "passed" | "failed" | "interrupted";
-  /** 人が確かめる所。すべて通ったとき (テストの段で正しく落ちたときも) だけ見る (通らなければ null) */
+  /** 人が確かめる所。すべて通ったときだけ見る (通らなければ null) */
   review: ReviewRecord | null;
-  /**
-   * 開発の流れの ID ごとの結果 (v0.33.0。前提を承認した設計書があるときだけ。0.32.0 以前の記録には無い)
-   */
-  flow?: FlowVerifyRecord;
   /** HEAD から足した・変えた行のコメント (v0.37.0。コメントを読める言語の行が無ければ無い) */
   comments?: CommentStats;
   /**
@@ -110,9 +105,6 @@ export interface VerifyRecord {
    */
   coverage?: CoverageRecord;
 }
-
-/** テストの段で、新しいテストが正しく落ちた記録 (失敗は正しい結果) */
-export const isExpectedRed = (record: VerifyRecord): boolean => record.outcome === "failed" && record.flow?.expectedRed === true;
 
 /** まだ承認していない印 */
 export const pendingFlags = (record: VerifyRecord): ReviewedFlag[] => (record.review?.flags ?? []).filter((f) => f.approval === null);
@@ -214,8 +206,7 @@ export function verifiedTrailer(state: VerifiedState): string {
       return `${VERIFIED_TRAILER}: stale report=${state.record.id}`;
     case "matched": {
       const { record } = state;
-      // テストの段で正しく落ちた (今のコードで落ちることを確かめた) ものは red
-      const lead = record.outcome === "passed" ? [] : [isExpectedRed(record) ? "red" : record.outcome === "failed" ? "failed" : "stopped"];
+      const lead = record.outcome === "passed" ? [] : [record.outcome === "failed" ? "failed" : "stopped"];
       const parts = [
         ...lead,
         ...record.steps.map(stepToken),
@@ -292,9 +283,7 @@ export function describeVerifiedState(state: VerifiedState): string {
       const result =
         state.record.outcome === "passed"
           ? "すべて通過"
-          : isExpectedRed(state.record)
-            ? "テストの段で新しいテストが今のコードで落ちることを確認"
-            : state.record.outcome === "failed"
+          : state.record.outcome === "failed"
               ? "失敗"
               : "中断";
       const extra = state.extra > 0 ? `。検証したときは、このコミットに入らない変更が ${state.extra} ファイルありました` : "";
@@ -310,7 +299,6 @@ const cell = (s: string): string => s.replace(/\r?\n/g, " ").replace(/\|/g, "\\|
 
 function outcomeLine(record: VerifyRecord): string {
   if (record.outcome === "passed") return "✓ すべて通過";
-  if (isExpectedRed(record)) return "✓ テストの段: 新しいテストが今のコードで落ちることを確かめました (失敗は正しい結果)";
   const bad = record.steps.find((s) => s.status !== "passed" && s.status !== "not-run");
   if (record.outcome === "interrupted") return `– 中断${bad === undefined ? "" : ` (${bad.name})`}`;
   return `✗ 失敗${bad === undefined ? "" : ` (${bad.name}: ${STATUS_LABEL[bad.status]})`}`;
@@ -346,10 +334,6 @@ export function buildReportMarkdown(record: VerifyRecord): string {
   if (notes.length > 0) out.push("", ...notes);
   if (failedNames.length > 0) out.push("", "失敗したテスト:", ...failedNames);
   out.push("");
-
-  if (record.flow !== undefined) {
-    out.push(...buildFlowReportSection(record.flow, (iso) => localTime(iso), record.coverage === undefined ? null : describeCoverage(record.coverage)));
-  }
 
   out.push(...coverageSection(record));
 
@@ -419,7 +403,7 @@ function reviewSection(record: VerifyRecord): string[] {
   if (record.review === null) {
     out.push("## 人の確認", "");
     out.push(
-      record.outcome === "passed" || isExpectedRed(record)
+      record.outcome === "passed"
         ? "見ていません (git のリポジトリではないため、変更の行が分かりません)"
         : "検証が通っていないため、まだ見ていません",
       "",
@@ -460,7 +444,6 @@ export function buildSuccessText(record: VerifyRecord): string {
   const target = `変更 ${record.files.length} ファイル${linesLabel(record.lines)}`;
   out.push(record.history === null ? `対象: ${target}` : `対象: ${target}、直近の適用「${record.history.subject}」`);
   if (record.definitions.length > 0) out.push(`ビルド・テストの定義の変更: ${record.definitions.length} ファイル (人が確認済み)`);
-  if (record.flow !== undefined) out.push(...flowSuccessLines(record.flow));
   if (record.coverage !== undefined) out.push(`テスト: ${describeCoverage(record.coverage)}`);
   const review = describeReview(record);
   if (review !== null) out.push(review);
@@ -474,16 +457,10 @@ function fenceFor(text: string): string {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
-/** 失敗の文面の末尾の依頼。テストの段では、段の注意 (stageFailureNote) に置き換える (TESTS_STAGE_FAILURE_REQUEST) */
+/** 失敗の文面の末尾の依頼 */
 export const FAILURE_REQUEST =
   "原因を直す changes.md を出してください。テストを消す・期待値を今の動きに合わせる・テストを飛ばすことで通すのではなく、" +
   "コードの誤りなら実装を直し、テストの誤りならそう判断した理由を概要に書いてからテストを直してください。";
-
-/**
- * テストの段の失敗の文面の末尾の依頼。テストの段では実装を直させず、区分が現状の ID のテストは今のコードに合わせて直すのが
- * 正しいこともある (v0.39.0) ので、FAILURE_REQUEST の「期待値を今の動きに合わせるのではなく、実装を直す」と食い違う
- */
-export const TESTS_STAGE_FAILURE_REQUEST = "テストの段です。直し方は、下の「今の段」の注意に従ってください。";
 
 /**
  * コマンドの手順が失敗したときにクリップボードへ入れる文面 (AI チャットに貼る)。

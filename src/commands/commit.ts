@@ -62,7 +62,6 @@ export async function commitCommand(argv: string[]): Promise<number> {
     out("");
     for (const p of pending.paths) out(`  ${p}`);
     if (pending.verified !== null) out(pending.verified);
-    if (pending.flow !== null) out(pending.flow);
     return 0;
   }
   const result = commitPending(root, pending, new Date());
@@ -71,8 +70,7 @@ export async function commitCommand(argv: string[]): Promise<number> {
       out(`コミットしました: ${shortSha(result.sha)} ${pending.subject} (${pending.label}・${result.files.length} ファイル)`);
       for (const p of result.files) out(`  ${p}`);
       if (pending.verified !== null) out(pending.verified);
-      if (pending.flow !== null) out(pending.flow);
-      out("push はしていません。共有するときはご自身で push してください");
+        out("push はしていません。共有するときはご自身で push してください");
       return 0;
     case "nothing":
       out(`${pending.label} のファイルには、コミットする変更がありません (コミット済みか、元に戻されています)`);

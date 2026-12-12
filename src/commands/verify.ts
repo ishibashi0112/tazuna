@@ -12,10 +12,8 @@
  * 手順は PC ごとの設定にだけ書ける (core/verify-config.ts)。設定が無ければ、.sln / .vbproj / .csproj が見つかる所では
  * ビルドだけを行う
  *
- * 開発の流れ (v0.33.0): 前提を承認した設計書があれば、テストの結果を業務ルール・場面の ID ごとにまとめる
- * (core/flow-results.ts)。テストの段では、新しいテストが今のコードで落ちるのが正しい結果なので、失敗扱いの文面
- * (実装を直す依頼) はコピーせず、落ちなかった ID だけを AI に見直してもらう。実装の段の失敗の文面には、承認した
- * テストを変えない注意を足す
+ * 0.33.0〜0.42.0 にあった開発の流れの ID ごとの判定 (テストの段で今のコードで落ちるか) は 0.43.0 で無くした
+ * (承認で段を進める流れをやめたため)。結果の記録・人が確かめる印・カバレッジは変えていない
  */
 import { commentStats, describeCommentStats, type CommentStats } from "../core/comment-check.ts";
 import {
@@ -43,25 +41,11 @@ import {
   selectSteps,
   type VerifyStep,
 } from "../core/verify-config.ts";
-import { classifyStagePath } from "../core/flow-gate.ts";
-import {
-  buildFlowVerify,
-  buildRedCheckText,
-  describeFlowVerify,
-  isRelevantCase,
-  passedApprovedTests,
-  stageFailureNote,
-  summarizeFlow,
-  type FlowVerifyRecord,
-  type FlowVerifySummary,
-  type StepView,
-} from "../core/flow-results.ts";
 import { decodeForDisplay, isDefinitionFile, renderUnifiedDiff } from "../core/verify-gate.ts";
 import {
   buildReportMarkdown,
   buildStepFailureText,
   buildSuccessText,
-  FAILURE_REQUEST,
   formatDuration,
   RECORD_FORMAT,
   recordOutcome,
@@ -69,7 +53,6 @@ import {
   type ReviewedFlag,
   type ReviewRecord,
   type StepRecord,
-  TESTS_STAGE_FAILURE_REQUEST,
   type VerifyRecord,
 } from "../core/verify-report.ts";
 import {
@@ -77,7 +60,6 @@ import {
   describeFlagLine,
   findReviewFlags,
   isCodeFile,
-  isTestPath,
   NO_REVIEW_RULES,
   uncoveredFlags,
   parseReviewRules,
@@ -111,7 +93,6 @@ import { locateMsbuild, msbuildArgs, runVswhere } from "../pack/msbuildRunner.ts
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
 import { composeBuildErrorReport } from "./build.ts";
 import { savedSummary } from "./commit-apply.ts";
-import { flowVerifyInputs } from "./flow.ts";
 import { findTargetQuietly, isFilePath, readSourceTextFile, resolveTargetAndRoot } from "./pack-io.ts";
 import { readConfigFile } from "../pack/slnmixConfig.ts";
 import { globMatches, normalizeGlobPath } from "../pack/globMatcher.ts";
@@ -410,8 +391,9 @@ function readResults(root: string, results: string, startedAt: number, record: S
     record.notes.push(`結果のファイル ${results} を読めませんでした (${parsed.message})`);
     return;
   }
-  // テスト 1 件ずつは、業務ルール・場面の ID の付いたものと、テストのファイルごとの失敗だけを残す (記録を大きくしない)
-  record.tests = { ...parsed.counts, cases: (parsed.counts.cases ?? []).filter((c) => isRelevantCase(c, isTestPath)) };
+  // テスト 1 件ずつ (cases) は記録しない (記録を大きくしない。失敗したテストの名前は failedNames にある)
+  const { cases: _cases, ...counts } = parsed.counts;
+  record.tests = counts;
   if (parsed.counts.failed > 0 && record.status === "passed") {
     record.status = "failed";
     record.notes.push(`終了コードは 0 ですが、結果のファイルに失敗が ${parsed.counts.failed} 件あります`);
@@ -834,36 +816,19 @@ export interface VerifyResult {
   kind: VerifyOutcomeKind;
   /** レポートのパス (ルートからの相対) */
   report: string | null;
-  /** クリップボードへ入れたもの (redcheck はテストの段で今のコードで落ちなかった ID の見直しの依頼) */
-  copied: "failure" | "success" | "redcheck" | null;
+  /** クリップボードへ入れたもの */
+  copied: "failure" | "success" | null;
   /** 失敗した手順の名前 */
   failedStep: string | null;
   /** 承認していない人の確認の数 */
   pendingReview: number;
-  /** 開発の流れの ID ごとの結果の要約 (前提を承認した設計書が無ければ null) */
-  flow: FlowVerifySummary | null;
 }
 
-const noRun = (kind: VerifyOutcomeKind): VerifyResult => ({ kind, report: null, copied: null, failedStep: null, pendingReview: 0, flow: null });
+const noRun = (kind: VerifyOutcomeKind): VerifyResult => ({ kind, report: null, copied: null, failedStep: null, pendingReview: 0 });
 
-/** 記録の手順を、ID ごとの判定に使う形にする */
-const stepView = (r: StepRecord): StepView => ({
-  status: r.status,
-  hasResults: r.tests !== null,
-  failed: r.tests?.failed ?? 0,
-  cases: r.tests?.cases ?? [],
-  failedNames: r.tests?.failedNames ?? [],
-});
-
-/** 検証が成功として終わったか (コマンドの終了コード 0)。テストの段では、新しいテストがすべて今のコードで落ちたとき */
+/** 検証が成功として終わったか (コマンドの終了コード 0) */
 export function verifySucceeded(result: VerifyResult): boolean {
-  if (result.kind === "dry-run") return true;
-  const flow = result.flow;
-  if (flow !== null && flow.mode === "tests") {
-    if (flow.green.length > 0 || flow.none.length > 0) return false;
-    return result.kind === "passed" || flow.expectedRed;
-  }
-  return result.kind === "passed";
+  return result.kind === "dry-run" || result.kind === "passed";
 }
 
 export async function runVerify(root: string, rootOption: string | undefined, options: VerifyOptions): Promise<VerifyResult> {
@@ -893,18 +858,6 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   } else {
     out(`対象: HEAD ${snapshot.head === null ? "(コミットなし)" : snapshot.head.slice(0, 7)} から変更のある ${snapshot.files.length} ファイル`);
   }
-  // 開発の流れ: 前提を承認した設計書があれば、テストの結果を ID ごとにまとめる
-  const flowTarget = flowVerifyInputs(root);
-  for (const input of flowTarget?.inputs ?? []) {
-    out(
-      input.stage === "tests"
-        ? `開発の流れ: ${input.design} はテストの段です (新しいテストが今のコードで落ちるかを確かめます。落ちるのが正しい結果です)`
-        : input.stage === "implement"
-          ? `開発の流れ: ${input.design} は実装の段です (承認したテストが通るかを確かめます)`
-          : `開発の流れ: ${input.design} のテストは承認の後に変わっています`,
-    );
-  }
-
   // 1. 走らせる前の確認
   const last = latestVerifyRecord(root);
   const gate = collectGate(root, snapshot, steps, last);
@@ -994,32 +947,6 @@ export async function runVerify(root: string, rootOption: string | undefined, op
   const finishedAt = new Date();
   const outcome = recordOutcome(records);
 
-  // 開発の流れの ID ごとの結果
-  let flow: FlowVerifyRecord | null = null;
-  if (flowTarget !== null) {
-    const resultsPaths = new Set(steps.flatMap((s) => (s.kind === "command" && s.results !== null ? [pathKey(s.results)] : [])));
-    const codeChanged = flowTarget.inputs.some((i) => i.stage === "tests")
-      ? (snapshot?.files ?? [])
-          .filter((f) => !resultsPaths.has(pathKey(f.path)) && classifyStagePath(f.path, flowTarget.docs) === "code")
-          .map((f) => f.path)
-      : [];
-    flow = buildFlowVerify(flowTarget.inputs, records.map(stepView), codeChanged);
-    out("");
-    for (const line of describeFlowVerify(flow)) out(line);
-    // 実装の段で承認したテストが通ったなら、コードの変更はそのテストで確かめている (テストは前の段で承認したので、
-    // 同じコミットで変わらないのが正しい)。「テストの無い変更」の印は付けない
-    const passed = passedApprovedTests(flow);
-    if (review !== null && passed.length > 0 && review.flags.some((f) => f.kind === "untested")) {
-      review = {
-        flags: review.flags.filter((f) => f.kind !== "untested"),
-        notes: [
-          ...review.notes,
-          `テストの無い変更の印は付けていません (開発の流れの実装の段で、承認したテストが通ったため: ${passed.map((p) => `${p.design} の ID ${p.ok}`).join("、")})`,
-        ],
-      };
-    }
-  }
-
   // 変えた行がテストで動いたか (すべての手順が通り、手順に coverage があるときだけ)
   let coverage: CoverageRecord | null = null;
   if (outcome === "passed" && found !== null && review !== null && steps.some((s) => s.kind === "command" && s.coverage.length > 0)) {
@@ -1041,9 +968,9 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     review = { flags: [...flags, ...uncovered], notes };
   }
 
-  // 3. すべて通ったら (テストの段で正しく落ちたときも)、人が確かめる所を見せて承認を聞く
+  // 3. すべて通ったら、人が確かめる所を見せて承認を聞く
   review =
-    (outcome === "passed" || flow?.expectedRed === true) && review !== null && options.signal?.aborted !== true
+    outcome === "passed" && review !== null && options.signal?.aborted !== true
       ? await reviewAfterRun(root, review, options.confirm, approvedBy)
       : null;
 
@@ -1076,7 +1003,6 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     steps: records,
     outcome,
     review,
-    ...(flow !== null ? { flow } : {}),
     ...(comments !== null && comments.lines > 0 ? { comments } : {}),
     ...(coverage !== null ? { coverage } : {}),
   };
@@ -1089,30 +1015,9 @@ export async function runVerify(root: string, rootOption: string | undefined, op
 
   // 5. 結果を知らせ、クリップボードへ
   const failed = records.find((r) => r.status !== "passed" && r.status !== "not-run") ?? null;
-  const summary = flow === null ? null : summarizeFlow(flow);
-  const testsMode = summary?.mode === "tests";
-  const notRed = summary === null ? [] : [...summary.green, ...summary.none];
   out("");
-  const pinnedNote =
-    summary !== null && summary.asIs > 0 ? `、区分が現状の ID が通る ${summary.pinned.length} / ${summary.asIs}` : "";
   if (record.outcome === "interrupted") {
     outEmphasis("– 検証を中断しました");
-  } else if (testsMode && (summary?.misread.length ?? 0) > 0) {
-    outEmphasis(
-      `✗ テストの段: 区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで落ちました (${summary?.misread.join(", ") ?? ""})。現状のテストは今のコードで通るはずです (テストか前提の読み違い)`,
-    );
-  } else if (testsMode && notRed.length > 0 && (record.outcome === "passed" || flow?.expectedRed === true)) {
-    outEmphasis(`! テストの段: 今のコードで落ちない ID があります (${notRed.join(", ")})。落ちた ID ${summary?.red ?? 0} / ${summary?.checked ?? 0}`);
-  } else if (testsMode && (summary?.blocked.length ?? 0) > 0) {
-    outEmphasis(
-      `✗ テストの段: 検証「${failed?.name ?? ""}」が結果を出す前に失敗したため、テストが今のコードで落ちるかを確かめられませんでした (${summary?.blocked.join(", ") ?? ""})`,
-    );
-  } else if (testsMode && flow?.expectedRed === true) {
-    outEmphasis(`✓ テストの段: 新しいテストが今のコードで落ちることを確かめました (落ちた ID ${summary?.red ?? 0} / ${summary?.checked ?? 0}${pinnedNote})`);
-    out(`  次は ${TOOL_NAME} flow next (watch の画面では n) で、テストの一覧を承認します`);
-  } else if (testsMode && record.outcome === "passed" && summary !== null && summary.checked === 0 && summary.pinned.length > 0) {
-    outEmphasis(`✓ テストの段: 区分が現状 (今の振る舞いを守る) の ID のテストが、今のコードで通ることを確かめました (${summary.pinned.length} / ${summary.asIs})`);
-    out(`  次は ${TOOL_NAME} flow next (watch の画面では n) で、テストの一覧を承認します`);
   } else if (record.outcome === "passed") {
     outEmphasis(`✓ すべての検証が通りました (${steps.length} つ・${formatDuration(finishedAt.getTime() - startedAt.getTime())})`);
   } else {
@@ -1125,25 +1030,13 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     out(`  検証の途中で中身が変わったファイルがあります (コミットすると「検証の後に変更あり」になります): ${changedDuringRun.join("、")}`);
   }
   let copied: VerifyResult["copied"] = null;
-  const note = flow === null ? null : stageFailureNote(flow);
-  const withNote = (text: string | null): string | null => (text === null ? null : note === null ? text : `${text.trimEnd()}\n\n${note}\n`);
   let clip: { text: string; kind: NonNullable<VerifyResult["copied"]> } | null = null;
   if (record.outcome === "interrupted") {
     clip = null;
-  } else if (testsMode && flow !== null) {
-    // テストの段: 落ちるのが正しい。正しくない失敗 (今までのテストが壊れた・ビルドの失敗) は文面と段の注意、
-    // 落ちなかった ID があれば見直しの依頼、すべて落ちたなら何もコピーしない (次は人の承認)
-    const redText = buildRedCheckText(flow);
-    const failure =
-      record.outcome === "failed" && !flow.expectedRed
-        ? withNote(failureText?.replace(FAILURE_REQUEST, TESTS_STAGE_FAILURE_REQUEST) ?? null)
-        : null;
-    clip = failure !== null ? { text: failure, kind: "failure" } : redText !== null ? { text: redText, kind: "redcheck" } : null;
   } else if (record.outcome === "passed") {
     clip = { text: buildSuccessText(record), kind: "success" };
   } else {
-    const failure = withNote(failureText);
-    clip = failure === null ? null : { text: failure, kind: "failure" };
+    clip = failureText === null ? null : { text: failureText, kind: "failure" };
   }
   const clipText = clip?.text ?? null;
   if (options.clip && clip !== null && clipText !== null) {
@@ -1158,9 +1051,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
       out(
         clip.kind === "success"
           ? "  短い報告をクリップボードにコピーしました (AI チャットに「完了の条件を満たした」と伝えるときに貼れます)"
-          : clip.kind === "redcheck"
-            ? "  見直しの依頼をクリップボードにコピーしました → AI チャットに貼ってください (テストを直すか、今の振る舞いを守るテストかを答えます)"
-            : "  失敗の文面をクリップボードにコピーしました → AI チャットに貼ってください",
+          : "  失敗の文面をクリップボードにコピーしました → AI チャットに貼ってください",
       );
     } else {
       out(`  クリップボードにコピーできませんでした (${result.message})。文面は次のとおりです:`);
@@ -1168,7 +1059,7 @@ export async function runVerify(root: string, rootOption: string | undefined, op
       for (const line of clipText.trimEnd().split("\n")) out(line);
     }
   }
-  if ((record.outcome === "passed" || flow?.expectedRed === true) && snapshot !== null) {
+  if (record.outcome === "passed" && snapshot !== null) {
     out(`  ${TOOL_NAME} commit でコミットすると、この検証の記録 (Tazuna-Verified:) がメッセージに残ります`);
   }
   return {
@@ -1177,7 +1068,6 @@ export async function runVerify(root: string, rootOption: string | undefined, op
     copied,
     failedStep: failed?.name ?? null,
     pendingReview: (review?.flags ?? []).filter((f) => f.approval === null).length,
-    flow: summary,
   };
 }
 

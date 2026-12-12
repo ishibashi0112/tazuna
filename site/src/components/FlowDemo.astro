@@ -1,25 +1,24 @@
 ---
 /**
- * デモ: 1 つの機能ができるまで (「締めた月の受注は直せない」の例)。
- * 3 つの枠 (あなた・AI チャット・tazuna の端末) と段の進み具合を、場面ごとに切り替える。
+ * デモ: 既存の画面に 1 つの変更を入れるまで (「締めた月の受注は直せない」の例。0.43.0 の流れ)。
+ * 3 つの枠 (あなた・AI チャット・tazuna の端末) と進み具合を、場面ごとに切り替える。
  * 画面の文面は説明用の例 (実際の出力を短くしたもの)。
  */
 ---
 
 <div class="tz-block not-content">
   <div class="tz-demo" data-tz-demo>
-    <div class="strip" aria-label="段の進み具合">
-      <span class="sg now" data-s="0">前提</span><span class="gp" data-g="1">1</span>
-      <span class="sg" data-s="1">テスト</span><span class="gp" data-g="2">2</span>
-      <span class="sg" data-s="2">実装</span><span class="gp" data-g="3">3</span>
-      <span class="sg" data-s="3">記録</span><span class="gp" data-g="4">4</span>
-      <span class="sg" data-s="4">完了</span>
+    <div class="strip" aria-label="進み具合">
+      <span class="sg now" data-s="0">設計</span><span class="ar" aria-hidden="true">›</span>
+      <span class="sg" data-s="1">実装</span><span class="ar" aria-hidden="true">›</span>
+      <span class="sg" data-s="2">仕様書</span><span class="ar" aria-hidden="true">›</span>
+      <span class="sg" data-s="3">完了</span>
     </div>
     <div class="panes">
       <div class="pane hp act" data-pane="h">
         <div class="ph">あなた</div>
         <div class="hk"><kbd data-key>p Enter</kbd><span class="hn" data-note>watch の画面で</span></div>
-        <div class="tally" data-tally>承認 0 / 4</div>
+        <div class="tally" data-tally>読む: —</div>
       </div>
       <div class="pane ap" data-pane="ai">
         <div class="ph">AI チャット</div>
@@ -28,7 +27,7 @@
       <div class="pane tp" data-pane="t">
         <div class="ph">tazuna (端末)</div>
         <pre class="term" data-term>&gt; p
-モード: design (設計書がないため新規作成)</pre>
+モード: design (新しい設計書を作る)</pre>
       </div>
     </div>
     <p class="cap" data-cap aria-live="polite">
@@ -38,8 +37,8 @@
       <button type="button" data-prev>前へ</button>
       <button type="button" class="play" data-play>再生</button>
       <button type="button" data-next>次へ</button>
-      <input type="range" min="1" max="19" value="1" aria-label="場面を選ぶ" data-seek />
-      <span class="cnt" data-cnt>1 / 19</span>
+      <input type="range" min="1" max="16" value="1" aria-label="場面を選ぶ" data-seek />
+      <span class="cnt" data-cnt>1 / 16</span>
     </div>
   </div>
 </div>
@@ -49,13 +48,13 @@
   interface Scene {
     /** 手を動かす人・もの */
     a: Who;
-    /** 段 (0 = 前提 … 4 = 完了) */
+    /** 進み具合 (0 = 設計 … 3 = 完了) */
     s: number;
     /** あなたが打つもの */
     k?: string;
     n?: string;
-    /** ここまでに済んだ承認の数 */
-    g?: number;
+    /** あなたが読んで判断するもの (承認の手続きは無い) */
+    r?: string;
     /** 説明 */
     c: string;
     /** 端末に出る行 */
@@ -65,25 +64,22 @@
   }
 
   const SCENES: Scene[] = [
-    { a: "h", s: 0, k: "p Enter", n: "watch の画面で", c: "watch の画面で p を打って Enter。tazuna がパックを作り、貼るものをクリップボードに入れます。", t: ["> p", "モード: design (設計書がないため新規作成)", "認証情報らしき値 3 か所を [MASKED] に伏せました", "貼るものをクリップボードに入れました"] },
-    { a: "h", s: 0, k: "Ctrl+V", n: "新しいチャットに貼る", c: "新しいチャットに貼り、作りたいものを書いて送ります。", m: [{ w: "u", x: "(貼り付け) 受注入力の画面を作りたい。締めた月の受注は直せないようにしたい" }] },
-    { a: "ai", s: 0, c: "設計書を書きます。業務ルール・例・場面に ID と確かめ方を付け、changes.md で返します。", m: [{ w: "a", x: "設計書の初版です。R-1「締めた月の受注は修正できない」に境目の例を 2 つ、場面 S-1 を置きました。必須の確認事項は 0 件です。継続判定: 設計確定", f: "changes.md" }] },
-    { a: "h", s: 0, k: "保存", n: "changes.md をダウンロード", c: "changes.md をダウンロードします。PC に持ち込むのはこれだけです。" },
-    { a: "t", s: 0, c: "watch が届いた changes.md を検証して当てます。前提の段なので、文書だけを通します。", t: ["changes.md が届きました", "✓ docs/design/受注入力.md (+86)", "段の検査: 前提の段 ✓ 文書だけ"] },
-    { a: "h", s: 0, k: "n → y", n: "承認 1", g: 1, c: "承認 1。コードではなく、目的・業務ルール・例・場面を読んで y で承認します。", t: ["> n", "R-1  締めた月の受注は修正できない [自動]", "       例1 3 月を締めた後に 3 月分を直す → 保存できない", "       例2 3 月を締めた後に 4 月分を直す → 保存できる", "S-1  締めた月の受注を直す [自動 + DB]", "承認しますか (y/n) > y", "✓ 前提を承認しました"] },
-    { a: "h", s: 1, k: "p → Ctrl+V", n: "次のパックを貼る", c: "次のパックを作って新しいチャットに貼ります。前提を承認したので、tazuna はテストの段のパックにします。", t: ["> p", "モード: tests (ID ごとのテストを書く段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }] },
-    { a: "ai", s: 1, c: "ID ごとのテストを書きます。実装はまだ書きません (今のコードで落ちるように)。", m: [{ w: "a", x: "R-1 例1・例2 と S-1 のテストを書きました。実装のコードは足していません。継続判定: テスト確定", f: "changes.md" }] },
-    { a: "t", s: 1, k: "保存 → v", n: "当てて検証", c: "当てて、v Enter で検証します。新しいテストが今のコードで落ちるかを ID ごとに判定します。", t: ["✓ tests/受注入力.test.ts (+48)", "> v", "✓ R-1  落ちる (2 件のうち 2 件が失敗)", "✓ S-1  落ちる (1 件のうち 1 件が失敗)"] },
-    { a: "h", s: 1, k: "n → y", n: "承認 2", g: 2, c: "承認 2。ID とテストの名前の対応表と、今のコードで落ちたかを見て承認します。", t: ["> n", "✓ R-1 [自動]  tests/受注入力.test.ts:4", "      今のコードで: ✓ 落ちる", "✓ S-1 [自動 + DB]  checks/受注.verify.md:3", "承認しますか (y/n) > y", "✓ テストを承認しました"] },
-    { a: "ai", s: 2, k: "p → Ctrl+V", n: "実装の段のパックを貼る", c: "承認したテストが通るコードを書きます。テストは変えません。", t: ["> p", "モード: full (承認したテストが通るように実装する段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }, { w: "a", x: "保存の前に締めの確認を足しました。テストは変えていません。ID: R-1, S-1", f: "changes.md" }] },
-    { a: "t", s: 2, k: "保存", n: "changes.md をダウンロード", c: "当てる前に、実装の段で出してよいファイルか、コメントに経緯やコメントアウトが無いかを見ます。", t: ["✓ src/OrderForm.vb (+31 −4)", "✓ src/OrderRepository.vb (+12)", "段の検査: 実装の段 ✓", "コメントの検査: 指摘なし"] },
-    { a: "h", s: 2, k: "差分を見る", n: "VS Code のソース管理", c: "VS Code のソース管理で差分を見ます。全部は読まなくてかまいません。" },
-    { a: "t", s: 2, k: "v", n: "検証", c: "ビルドとテストを走らせ、承認したテストが ID ごとに通るかを判定します。人が見る行にだけ印を付けます。", t: ["> v", "✓ ビルド", "✓ 単体テスト 14 / 14", "✓ R-1  通る (2 件)   ✓ S-1  通る (1 件)", "! 人が見る行: DB への書き込み 1 行 (OrderRepository.vb:41)", "承認しますか (y/n) > y"] },
-    { a: "h", s: 2, k: "n → y", n: "承認 3", g: 3, c: "承認 3。テストの結果を見て、DB・手動の項目を自分で確かめてから、実装を済みにします。", t: ["> n", "✓ R-1 通る   ✓ S-1 通る", "人が確かめる項目: S-1 (DB) tazuna-db verify", "実装を済みにしますか (y/n) > y"] },
-    { a: "ai", s: 3, k: "p → Ctrl+V", n: "記録の段のパックを貼る", c: "業務ルール・場面・例を同じ ID のまま仕様書へ移し、引継ぎ書と決まりを書きます。", t: ["> p", "モード: record (仕様書に記録する段)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }, { w: "a", x: "仕様書に R-1 (例 2 つ)・S-1 を同じ ID で移し、テストと対象ファイルの章を書きました。継続判定: 記録完了", f: "changes.md" }] },
-    { a: "t", s: 3, k: "保存", n: "changes.md をダウンロード", c: "文書だけを当て、仕様書に ID と例の値がそろったかを検査します。", t: ["✓ docs/spec/受注入力.md (+64)", "✓ docs/HANDOFF.md (+18 −22)", "> tazuna docs check", "直すもの 0 件、確かめるもの 0 件", "業務ルール・場面 2 のうち 2 が仕様書にあります"] },
-    { a: "h", s: 4, k: "n → y", n: "承認 4", g: 4, c: "承認 4。文書の検査の結果を見て、完了にします。", t: ["> n", "完了にしますか (y/n) > y", "✓ 受注入力.md を完了にしました"] },
-    { a: "t", s: 4, c: "コミットの末尾に、何を約束し何で確かめたかを 1 行で残します。上司にはこの行とレポートを見せます。", t: ["> tazuna commit", "Tazuna-Flow: 受注入力 stage=record", "  premise=3f9a0c1d2e4b tests=8e1d0a3b9c2f", "  red=2/2 impl=ok docs=ok"] },
+    { a: "h", s: 0, k: "p Enter", n: "watch の画面で", c: "watch の画面で p を打って Enter。tazuna がパックを作り、貼るものをクリップボードに入れます。", t: ["> p", "モード: design (新しい設計書を作る)", "認証情報らしき値 3 か所を [MASKED] に伏せました", "貼るものをクリップボードに入れました"] },
+    { a: "h", s: 0, k: "Ctrl+V", n: "新しいチャットに貼る", c: "新しいチャットに貼り、変えたいことを書いて送ります。今までどおり、AI と相談しながら決めていきます。", m: [{ w: "u", x: "(貼り付け) 受注入力の画面で、締めた月の受注は直せないようにしたい" }] },
+    { a: "ai", s: 0, c: "設計書を書きます。既存の画面なので、仕様書のどこがどう変わるか (今 → 変更後) を先に書き、迷う所は推奨の答えを添えて聞きます。", m: [{ w: "a", x: "設計書の初版です。§1-3 仕様書の変わる所: 「保存」今 = いつでも保存できる → 変更後 = 締めた月は保存できない。R-1 に境目の例を 2 つ置きました。確認: 締めを解除した月は直せるようにしますか (推奨: はい)", f: "changes.md" }] },
+    { a: "h", s: 0, k: "読んで答える", n: "設計書の §1-3 と例", r: "設計書の §1-3", c: "コードではなく、§1-3 の「今 → 変更後」と例の値を読み、確認に答えます。承認の手続きはありません。", m: [{ w: "u", x: "推奨どおりで" }, { w: "a", x: "確認事項を反映し、必須の確認事項が 0 件になったので ready にしました。継続判定: 設計確定", f: "changes.md" }] },
+    { a: "t", s: 0, k: "保存", n: "changes.md をダウンロード", c: "changes.md をダウンロードすると、watch が検証して当てます。PC に持ち込むのはこれだけです。", t: ["changes.md が届きました", "✓ docs/design/受注入力-締め.md (+54)"] },
+    { a: "h", s: 1, k: "p → Ctrl+V", n: "新しいチャットに貼る", c: "設計書が ready なので、tazuna は実装のパックにします。新しいチャットに貼ります。", t: ["> p", "モード: full (設計書が ready のため実装)"], m: [{ w: "u", x: "(新しいチャットに貼り付け)" }] },
+    { a: "ai", s: 1, c: "設計書に沿ってコードを書きます。途中で仕様を足したくなったら、このチャットで相談すれば構いません。", m: [{ w: "a", x: "保存の前に締めの確認を足しました。ID: R-1", f: "changes.md" }] },
+    { a: "t", s: 1, k: "保存", n: "changes.md をダウンロード", c: "当てて、足した行のコメントに変更の経緯やコメントアウトが無いかを知らせます。1 つでも合わなければ何も書きません。", t: ["✓ src/OrderForm.vb (+31 −4)", "✓ src/OrderRepository.vb (+12)", "コメントの検査: 指摘なし"] },
+    { a: "h", s: 1, k: "b Enter", n: "ビルドして画面で確かめる", r: "画面の動き", c: "ビルドして、画面で 3 月分を直して保存してみます。メッセージが出て保存されないことを確かめます。", t: ["> b", "✓ ビルド (警告 0)"] },
+    { a: "h", s: 2, k: "伝える", n: "「動作確認 OK」", c: "チャットに「ビルド OK、動作確認 OK」と伝えます。", m: [{ w: "u", x: "ビルド OK、動作確認 OK" }] },
+    { a: "ai", s: 2, c: "変えた画面の仕様書を、今のコードから書き直します。最後のバッチなので、判断の理由を仕様書へ移し、設計書を done にします。", m: [{ w: "a", x: "仕様書をコードから書き直しました (4. 操作と処理の流れ・5. 業務ルールと例・7. メッセージ一覧)。判断の理由は「10. 判断の記録」へ移し、設計書を done にしました。継続判定: 引継ぎ", f: "changes.md" }] },
+    { a: "t", s: 2, k: "保存", n: "changes.md をダウンロード", c: "文書を当てて、ひな型の章の抜けや、どこにも無い ID を指すテストが無いかを知らせます。", t: ["✓ docs/spec/受注入力.md (+22 −3)", "✓ docs/design/受注入力-締め.md (status=done)", "✓ docs/HANDOFF.md (+12 −15)", "文書の検査: 指摘なし"] },
+    { a: "h", s: 2, k: "差分を読む", n: "VS Code のソース管理", r: "仕様書の差分", c: "仕様書の差分を、設計書 §1-3 の「変更後」と並べて読みます。コードは読みません。意図と違えば、このチャットで直してもらいます。", t: ["> git diff docs/spec/受注入力.md", "+ R-1  締めた月の受注は保存できない", "+ R-1 例1  3 月を締めた後に 3 月分を直す → 保存しない", "+ R-1 例2  3 月を締めた後に 4 月分を直す → 保存する", "+ E-3  「締め済みのため修正できません。」→ 保存しない"] },
+    { a: "h", s: 3, k: "OK", n: "意図どおり", c: "意図どおりなら、それで終わりです。仕様書はいつも今のコードの説明なので、次の人も仕様書を読めば分かります。" },
+    { a: "t", s: 3, k: "tazuna commit", n: "まとめてコミット", c: "前回のコミットの後に当てた回を、1 つのコミットにまとめます。件名は changes.md の概要から作ります。", t: ["> tazuna commit", "✓ 3 回分を 1 つのコミットにしました", "  締めた月の受注を保存できないようにする"] },
+    { a: "h", s: 3, k: "p Enter", n: "次の変更へ", c: "済んだ設計書はパックに入りません。次の変更は、また p から始めます。", t: ["> p", "モード: design (設計書がすべて済んだため新規作成)"] },
   ];
 
   const LABEL: Record<Who, string> = { h: "あなた", ai: "AI チャット", t: "tazuna" };
@@ -93,7 +89,7 @@
     if (line.startsWith(">")) return "k";
     if (line.startsWith("✓")) return "g";
     if (line.startsWith("!")) return "w";
-    if (line.startsWith("Tazuna") || line.startsWith("  premise") || line.startsWith("  red")) return "c";
+    if (line.startsWith("+")) return "c";
     return "";
   }
 
@@ -118,7 +114,7 @@
       const msgs: { m: NonNullable<Scene["m"]>[number]; j: number }[] = [];
       let key = "";
       let note = "";
-      let gates = 0;
+      let read = "";
       for (let j = 0; j <= i; j++) {
         const x = SCENES[j]!;
         for (const l of x.t ?? []) lines.push({ l, j });
@@ -127,7 +123,7 @@
           key = x.k;
           note = x.n ?? "";
         }
-        if (x.g) gates = x.g;
+        if (x.r) read = x.r;
       }
       const fresh = (j: number) => j === i && i !== last;
 
@@ -165,14 +161,13 @@
 
       q<HTMLElement>("[data-key]").textContent = key || "—";
       q<HTMLElement>("[data-note]").textContent = note;
-      q<HTMLElement>("[data-tally]").textContent = `承認 ${gates} / 4`;
+      q<HTMLElement>("[data-tally]").textContent = `読む: ${read || "—"}`;
       for (const p of panes) p.classList.toggle("act", p.dataset.pane === scene.a);
       for (const e of box.querySelectorAll<HTMLElement>(".sg")) {
         const s = Number(e.dataset.s);
         e.classList.toggle("now", s === scene.s);
         e.classList.toggle("done", s < scene.s);
       }
-      for (const e of box.querySelectorAll<HTMLElement>(".gp")) e.classList.toggle("ok", Number(e.dataset.g) <= gates);
 
       cap.textContent = "";
       const w = document.createElement("span");

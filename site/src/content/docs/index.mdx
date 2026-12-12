@@ -1,10 +1,10 @@
 ---
-title: AI チャットで進める、仕様駆動開発
-description: tazuna は、許可されたチャット AI だけで仕様駆動開発を進めるための CLI です。AI は PC に触れず、決めるのは人、確かめて当てるのは手元の tazuna です。
+title: AI チャットで開発し、仕様書で判断する
+description: tazuna は、許可されたチャット AI だけで開発を進めるための CLI です。AI は PC に触れず、仕様書は AI が今のコードから書くので、コードを読まずに仕様書で判断できます。
 template: splash
 hero:
-  title: AI チャットで進める、仕様駆動開発。
-  tagline: 業務ルールと操作の場面を ID つきで設計書に書き、あなたが承認してから、テスト、実装、仕様書への記録と進めます。書くのは AI チャット、決めるのはあなた、確かめて当てるのはあなたの PC の tazuna です。
+  title: AI チャットで開発し、仕様書で判断する。
+  tagline: 設計も追加の仕様も、今までどおり AI チャットと相談して決めます。動作確認が取れたら、AI が仕様書を今のコードから書き直すので、あなたはコードを読まずに、仕様書の差分で意図どおりかを判断できます。コードを渡すのも、確かめて当てるのも、あなたの PC の tazuna です。
   actions:
     - text: はじめる
       link: /getting-started/
@@ -18,10 +18,10 @@ hero:
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
-import SddPoints from "../../components/SddPoints.astro";
+import Points from "../../components/Points.astro";
 import Boundary from "../../components/Boundary.astro";
 
-<SddPoints />
+<Points />
 
 ## AI に手綱を渡さずに、AI と開発する
 
@@ -30,17 +30,17 @@ AI は PC に一切触れません。行き来するのは、あなたが貼る�
 
 <Boundary />
 
-tazuna は通信もしません。Spec Kit や Kiro のような仕様駆動開発の流れを、AI エージェントを使えない会社でも、
-許可されたチャット AI (M365 Copilot Chat など) だけで踏めます。設計書に業務ルールの表がまだ無いプロジェクトでは、
-コードを渡して変更を安全に当てる道具として使え、あとから[途中から入れる](/flow/adopt/)こともできます。
+tazuna は通信もしません。AI エージェントを使えない会社でも、許可されたチャット AI (M365 Copilot Chat など) だけで
+進められます。docs/ の設計書・仕様書を使わないプロジェクトでは、コードを渡して変更を安全に当てる道具として使え、
+あとから[画面ごとに仕様書を作る](/flow/adopt/)こともできます。
 
 ## 読むところ
 
 <CardGrid>
   <LinkCard title="tazuna とは" description="何をする道具か、AI エージェントとどう違うか" href="/about/" />
-  <LinkCard title="3 者の役割" description="決めるのはあなた、書くのは AI、判定と記録は tazuna" href="/roles/" />
-  <LinkCard title="全体の流れ" description="前提 → テスト → 実装 → 記録 → 完了と、4 つの承認" href="/flow/overview/" />
-  <LinkCard title="デモで見る" description="1 つの機能ができるまでを、場面ごとに再生する" href="/flow/demo/" />
-  <LinkCard title="1 回の往復" description="貼る・保存する・見る。watch の画面のキー" href="/daily/loop/" />
+  <LinkCard title="3 者の役割" description="決めて判断するのはあなた、書くのは AI、確かめて当てるのは tazuna" href="/roles/" />
+  <LinkCard title="全体の流れ" description="設計 → 実装 → 仕様書をコードから書き直す、の 1 回分" href="/flow/overview/" />
+  <LinkCard title="仕様書で判断する" description="仕様書の章立てと、差分の読み方" href="/flow/spec/" />
+  <LinkCard title="デモで見る" description="既存の画面に 1 つの変更を入れるまでを、場面ごとに再生する" href="/flow/demo/" />
   <LinkCard title="導入審査の方へ" description="通信・依存・外部コマンド・残るファイル" href="/security/" />
 </CardGrid>
