@@ -201,3 +201,124 @@ describe("parseChangesRecovering: フォールバック安全性", () => {
     expect(r.issues.map((i) => i.message).join("\n")).toContain("FILE 行の形式が不正");
   });
 });
+
+describe("parseChangesRecovering: 同じファイルの replace セクションをまとめる (v0.44.0)", () => {
+  const twoSections = doc(
+    "## CHANGES",
+    "",
+    "数量のチェックを足し、コメントアウトを消す。",
+    "",
+    "### FILE: SalesApp/FrmOrder.vb (replace)",
+    "<<<<<<< SEARCH",
+    "        Dim price As Decimal",
+    "=======",
+    "        If qty <= 0 Then Exit Sub",
+    "        Dim price As Decimal",
+    ">>>>>>> REPLACE",
+    "",
+    "### FILE: SalesApp/Other.vb (replace)",
+    "<<<<<<< SEARCH",
+    "a",
+    "=======",
+    "b",
+    ">>>>>>> REPLACE",
+    "",
+    "### FILE: SalesApp\\FrmOrder.vb (replace)",
+    "<<<<<<< SEARCH",
+    "        'If MessageBox.Show(\"保存しますか？\") = DialogResult.No Then",
+    "        '    Exit Sub",
+    "        'End If",
+    "=======",
+    ">>>>>>> REPLACE",
+  );
+
+  it("strict ではエラー、寛容パースでブロックを出現順に前のセクションへまとめ、補正として知らせる", () => {
+    expect(parseChanges(twoSections).issues.map((i) => i.message).join("\n")).toContain("FILE セクションが複数あります");
+    const r = parseChangesRecovering(twoSections);
+    expect(r.issues).toEqual([]);
+    expect(r.repairs.map((x) => x.message)).toEqual([
+      "SalesApp/FrmOrder.vb: 同じファイルの replace セクションを、前のセクションにまとめて読みました",
+    ]);
+    expect(r.changeSet.files.map((f) => f.path)).toEqual(["SalesApp/FrmOrder.vb", "SalesApp/Other.vb"]);
+    const rep = r.changeSet.files[0] as ReplaceFileChange;
+    expect(rep.blocks.map((b) => b.search[0])).toEqual([
+      "        Dim price As Decimal",
+      "        'If MessageBox.Show(\"保存しますか？\") = DialogResult.No Then",
+    ]);
+    expect(rep.blocks[1]?.replace).toEqual([]);
+  });
+
+  it("まとめた結果は、はじめから 1 つのセクションに書いたものと同じ", () => {
+    const oneSection = twoSections
+      .replace(
+        ">>>>>>> REPLACE\n\n### FILE: SalesApp/Other.vb (replace)\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n\n### FILE: SalesApp\\FrmOrder.vb (replace)\n",
+        ">>>>>>> REPLACE\n\n",
+      )
+      .concat("\n\n### FILE: SalesApp/Other.vb (replace)\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE");
+    const single = parseChanges(oneSection);
+    expect(single.issues).toEqual([]);
+    const merged = parseChangesRecovering(twoSections);
+    const strip = (files: typeof single.changeSet.files) =>
+      files.map((f) => (f.op === "replace" ? { path: f.path, blocks: f.blocks.map((b) => [b.search, b.replace]) } : f));
+    expect(strip(merged.changeSet.files)).toEqual(strip(single.changeSet.files));
+  });
+
+  it("replace 以外が混ざるとき (delete と replace・replace と rewrite) はエラーのまま", () => {
+    for (const second of [
+      ["### FILE: a.ts (rewrite)", "<<<<<<< CONTENT", "x", ">>>>>>> END"],
+      ["### FILE: a.ts (delete)"],
+    ]) {
+      const text = doc(
+        "## CHANGES",
+        "",
+        "概要。",
+        "",
+        "### FILE: a.ts (replace)",
+        "<<<<<<< SEARCH",
+        "old",
+        "=======",
+        "new",
+        ">>>>>>> REPLACE",
+        ...second,
+      );
+      const r = parseChangesRecovering(text);
+      expect(r.repairs).toEqual([]);
+      expect(r.issues.map((i) => i.message).join("\n")).toContain("FILE セクションが複数あります");
+    }
+    const deleteFirst = doc(
+      "## CHANGES",
+      "",
+      "概要。",
+      "",
+      "### FILE: a.ts (delete)",
+      "### FILE: a.ts (replace)",
+      "<<<<<<< SEARCH",
+      "old",
+      "=======",
+      "new",
+      ">>>>>>> REPLACE",
+    );
+    expect(parseChangesRecovering(deleteFirst).issues.map((i) => i.message).join("\n")).toContain(
+      "FILE セクションが複数あります",
+    );
+  });
+
+  it("まとめた先のセクションにブロックが無ければエラーのまま", () => {
+    const text = doc(
+      "## CHANGES",
+      "",
+      "概要。",
+      "",
+      "### FILE: a.ts (replace)",
+      "<<<<<<< SEARCH",
+      "old",
+      "=======",
+      "new",
+      ">>>>>>> REPLACE",
+      "### FILE: a.ts (replace)",
+    );
+    const r = parseChangesRecovering(text);
+    expect(r.repairs).toEqual([]);
+    expect(r.issues.map((i) => i.message).join("\n")).toContain("ブロックがありません");
+  });
+});

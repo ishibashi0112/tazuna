@@ -568,11 +568,40 @@ suite("procedure: v10(コメント方針・<environment>・自己検証の表)",
       "changes.md の CHANGES の概要に書いてください",
       "古いコードをコメントアウトして残さないでください",
       "既存コードにある修正履歴のコメント(日付・担当者・START / END の印など)は、書き方の手本にしないでください",
-      "変更する範囲の外のコメントには触れないでください",
+      "変更するメソッドの外のコメントには触れないでください",
     ]) {
       assert.ok(section.includes(phrase), `コメントの節に「${phrase}」がない`);
     }
     assert.ok(text.includes("ただしコメントは次の「コード中のコメント」に従います"));
+  });
+
+  test("v23: 変えるメソッドの経緯・コメントアウト・言い直しは依頼に無くても消し、メソッドの外には触れない", () => {
+    assert.strictEqual(PROCEDURE_VERSION >= 23, true);
+    for (const layout of ["solution", "generic"] as const) {
+      for (const mode of PROCEDURE_MODES) {
+        const text = renderBuiltinProcedure(mode, { layout });
+        const section = text.slice(text.indexOf(COMMENT_HEADING));
+        for (const phrase of [
+          "今回変更するメソッド(VB の Sub / Function・プロパティを含む。直前の説明のコメントと、メソッドを囲む START / END の印も含む)",
+          "依頼に無くても同じ変更で削除してください",
+          "コードを読めば分かることを言い直しているだけのコメント",
+          "コードに合わせて直すか削除してください",
+          "「なぜそうするか」のコメント(利用者の要望や業務の事情を書いたものを含む)は、短くせず文言のまま残します",
+          "ファイルの先頭の更新履歴や、ほかのメソッドの修正履歴も残します",
+        ]) {
+          assert.ok(section.includes(phrase), `${layout}/${mode}: コメントの節に「${phrase}」がない`);
+        }
+        assert.ok(!section.includes("変更する範囲の外のコメントには触れないでください"), `${layout}/${mode}`);
+      }
+      for (const mode of ["full", "implement"] as const) {
+        assert.ok(
+          MODE_SECTIONS_BY_LAYOUT[layout][mode].includes(
+            "変更したメソッドに、変更の経緯のコメントやコメントアウトした古いコードが残っていない(ほかのメソッドのコメントは変えていない)",
+          ),
+          `${layout}/${mode}: 自己検証`,
+        );
+      }
+    }
   });
 
   test("自己検証の表から「空行・インデント込みで逐語一致か」を外し、呼んでいるものの実在を確かめる列にした", () => {
