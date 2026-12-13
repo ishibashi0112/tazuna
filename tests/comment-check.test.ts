@@ -1,5 +1,5 @@
 /**
- * コードのコメントの検査 (v0.37.0。変更の経緯・コメントアウトしたコード・Designer の手書き)、理由のコメントの ID
+ * コードのコメントの検査 (v0.37.0。変更の経緯・コメントアウトしたコード・Designer の手書き)、ID のコメント
  * (docs check)、verify の足したコメントの数。0.43.0 で厳しさ「厳格」を無くし、当てた後に知らせるだけにした
  */
 import { spawnSync } from "node:child_process";
@@ -17,7 +17,9 @@ import {
   describeCommentStats,
   findCommentIdRefs,
   historyReason,
+  isIdOnlyComment,
   lineComments,
+  ruleTextReason,
   type CommentLanguage,
 } from "../src/core/comment-check.ts";
 import { checkDocs } from "../src/core/docs-check.ts";
@@ -235,12 +237,42 @@ describe("足した・変えた行だけを見る (checkComments)", () => {
   });
 });
 
-describe("理由のコメントの ID (findCommentIdRefs と docs check)", () => {
-  it("コメントの中の R-n / S-n だけ。「R-3: 」で始まる書き方を見分ける", () => {
-    const refs = findCommentIdRefs("a.vb", ['s = "R-1"', "x = 1 ' R-3: 締めた月は直せない", "' S-2 の画面から呼ぶ (R-10.5 は版数)"]);
+describe("業務ルールのコメントは ID だけ (手順文 v22)", () => {
+  it("ID だけのコメントを見分け、ID に続けて中身を書いたものを挙げる", () => {
+    for (const text of ["R-9", "R-10・R-11", "R-10, R-11", "R-1 例2", "S-3"]) {
+      expect([text, isIdOnlyComment(text), ruleTextReason(text)]).toEqual([text, true, null]);
+    }
+    for (const text of ["R-9: 数量が 0 以下の受注は登録しない", "R-9 数量", "R-9：締め", "R-10・R-11: 得意先と商品"]) {
+      expect([text, ruleTextReason(text)]).toEqual([text, expect.stringContaining("業務ルールの中身")]);
+    }
+    // ID で始まらない・別の番号 (版数・長い番号・区切りの無いもの) は挙げない
+    for (const text of ["数量のチェック (R-9)", "S-1.5 版", "R-9-1 x", "R-12345 x", "R-3abc"]) {
+      expect([text, ruleTextReason(text)]).toEqual([text, null]);
+    }
+  });
+
+  it("docs/ 連携のあるときだけ (ruleIds) 知らせ、ID だけのコメントはコメントアウトしたコードとみなさない", () => {
+    const after = ["Sub A()", "  ' R-9", "  If qty < 1 Then ' R-9: 数量が 0 以下", "  ' R-10・R-11", "End Sub"];
+    expect(checkComments([{ path: "a.vb", before: null, after }])).toEqual([]);
+    const issues = checkComments([{ path: "a.vb", before: null, after }], { ruleIds: true });
+    expect(issues.map((i) => [i.kind, i.line])).toEqual([["rule-text", 3]]);
+  });
+
+  it("経緯が入っていれば経緯として挙げる (1 行 1 つ)", () => {
+    const issues = checkComments([{ path: "a.vb", before: null, after: ["' R-9: 2026/12/13 追加"] }], { ruleIds: true });
+    expect(issues.map((i) => i.kind)).toEqual(["history"]);
+  });
+});
+
+describe("ID のコメント (findCommentIdRefs と docs check)", () => {
+  it("コメントの中の R-n / S-n だけ。ID だけのコメントと「R-3: 」で始まる書き方を見分ける", () => {
+    const refs = findCommentIdRefs("a.vb", ['s = "R-1"', "x = 1 ' R-3: 締めた月は直せない", "' S-2 の画面から呼ぶ (R-10.5 は版数)", "x = 2 ' R-4", "' R-5・R-6"]);
     expect(refs.map((r) => [r.id, r.line, r.leading])).toEqual([
       ["R-3", 2, true],
       ["S-2", 3, false],
+      ["R-4", 4, true],
+      ["R-5", 5, true],
+      ["R-6", 5, true],
     ]);
   });
 
@@ -378,12 +410,28 @@ describe("当てるときの検査", () => {
     expect(shown).not.toContain("strictness");
   });
 
-  it("書いたコードのコメントが無い ID を指せば、当てた後に知らせる", async () => {
+  it("書いたコードのコメントが無い ID を指せば、当てた後に知らせる (ID だけのコメントも)", async () => {
     const spec = doc("# 受注 仕様書", "", "| ID | ルール | 根拠 |", "|---|---|---|", "| R-1 | 送料は 1 件ごと | 設計書 |", "");
     const root = project({ docs: true }, { "docs/spec/受注.md": spec });
-    const file = changes(["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-9: 送料", "  return q + 500;", ">>>>>>> REPLACE", ""]);
+    const file = changes(["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-9", "  return q + 500;", ">>>>>>> REPLACE", ""]);
     expect(await applyCommand([file, "--root", root, "--yes"])).toBe(0);
-    expect(output.join("")).toContain("コメントが指す R-9 は、設計書にも仕様書にもありません");
+    const shown = output.join("");
+    expect(shown).toContain("コメントが指す R-9 は、設計書にも仕様書にもありません");
+    expect(shown).not.toContain("業務ルールの中身");
+  });
+
+  it("docs/ 連携があれば、ID に続けて業務ルールの中身を書いたコメントを知らせる (止めない)", async () => {
+    const spec = doc("# 受注 仕様書", "", "| ID | ルール | 根拠 |", "|---|---|---|", "| R-1 | 送料は 1 件ごと | 設計書 |", "");
+    const change = ["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-1: 送料は 1 件ごとに 500 円", "  return q + 500;", ">>>>>>> REPLACE", ""];
+    const linked = project({ docs: true }, { "docs/spec/受注.md": spec });
+    expect(await applyCommand([changes(change), "--root", linked, "--yes"])).toBe(0);
+    const shown = output.join("");
+    expect(shown).toContain("src/order.ts 2 行目 (業務ルールの中身): // R-1: 送料は 1 件ごとに 500 円");
+    expect(shown).toContain("業務ルールのコメントは ID だけにします");
+    output = [];
+    const plain = project({});
+    expect(await applyCommand([changes(change), "--root", plain, "--yes"])).toBe(0);
+    expect(output.join("")).not.toContain("業務ルールの中身");
   });
 
   it.skipIf(!hasGit)("docs check: 廃止の ID を指すコメントを挙げる (git の一覧のコード。テストのファイルは見ない)", async () => {

@@ -55,6 +55,7 @@ import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { commitPending, lookupPendingCommit, shortSha, type PendingLookup } from "./commit-apply.ts";
 import { noteAppliedDocs } from "./docs.ts";
+import { hasDocsConfig } from "./docs-check-run.ts";
 import {
   checkComments,
   COMMENT_FIXES,
@@ -442,8 +443,9 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     );
     return done("failed", 1);
   }
-  // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0)。知らせるだけ
-  const commentIssues = checkComments(commentFilesOf(applicable, states));
+  // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0。docs/ 連携が
+  // あれば業務ルールの中身を写したコメントも。0.43.0)。知らせるだけ
+  const commentIssues = checkComments(commentFilesOf(applicable, states), { ruleIds: docsLinked(root) });
   const commentLines =
     commentIssues.length === 0 ? [] : ["コメントの検査 (changes.md が足した・変えた行):", ...describeCommentIssues(commentIssues, maskLine)];
   if (commentIssues.length > 0) {
@@ -705,6 +707,15 @@ function decodeText(bytes: Uint8Array | null | undefined): string | null {
     return decodeSourceBuffer(Buffer.from(bytes));
   } catch {
     return null;
+  }
+}
+
+/** docs/ 連携のあるプロジェクトか (業務ルールの ID を使う。読めなければ無いとみなす) */
+function docsLinked(root: string): boolean {
+  try {
+    return hasDocsConfig(root);
+  } catch {
+    return false;
   }
 }
 

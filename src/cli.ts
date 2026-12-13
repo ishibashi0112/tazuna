@@ -38,7 +38,7 @@ Usage:
                         通った後、テストを弱める変更・DB への書き込みなど人が見る所を出して
                         承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ
   ${T} docs check     docs/ の文書を検査する (ひな型の章・記入指示の残り・大きさ・仕様書の業務ルールと
-                        場面の ID とテストのつながり・対象ファイル・理由のコメントの ID)
+                        場面の ID とテストのつながり・対象ファイル・ID のコメント)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
   ${T} migrate        旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (slnmix.config.json・

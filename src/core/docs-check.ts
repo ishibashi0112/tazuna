@@ -11,7 +11,7 @@
  *   (自動テストを使っているときだけ: 「テスト」の章のテストの列に書いてあるか、ID を指すテストのファイルがあるとき。verify.md と手動確認だけでは求めない)。
  *   テストが指す ID・「テスト」の章の ID が業務ルール・場面の表にあるか
  * - 対象ファイル (仕様書の §13): 書いたファイルがあるか
- * - コードのコメントが指す ID (理由のコメント「' R-3: …」): 廃止の ID・どこにも無い ID
+ * - コードのコメントが指す ID (業務ルールの ID のコメント「' R-3」。0.42.0 以前の「' R-3: …」も): 廃止の ID・どこにも無い ID
  *
  * 0.35〜0.42 の記録の段の検査 (設計書の ID が仕様書へ移ったか) は、開発の流れと一緒に 0.43.0 で外した
  * (仕様書はコードから書くため、設計書と仕様書を突き合わせない)。どれも知らせるだけ (warning)。
@@ -42,7 +42,7 @@ export interface DocsCheckInput {
   exists: (path: string) => boolean;
   /** 文書 1 つの大きさの目安 (文字数) */
   sizeLimit?: number;
-  /** コードのコメントが指す業務ルール・場面の ID (理由のコメント「' R-3: …」。テストのファイルは refs で見る) */
+  /** コードのコメントが指す業務ルール・場面の ID (ID のコメント「' R-3」か「' R-3: …」。テストのファイルは refs で見る) */
   comments?: readonly CommentIdRef[];
 }
 
@@ -450,7 +450,7 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
     warn("unknown-ref", ref.path, ref.line, `${ref.label} が指す ${ref.id} は、設計書にも仕様書にもありません`);
   }
 
-  // コードのコメントが指す ID: 廃止の ID (どこかで廃止なら廃止) と、どこにも無い ID (「R-3: 」で始まる理由のコメントだけ。
+  // コードのコメントが指す ID: 廃止の ID (どこかで廃止なら廃止) と、どこにも無い ID (ID だけのコメントか「R-3: 」で始まるコメントだけ。
   // 文の中の「S-1」は別の意味のことがあるため)
   const retiredIn = new Map<string, string>();
   for (const doc of [...specs, ...designs]) for (const row of doc.items) if (row.retired && !retiredIn.has(row.id)) retiredIn.set(row.id, doc.path);

@@ -502,7 +502,10 @@ npm の tazuna は 2026-11-01 時点で空き。
   利用者は仕様書を薄くする案を退け、人に分かりやすく厚くすることを求めた
   ②**手順文 v22・ひな型 v9** (assets/procedure.ts・assets/docTemplates.ts): PROCEDURE_MODES は full / plan / implement / design。
   tests / record モードと `{{FLOW_SECTIONS}}` を外した (0.42.0 以前の procedure.md に残る `{{FLOW_SECTIONS}}` は空文字にする)。
-  docs 連携の節に「仕様書をコードから書く」(動作確認が取れた回・コードのとおり・既知の制限・判断の記録・ID の理由のコメントとテストの名前)。
+  docs 連携の節に「仕様書をコードから書く」(動作確認が取れた回・コードのとおり・既知の制限・判断の記録・ID のコメントとテストの名前)。
+  **業務ルールを実装した所のコメントは ID だけ** (`' R-3`。ルールの中身 (条件・値・メッセージ) と理由は仕様書の ID の行と判断の記録へ。
+  利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない」から、マージの前に利用者が選んだ。コメントに中身を写すと、
+  コードと食い違ったときに仕様書の差分を読む人に誤りが見えにくくなる)。
   仕様書のひな型は 13 章 (概要・用語・画面構成・操作と処理の流れ・業務ルールと例・DB の読み書き・エラー時とメッセージ一覧・操作の場面・
   未実装と既知の制限・判断の記録・テスト・更新履歴・対象ファイル)。設計書は今回の変更 1 回分の依頼と判断のメモで、§1-3 に
   「仕様書の変わる所 (今 → 変更後)」。確かめ方・区分の列は無くした
@@ -536,6 +539,10 @@ npm の tazuna は 2026-11-01 時点で空き。
   見分けられないため)。commentedCodeReason = 言語ごとの形 (代入・呼び出し・制御構文・`;` で終わる文・`{` / `}`・SQL の大文字の
   キーワード) で、英語の 3 語以上の文・日本語は強い形のときだけ、TODO / eslint / @ などの指示は除く。説明のコメントと行末のコメントは
   コメントアウトとみなさない。Designer.vb / .cs (isDesignerPath) は、コメントの外のコードが制御構文・ラムダ・AddHandler などなら designer。
+  ruleTextReason = 先頭の ID (`R-3`・`R-10・R-11`・`R-1 例2`) に続けて `:` か空白の後に中身を書いたコメント (rule-text「業務ルールの中身」)。
+  ID だけ (isIdOnlyComment) と文の中の ID (`数量 (R-9)`) は数えない。docs/ 連携のあるプロジェクト (docs-check-run.ts の hasDocsConfig。
+  設定だけを読む) のときだけ見る (checkComments の ruleIds。ID の無いプロジェクトの「R-1」は別の意味かもしれないため)。順は経緯 → 業務ルールの中身 →
+  コメントアウト → designer。findCommentIdRefs は ID だけのコメントも先頭の ID として読む (comment-unknown / comment-retired)。
   適用 (commands/apply.ts の commentFilesOf: 消すもの・読めないもの・1 MiB 超は見ない) は当てた結果の後に行番号つきで知らせる。
   行は maskCredentials (strict) で伏せる。verify の記録に足した行のうちコメントの割合 (commentStats)。テストは tests/comment-check.test.ts
   ⑦**変えた行とテスト** (v0.38.0。verify のまま残す): verify の手順 (PC ごとの設定) に `coverage` (文字列か配列、10 個まで。
@@ -550,7 +557,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   説明から作ったもの。.NET Framework の VB は未確認)。テストは tests/coverage.test.ts
   ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
   記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
-  既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
+  既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した。ID だけのコメントは
+  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
   突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)

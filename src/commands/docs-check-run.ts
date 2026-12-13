@@ -25,6 +25,12 @@ export type DocsLookup =
   | { kind: "found"; docs: DocsResolution; refs: IdReference[]; warnings: string[] };
 
 /** ルートの設定の docs/ 連携を読み、文書とテストのファイルが指す ID を集める */
+/** docs/ 連携が設定されているか (設定ファイルだけを読む。文書・テストは読まない) */
+export function hasDocsConfig(root: string): boolean {
+  const configResult = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
+  return configResult.conflict === undefined && configResult.config.docs !== undefined;
+}
+
 export function lookupDocs(root: string): DocsLookup {
   const configResult = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
   if (configResult.conflict !== undefined) return { kind: "no-docs", message: configResult.conflict };
@@ -105,7 +111,7 @@ export interface DocsCheckOptions {
 const COMMENT_SCAN_MAX_BYTES = 1024 * 1024;
 
 /**
- * コードのコメントが指す業務ルール・場面の ID (理由のコメント)。テストのファイルは名前を scanIdReferences が見るので
+ * コードのコメントが指す業務ルール・場面の ID (ID のコメント)。テストのファイルは名前を scanIdReferences が見るので
  * 見ない。状態ディレクトリ (履歴の写し) も見ない
  */
 export function scanCommentIds(root: string, options: DocsCheckOptions = {}): CommentIdRef[] {
