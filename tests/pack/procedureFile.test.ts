@@ -482,12 +482,12 @@ suite("procedureFile: docs/ 連携(フェーズ 6)", () => {
   test("仕様書がなければ <docs> の注記で、動作確認が取れた回にコードから作るよう求める(パック・本文とも)", () => {
     const t = tail({ docs: docsTail({ "docs/design/a.md": "<!-- slnmix design: status=ready -->\n# d\n" }, "full") });
     for (const text of [assembleOutput("本文\n", t), buildPromptText(t, "p.xml") ?? ""]) {
-      assert.ok(text.includes("- 仕様書(kind=\"spec\")はまだありません。バッチの動作確認が取れた回に、今のコードから"));
+      assert.ok(text.includes("- 仕様書(kind=\"spec\")はまだありません。動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから"));
       assert.ok(text.includes("- 引継ぎ書(kind=\"handoff\")はまだありません"));
     }
     const designTail = tail({ docs: docsTail({ "docs/design/a.md": DRAFT }) });
     const designText = buildPromptText(designTail, "p.xml") ?? "";
-    assert.ok(!designText.includes("はまだありません。バッチの動作確認が取れた回に"));
+    assert.ok(!designText.includes("はまだありません。動作確認が取れた回に"));
     assert.ok(designText.includes("改修対象の画面・機能に限った今の仕様書"));
   });
 

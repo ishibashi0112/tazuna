@@ -324,12 +324,12 @@ suite("procedure: 描画", () => {
       "中身はすべてコードから書きます",
       "関数名・コントロール名は括弧で添えるだけ",
       "コードの文言をそのまま書きます",
-      "コードが設計書と違う・不具合に見えるときも、仕様書はコードのとおりに書き",
+      "コードが依頼・決めたこと・設計書と違う、または不具合に見えるときも、仕様書はコードのとおりに書き",
       "読むのは式そのものです(コードのコメント・メッセージ・前の回答の方針は、式と食い違っていることがあります)",
       "業務ルールを実装した所のコメントは ID だけにしてください(例: `' R-3`。",
       "ルールの中身(条件・値・メッセージ)とその理由はコメントに書き写さず",
       "docs: 変更なし (理由)",
-      "仕様書の「判断の記録」へ移し、設計書の状態行を status=done にする",
+      "仕様書の「判断の記録」へ移し、設計書の状態行を status=done にします",
     ]) {
       assert.ok(DOCS_SECTIONS.includes(phrase), `docs の節に「${phrase}」がない`);
     }
@@ -568,11 +568,67 @@ suite("procedure: v10(コメント方針・<environment>・自己検証の表)",
       "changes.md の CHANGES の概要に書いてください",
       "古いコードをコメントアウトして残さないでください",
       "既存コードにある修正履歴のコメント(日付・担当者・START / END の印など)は、書き方の手本にしないでください",
-      "変更する範囲の外のコメントには触れないでください",
+      "変更するメソッドの外のコメントには触れないでください",
     ]) {
       assert.ok(section.includes(phrase), `コメントの節に「${phrase}」がない`);
     }
     assert.ok(text.includes("ただしコメントは次の「コード中のコメント」に従います"));
+  });
+
+  test("v23: 変えるメソッドの経緯・コメントアウト・言い直しは依頼に無くても消し、メソッドの外には触れない", () => {
+    assert.strictEqual(PROCEDURE_VERSION >= 23, true);
+    for (const layout of ["solution", "generic"] as const) {
+      for (const mode of PROCEDURE_MODES) {
+        const text = renderBuiltinProcedure(mode, { layout });
+        const section = text.slice(text.indexOf(COMMENT_HEADING));
+        for (const phrase of [
+          "今回変更するメソッド(VB の Sub / Function・プロパティを含む。直前の説明のコメントと、メソッドを囲む START / END の印も含む)",
+          "依頼に無くても同じ変更で削除してください",
+          "コードを読めば分かることを言い直しているだけのコメント",
+          "コードに合わせて直すか削除してください",
+          "「なぜそうするか」のコメント(利用者の要望や業務の事情を書いたものを含む)は、短くせず文言のまま残します",
+          "ファイルの先頭の更新履歴や、ほかのメソッドの修正履歴も残します",
+        ]) {
+          assert.ok(section.includes(phrase), `${layout}/${mode}: コメントの節に「${phrase}」がない`);
+        }
+        assert.ok(!section.includes("変更する範囲の外のコメントには触れないでください"), `${layout}/${mode}`);
+      }
+      for (const mode of ["full", "implement"] as const) {
+        assert.ok(
+          MODE_SECTIONS_BY_LAYOUT[layout][mode].includes(
+            "変更したメソッドに、変更の経緯のコメントやコメントアウトした古いコードが残っていない(ほかのメソッドのコメントは変えていない)",
+          ),
+          `${layout}/${mode}: 自己検証`,
+        );
+      }
+    }
+  });
+
+  test("v24: 設計書は使うときだけ。動作確認 OK の回は設計書が無くても仕様書を書き直し、引継ぎ書は続きがあるときだけ", () => {
+    assert.strictEqual(PROCEDURE_VERSION >= 24, true);
+    for (const layout of ["solution", "generic"] as const) {
+      const text = renderBuiltinProcedure("full", { layout, docs: true });
+      for (const phrase of [
+        "設計書は、ユーザーが使うときだけのものです。design モードのとき以外で、<docs> に作業中の設計書(status が draft か ready)が無ければ、設計書を作らずに、依頼とこのチャットでの相談から直接変更を出してください",
+        "相談で決めたことは、動作確認が取れた回に仕様書の業務ルール・例と「判断の記録」に書きます",
+        "設計書が無いまま依頼が大きいと分かったとき(新しい画面やテーブルを作る・複数の画面にまたがる・何回かの changes.md に分けて実装する・決めることが多い)は、変更を出さずに、設計書で進めることを勧めてください",
+        "tazuna pack --mode design --design <名前> でパックを作り直し",
+        "ユーザーがこのまま進めると言えば、設計書なしで進めます",
+        "依頼とこのチャットで決めたこと(設計書があればその業務ルールと例)に 1 つずつ照らしてください",
+        "仕様書の更新(同意を待たない): ユーザーがビルドと動作確認の成功を伝えたら、その回答で、変更した画面・機能の仕様書を",
+        "設計書のバッチを実装しているときはバッチが 1 つ完了したときで",
+        "仕様書を更新するときに続きの作業が残っていれば(設計書のバッチが残っている・依頼の一部がまだ)、同じ changes.md で引継ぎ書",
+        "続きの作業が残っていなければ、引継ぎ書は新しく作りません",
+        "次の依頼はこのチャットで続けられます",
+        "仕様書・引継ぎ書だけの changes.md は数えない",
+      ]) {
+        assert.ok(text.includes(phrase), `${layout}: 「${phrase}」がない`);
+      }
+      // 0.43.0 までの「実装バッチが 1 つ完了し…」を引き金にした毎回の引継ぎは無い
+      assert.ok(!text.includes("「引継ぎ」(同意を待たない): 実装バッチが 1 つ完了し"), layout);
+    }
+    // docs/ 連携の無い本文には設計書の話を入れない
+    assert.ok(!renderBuiltinProcedure("full").includes("設計書は、ユーザーが使うときだけのものです"));
   });
 
   test("自己検証の表から「空行・インデント込みで逐語一致か」を外し、呼んでいるものの実在を確かめる列にした", () => {
@@ -608,17 +664,18 @@ suite("procedure: v10(コメント方針・<environment>・自己検証の表)",
   });
 });
 
-suite("procedure: v13(質問で止めず前提を書く・推奨の答え・目的と完了の条件)", () => {
+suite("procedure: v13 / v24(前提を書く・曖昧なら先に聞く・推奨の答え・目的と完了の条件)", () => {
   function principles(text: string): string {
     const start = text.indexOf("\n## 判断の原則\n");
     return text.slice(start, text.indexOf("\n## コード中のコメント\n"));
   }
 
-  test("判断の原則: 質問で止まらず、前提を CHANGES の概要に「前提: 」の行で書く", () => {
+  test("判断の原則: 細かい点は質問せず、前提を CHANGES の概要に「前提: 」の行で書く (v24 から振る舞いの曖昧さは先に聞く)", () => {
     for (const layout of ["solution", "generic"] as const) {
       const text = principles(renderBuiltinProcedure("full", { layout }));
       for (const phrase of [
-        "質問で止まらずに、最も確からしい読み方で変更を出してください",
+        "依頼で決まっていることだけで書ける変更は、質問せずにそのまま変更を出してください",
+        "振る舞いを左右しない細かい点(名前の付け方・定数の置き場所・内部の書き方など)は質問せず",
         "CHANGES の概要の 2 行目以降に「前提: 」で始まる行で 1 つずつ書いてください",
         "名前の付いた定数などにまとめてください",
         "1 つずつ推奨の答えを添えてください",
@@ -626,20 +683,31 @@ suite("procedure: v13(質問で止めず前提を書く・推奨の答え・目�
         assert.ok(text.includes(phrase), `${layout}: 「${phrase}」がない`);
       }
       assert.ok(!text.includes("推測で埋めず、質問してください"), `${layout}: v12 の文が残っている`);
+      assert.ok(!text.includes("質問で止まらずに"), `${layout}: v13 の「質問で止まらず」が残っている`);
       assert.ok(!text.includes("{{"), `${layout}: プレースホルダが残っている`);
     }
   });
 
-  test("質問だけで終えてよいのは 4 つの場合だけ(変える範囲は構成ごとの語句)", () => {
+  test("質問だけで終えるのは振る舞いの曖昧さと 4 つの場合 (変える範囲は構成ごとの語句。v24)", () => {
     const stops = (text: string) => principles(text).match(/^  - .+$/gm);
     const solution = stops(renderBuiltinProcedure("full"));
-    assert.strictEqual(solution?.length, 4);
-    assert.ok(solution?.[0]?.includes("どのフォーム・処理を変えるのか"));
+    assert.strictEqual(solution?.length, 5);
+    assert.ok(solution?.[0]?.includes("画面の振る舞いや業務ルール(条件と境目の値・画面に出すメッセージ・DB に入れる値・エラーのときの動き)を左右する"));
+    assert.ok(solution?.[1]?.includes("どのフォーム・処理を変えるのか"));
     const generic = stops(renderBuiltinProcedure("full", { layout: "generic" }));
-    assert.strictEqual(generic?.length, 4);
-    assert.ok(generic?.[0]?.includes("どの画面・モジュールを変えるのか"));
+    assert.strictEqual(generic?.length, 5);
+    assert.ok(generic?.[1]?.includes("どの画面・モジュールを変えるのか"));
     const cs = stops(renderBuiltinProcedure("full", { languages: ["cs"] }));
     assert.deepStrictEqual(cs, solution);
+  });
+
+  test("v24: 答えで決まったことは「決定: 」の行、「そのまま実装して」なら聞かずに推奨の答えを前提にする", () => {
+    for (const layout of ["solution", "generic"] as const) {
+      const text = principles(renderBuiltinProcedure("full", { layout }));
+      assert.ok(text.includes("ユーザーが答えたら同じチャットで変更を出し、答えで決まったことを CHANGES の概要に「決定: 」で始まる行で 1 つずつ書いてください"));
+      assert.ok(text.includes("ユーザーが「そのまま実装して」のように質問せずに進めるよう伝えたときは、上の場合でも質問せず、推奨の答えを「前提: 」の行に書いて変更を出してください"));
+      assert.ok(text.includes("回答の構成が変更を出さないとしているモード(plan・design)では、そちらに従い"));
+    }
   });
 
   test("full の方針は、質問だけで終えるときに当たらなければ前提として書いて進める", () => {

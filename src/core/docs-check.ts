@@ -48,6 +48,7 @@ export interface DocsCheckInput {
 
 export type DocsIssueCode =
   | "missing-chapter"
+  | "legacy-layout"
   | "empty-chapter"
   | "template-comment"
   | "placeholder"
@@ -244,6 +245,27 @@ const DOC_LABELS: Readonly<Record<CheckedDocKind, string>> = {
   rules: "プロジェクトの決まり",
 };
 
+/**
+ * 0.42.0 までの仕様書のひな型 (v8 まで) にだけある章。0.43.0 のひな型 v9 で章立てを変えた
+ * (画面構成・操作と処理の流れ・業務ルールと例・DB の読み書き・メッセージ一覧・判断の記録)
+ */
+const LEGACY_SPEC_CHAPTERS = ["画面と操作", "機能一覧", "処理フロー", "業務ルール・制約", "エラー時・0件時の振る舞い", "設計からの意図的な逸脱"].map(
+  normalizeTitle,
+);
+
+/**
+ * 前の版 (0.42.0 まで) のひな型の章立ての仕様書か。前のひな型にだけある章が 2 つ以上あるもの。
+ * 中身はそのまま使え、次に AI が仕様書を書き直す回に今の章立てへ移す (0.44.0)
+ */
+export function isLegacySpecLayout(content: string): boolean {
+  const titles = new Set(chapters(scanLines(content)).map((c) => normalizeTitle(c.title)));
+  return LEGACY_SPEC_CHAPTERS.filter((t) => titles.has(t)).length >= 2;
+}
+
+/** 前の版のひな型の章立ての仕様書の知らせ (章が足りない・空の指摘の代わりに 1 つだけ) */
+export const LEGACY_SPEC_MESSAGE =
+  "前の版 (0.42.0 まで) のひな型の章立てです。中身はこのまま使え、次に動作確認が取れた回に AI が今の章立て (ひな型の 13 章) で書き直します";
+
 /** 必須の章・ひな型の残り */
 function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
   const issues: DocsIssue[] = [];
@@ -254,6 +276,18 @@ function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
     issues.push({ severity: "warning", code, path: doc.path, line, message });
   };
   const own = chapters(lines);
+  // 前の版のひな型で書いた仕様書は、今のひな型の章が足りないのが当たり前なので、章の指摘を 1 つにまとめる
+  // (ひな型の上書きが前の章立てなら、足りない章が無いのでここに来ない)
+  const templateTitles = chapters(scanLines(template)).map((t) => normalizeTitle(t.title));
+  const ownKeys = own.map((c) => normalizeTitle(c.title));
+  if (
+    doc.kind === "spec" &&
+    isLegacySpecLayout(doc.content) &&
+    templateTitles.some((key) => !ownKeys.some((c) => titlesMatch(c, key)))
+  ) {
+    warn("legacy-layout", null, LEGACY_SPEC_MESSAGE);
+    return issues;
+  }
   const ownTitles = own.map((c) => ({ chapter: c, key: normalizeTitle(c.title) }));
   for (const t of chapters(scanLines(template))) {
     const key = normalizeTitle(t.title);

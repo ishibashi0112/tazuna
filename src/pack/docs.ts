@@ -9,10 +9,12 @@
  * - 引継ぎ書 (handoff) チャット間の申し送りだけ(1 ファイル固定、rewrite で更新)
  *
  * モードの決め方(--mode 省略時。推測しない: 状態行がなければ ready 扱いにして警告):
- *   設計書なし・すべて done   → design(新規作成)
+ *   設計書なし・すべて done   → full(依頼はユーザーがチャットに書く。<task> を付けない。0.44.0)
  *   draft の設計書が 1 件     → design(その設計書を継続)
  *   draft の設計書が 2 件以上 → エラー(--design で対象を指定してもらう)
  *   ほかが ready              → full(引継ぎ書があれば続きから、なければ最初のバッチ)
+ * 設計書は使いたいときだけ (--mode design で新規、--design <名前> で指定)。0.43.0 までは設計書なし・すべて done も
+ * design (新しい設計書を作る) だったが、利用者の「パックを渡してやりたいことを伝えるだけにしたい」から変えた
  *
  * 0.31〜0.42 の開発の流れ (業務ルール・場面の承認、テスト・記録の段) は 0.43.0 で外した。業務ルール・場面の
  * ID の表がある設計書も、状態行だけで扱う
@@ -37,6 +39,10 @@ import {
 import type { ProcedureMode } from "./assets/procedure.ts";
 import type { DocsConfig } from "./slnmixConfig.ts";
 import type { ParseDiagnostic } from "./types.ts";
+import { LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
+import { isLegacySpecLayout } from "../core/docs-check.ts";
+
+const MIGRATE_COMMAND = `${TOOL_NAME} migrate`;
 
 export interface DesignStatus {
   /** done = 実装と仕様書への反映が済んだ (v0.43.0。パックに入れない) */
@@ -53,7 +59,15 @@ export interface DocEntry {
   content: string;
   /** 設計書のみ。状態行がなければ undefined */
   status?: DesignStatus | undefined;
+  /**
+   * 設計書のみ。0.42.0 までの開発の流れ (状態ディレクトリの flow.json) で、実装を済みにした (implemented) か
+   * 完了にした (done) 設計書 (0.44.0)。当時は状態行を ready のまま、段を flow.json にだけ記録していたため
+   */
+  legacyStage?: LegacyFlowStage | undefined;
 }
+
+/** 0.42.0 までの開発の流れで設計書が進んだ段 (仕様書への記録の手前 / 完了) */
+export type LegacyFlowStage = "implemented" | "done";
 
 /** 実装に進めない設計書 (draft) */
 export const isPendingDesign = (entry: DocEntry): boolean => entry.status?.status === "draft";
@@ -174,6 +188,114 @@ function readDir(
   return entries;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** 取り消していない段の記録 (0.42.0 の StageApproval。approvedAt があり revokedAt が無い) */
+const isLiveStage = (value: unknown): boolean =>
+  isRecord(value) && typeof value["approvedAt"] === "string" && value["revokedAt"] === undefined;
+
+/**
+ * 0.42.0 までの flow.json (状態ディレクトリ。形の番号 1) から、設計書ごとの段 (implemented / done) を読む。
+ * キーは設計書のルート相対パス (NFC にそろえる)。読めない・形が違うものは無視する (非信頼入力。段を決めるのに
+ * 使うだけで、パスとしては使わない)。0.43.0 から flow.json は書かない
+ */
+export function parseLegacyFlowStages(json: string): Map<string, LegacyFlowStage> {
+  const stages = new Map<string, LegacyFlowStage>();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return stages;
+  }
+  if (!isRecord(raw) || raw["format"] !== 1 || !isRecord(raw["designs"])) {
+    return stages;
+  }
+  for (const [key, value] of Object.entries(raw["designs"])) {
+    if (!isRecord(value)) {
+      continue;
+    }
+    if (isLiveStage(value["done"])) {
+      stages.set(key.normalize("NFC"), "done");
+    } else if (isLiveStage(value["implemented"])) {
+      stages.set(key.normalize("NFC"), "implemented");
+    }
+  }
+  return stages;
+}
+
+/** 状態ディレクトリ (.tazuna/、無ければ旧 .petari/) の flow.json を読む */
+function readLegacyFlowStages(rootDir: string, deps: DocsDeps): Map<string, LegacyFlowStage> {
+  for (const dir of [STATE_DIRECTORY, LEGACY_STATE_DIRECTORY]) {
+    const content = deps.readTextFile(path.join(rootDir, dir, "flow.json"));
+    if (content !== undefined) {
+      return parseLegacyFlowStages(content);
+    }
+  }
+  return new Map();
+}
+
+/**
+ * 0.42.0 までの流れで進めた設計書の段を当てはめる。状態行が ready (または無い) のときだけ:
+ * done → 済み (status=done) として扱う、implemented → legacyStage を付ける (実装は済み、仕様書への記録から)。
+ * draft に戻した設計書はそのまま (ユーザーが開き直した)
+ */
+function applyLegacyStages(
+  design: DocEntry[],
+  stages: Map<string, LegacyFlowStage>,
+  diagnostics: ParseDiagnostic[],
+): void {
+  if (stages.size === 0) {
+    return;
+  }
+  const done: string[] = [];
+  const implemented: string[] = [];
+  for (const entry of design) {
+    const stage = stages.get(entry.relativePath.normalize("NFC"));
+    if (stage === undefined || (entry.status !== undefined && entry.status.status !== "ready")) {
+      continue;
+    }
+    if (entry.status === undefined) {
+      // 「状態行がありません(ready として扱います)」は、前の版の記録で扱いが決まったので出さない
+      const noted = diagnostics.findIndex((d) => d.message.includes(`(ready として扱います): ${entry.relativePath} `));
+      if (noted >= 0) diagnostics.splice(noted, 1);
+    }
+    entry.legacyStage = stage;
+    if (stage === "done") {
+      entry.status = { status: "done", blocking: entry.status?.blocking ?? 0, deferred: entry.status?.deferred ?? 0 };
+      done.push(entry.relativePath);
+    } else {
+      implemented.push(entry.relativePath);
+    }
+  }
+  if (done.length > 0) {
+    diagnostics.push({
+      severity: "warning",
+      message: `前の版 (0.42.0 まで) の流れで完了した設計書 ${done.length} 件を、済み (done) として扱います (パックに入れません): ${done.join("、")} — このままで動きます。${MIGRATE_COMMAND} --yes で 1 行目の状態行を status=done にそろえると、この知らせは出なくなります`,
+    });
+  }
+  if (implemented.length > 0) {
+    diagnostics.push({
+      severity: "warning",
+      message: `前の版 (0.42.0 まで) の流れで実装まで済み、仕様書への記録の手前だった設計書: ${implemented.join("、")} — チャットに「動作確認 OK」と書くと、AI が仕様書を今のコードから書き直し、設計書を done にします`,
+    });
+  }
+}
+
+/** 設計書の状態行の位置 (先頭 3 行以内。無ければ -1)。parseDesignStatus と同じ探し方 */
+export function statusLineIndex(lines: readonly string[]): number {
+  for (let i = 0; i < Math.min(3, lines.length); i++) {
+    const line = i === 0 ? (lines[i] as string).replace(/^\uFEFF/, "") : (lines[i] as string);
+    if (STATUS_LINE_RE.test(line)) return i;
+  }
+  return -1;
+}
+
+/** 済み (done) の状態行 */
+export function doneStatusLine(status: DesignStatus | undefined): string {
+  return `<!-- slnmix design: status=done blocking=${status?.blocking ?? 0} deferred=${status?.deferred ?? 0} -->`;
+}
+
 /** プロジェクトの決まりのパス (ルート相対。引継ぎ書と同じディレクトリの RULES.md) */
 export function rulesPath(config: DocsConfig): string {
   const dir = path.posix.dirname(toPosix(config.handoff));
@@ -190,6 +312,7 @@ export function resolveDocs(
 ): DocsResolution {
   const diagnostics: ParseDiagnostic[] = [];
   const design = readDir(rootDir, config.design, "design", deps, diagnostics);
+  applyLegacyStages(design, readLegacyFlowStages(rootDir, deps), diagnostics);
   const spec = readDir(rootDir, config.spec, "spec", deps, diagnostics);
 
   let handoff: DocEntry | undefined;
@@ -240,8 +363,11 @@ export interface ModeDecision {
   currentDesign?: DocEntry | undefined;
   /** design モードで新規作成する設計書のルート相対パス(--design で名前が与えられたとき) */
   newDesignPath?: string | undefined;
-  /** --task 省略時に使う既定の依頼文 */
-  defaultTask: string;
+  /**
+   * --task 省略時に使う既定の依頼文。undefined なら <task> を付けない (依頼はユーザーがチャットに書く。
+   * 設計書を使っていないときの実装。0.44.0)
+   */
+  defaultTask?: string | undefined;
 }
 
 export interface ModeDecisionInput {
@@ -317,10 +443,22 @@ export function decideMode(
     docs.handoff === undefined
       ? undefined
       : `引継ぎ書 ${docs.handoff.relativePath} の「0. 次のチャットで最初にやること」に従い、「2. 次にやること」のバッチを進める。`;
-  // 実装モードの既定タスク
-  const implementTask = (): string =>
-    handoffNote ??
-    "設計書 §9 の実装バッチ計画で最初の未完了バッチを実装する。着手前に §10 の後回し確認事項の期限を確認する。";
+  // 0.42.0 までの流れで実装まで済み、仕様書への記録の手前だった設計書 (0.44.0)。バッチは済んでいるので、
+  // 実装ではなく仕様書の書き直しと done を頼む (前の流れの引継ぎ書の「次にやること」は承認の段を指すため、これを先にする)
+  const recording = open.filter((d) => d.legacyStage === "implemented");
+  const recordTask =
+    recording.length === 0
+      ? undefined
+      : `設計書 ${recording.map((d) => d.relativePath).join("、")} は、前の版の流れで実装のバッチまで済み、仕様書への記録の手前です(新しく実装しない)。ユーザーがビルドと動作確認 OK を伝えたら、変えた画面・機能の仕様書を今のコードから書き直し、判断の理由を仕様書の「判断の記録」へ移して、その設計書の状態行を status=done にする。動作確認がまだなら、それを頼む。`;
+  // 実装モードの既定タスク。実装中の設計書 (ready・状態行なし) があるときだけバッチを指す。
+  // 設計書を使っていないときは付けない (依頼はユーザーがチャットに書く。引継ぎ書は手順文の
+  // 「最初にその 0 に従う」で読まれる。0.44.0)
+  const implementTask = (): string | undefined =>
+    open.length === 0
+      ? undefined
+      : (recordTask ??
+        handoffNote ??
+        "設計書 §9 の実装バッチ計画で最初の未完了バッチを実装する。着手前に §10 の後回し確認事項の期限を確認する。");
 
   // --design が指すもの(既存なら継続、なければ新規)
   let designTarget: { entry?: DocEntry; newPath?: string } | undefined;
@@ -387,34 +525,85 @@ export function decideMode(
       },
     };
   }
-  // 設計書がすべて済んだ (done) ら、次は新しい設計書から
-  const allDone = docs.design.length > 0 && open.length === 0;
-  if (docs.design.length === 0 || wantsDesign || allDone) {
+  if (wantsDesign) {
     return {
       kind: "decided",
       decision: {
         mode: "design",
-        reason: wantsDesign
-          ? "指定: 新しい設計書を作成"
-          : allDone
-            ? "自動: 設計書がすべて済んだ (done) ため新規作成(小さな修正は --mode full)"
-            : "自動: 設計書がないため新規作成",
+        reason: "指定: 新しい設計書を作成",
         defaultTask: designTask(undefined, undefined),
       },
     };
   }
-  // すべて ready(または状態行なし)→ 実装
+  // 設計書を使っていない (無い・すべて済んだ) ときは、依頼からそのまま実装する。設計書は使いたいときだけ
+  // (--mode design / --design。0.44.0。0.43.0 までは新しい設計書の design だった)
+  if (open.length === 0) {
+    const allDone = docs.design.length > 0;
+    return {
+      kind: "decided",
+      decision: {
+        mode: "full",
+        reason: allDone
+          ? "自動: 設計書はすべて済み。依頼から実装(設計書を使うときは --mode design)"
+          : "自動: 設計書なし。依頼から実装(設計書を使うときは --mode design)",
+      },
+    };
+  }
+  // 実装中の設計書 (ready または状態行なし) がある → 設計書のバッチを実装
   return {
     kind: "decided",
     decision: {
       mode: "full",
       reason:
-        docs.handoff !== undefined
-          ? "自動: 設計書が ready、引継ぎ書あり(続きから)"
-          : "自動: 設計書が ready(最初のバッチから)",
+        recording.length > 0
+          ? "自動: 前の版の流れで実装まで済んだ設計書あり(仕様書の書き直しから)"
+          : docs.handoff !== undefined
+            ? "自動: 設計書が ready、引継ぎ書あり(続きから)"
+            : "自動: 設計書が ready(最初のバッチから)",
       defaultTask: implementTask(),
     },
   };
+}
+
+/** tazuna (旧 slnmix) の init が書く docs/README.md の 1 行目 (どの版も同じ) */
+export const DOCS_README_TITLE = "# docs/ — AI チャットと共有するプロジェクト文書";
+
+/** docs/README.md のパス (ルート相対。設計書ディレクトリの親。init と同じ) */
+export function docsReadmePath(config: DocsConfig): string {
+  const docsRoot = path.posix.dirname(config.design.replace(/\\/g, "/"));
+  return docsRoot === "." ? "README.md" : `${docsRoot}/README.md`;
+}
+
+/**
+ * init が書いた docs/README.md か (1 行目で見分ける)。人向けの説明で、AI には手順文で伝えるのでパックに入れない。
+ * 0.42.0 までの init が書いたものには無くなった承認の流れ (tazuna flow next) が書いてあり、AI を迷わせるため (0.44.0)
+ */
+export function isBuiltinDocsReadme(content: string): boolean {
+  const first = content.replace(/^\uFEFF/, "").split(/\r?\n/).find((line) => line.trim() !== "");
+  return first?.trim() === DOCS_README_TITLE;
+}
+
+/** 決まり (RULES.md) に残る 0.42.0 までの業務ルールのコメントの書き方 (「' R-3: 理由」のように ID の後に中身) */
+const LEGACY_RULE_COMMENT = /(?:^|[^A-Za-z0-9])[RS]-\d+\s*[:：]\s*\S/m;
+
+/**
+ * 前の版 (0.42.0 まで) の流れで書いた文書を今の決まりで扱うための注記 (0.44.0)。
+ * 前のひな型の章立ての仕様書は書き直す回に今の章立てへ、決まりに残る「' R-3: 理由」のコメントの書き方は ID だけへ
+ */
+export function legacyDocNotes(docs: DocsResolution): string[] {
+  const notes: string[] = [];
+  for (const spec of docs.spec) {
+    if (!isLegacySpecLayout(spec.content)) continue;
+    notes.push(
+      `仕様書 ${spec.relativePath} は前の版 (0.42.0 まで) のひな型の章立てです。中身はそのまま今の振る舞いの説明として使ってください。この仕様書を書き直す回(動作確認が取れた回)に、<template kind="spec"> の章立てで rewrite してください(前の章の中身を今の章へ移し、業務ルール・場面の ID と例の番号は変えず、更新履歴は引き継ぐ)。`,
+    );
+  }
+  if (docs.rules !== undefined && LEGACY_RULE_COMMENT.test(docs.rules.content)) {
+    notes.push(
+      `プロジェクトの決まり ${docs.rules.relativePath} に、前の版 (0.42.0 まで) の業務ルールのコメントの書き方(「' R-3: 理由」のように ID の後に中身)が残っているかもしれません。業務ルールを実装した所のコメントは今は ID だけ(' R-3)です(「仕様書をコードから書く」)。コメントはこちらに従い、決まりにその書き方があれば、次に文書を変える changes.md でその行を ID だけの書き方に直してください(CHANGES の概要に「決まりの変更: 」)。`,
+    );
+  }
+  return notes;
 }
 
 /**
@@ -423,6 +612,11 @@ export function decideMode(
  * 仕様書は今のコードから書くので、新しい画面・機能の仕様書は実装の後 (動作確認が取れた回) に作る
  */
 export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): string[] {
+  if (mode === "plan") return [];
+  return [...missingDocNotesFor(docs, mode), ...legacyDocNotes(docs)];
+}
+
+function missingDocNotesFor(docs: DocsResolution, mode: ProcedureMode): string[] {
   const rulesNote = (when: string): string[] =>
     docs.rules === undefined
       ? [
@@ -442,12 +636,12 @@ export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): stri
   const notes: string[] = [];
   if (docs.spec.length === 0) {
     notes.push(
-      `仕様書(kind="spec")はまだありません。バッチの動作確認が取れた回に、今のコードから ${docs.config.spec}/<画面名または機能名>.md を <template kind="spec"> の章立てで create してください(実装した振る舞いだけを書く)。`,
+      `仕様書(kind="spec")はまだありません。動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから ${docs.config.spec}/<画面名または機能名>.md として <template kind="spec"> の章立てで create してください(実装した振る舞いだけを書く)。`,
     );
   }
   if (docs.handoff === undefined) {
     notes.push(
-      `引継ぎ書(kind="handoff")はまだありません。チャットを切り替えるときに ${docs.config.handoff} を create してください。`,
+      `引継ぎ書(kind="handoff")はまだありません。続きの作業を残してチャットを切り替えるときに ${docs.config.handoff} を create してください。`,
     );
   }
   return [...notes, ...rulesNote("動作確認が取れた回")];

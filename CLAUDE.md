@@ -186,6 +186,53 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   v14 で 12 回とも出した (設計書 §17 の 2026-11-21)。verify.md の書き方は変えていない (ashiato の
   test/tazuna-procedure.test.ts の写しはそのまま)。比べ方は /mnt/project-files/procedure-v14-eval/ (出た verify.md を
   SQLite の試験 DB で、AI のコードの動きと元のコードの動きの SQL を流して ashiato verify に通す)
+- 手順文 v23 (v0.44.0、2026-12-13。利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない」「結局、指示しなければ
+  コメントは整理されない」から、利用者が選んだ。前からあるコメントを数えて頼む文を出す `tazuna comments` (tazuna#46) は、頼む手間が
+  残るので閉じた): 「コード中のコメント」で、**今回変えるメソッド** (VB の Sub / Function・プロパティ。直前の説明のコメントと、囲む
+  START / END の印も含む) の変更の経緯・コメントアウトした古いコード・言い直しだけのコメントを、依頼に無くても同じ変更で消させる。
+  食い違うコメントは直すか消す。なぜのコメント (利用者の要望・業務の事情を書いたものを含む) は短くせず文言のまま残す。変えないメソッドと
+  ファイルの先頭の更新履歴には触れない (v22 までは「変更する範囲」の外には同じメソッドの中でも触れさせなかった)。自己検証にも 1 行。
+  AI 役での v22 / v23 比較 (受注入力の FrmOrder.vb。/mnt/project-files/procedure-v23-eval/。設計書 §17 の 2026-12-13): v22 は変えた Sub の
+  コメントアウト・食い違うコメント・経緯を 2 回とも残し、v23 は Opus 4 回・Haiku 4 回とも消して、ほかの Sub と先頭の更新履歴は 8 回とも
+  変えなかった。最初の Haiku はなぜのコメントの要望の部分を削り (→ 文言のまま残すを足した)、コメントの削除を同じファイルの 2 つ目の
+  FILE セクションに書いた (→ 寛容パースでまとめる。下記)。長い Sub を少しだけ変える回は、その Sub のコメントの削除が差分に乗る (利用者に伝えた)
+- 手順文 v24 とモードの自動選択 (v0.44.0、2026-12-13。利用者の「シンプルにしたい。ソースが正で仕様書は追従させて人が読みやすく。開発は
+  パックを渡してやりたいことを伝えるだけ。曖昧な部分を確定するやり取りは今まで通り。極小の変更はそのまま実装してほしい」から、
+  利用者が「設計書なし・先に相談」を選んだ): ①**docs.ts の decideMode**: 作業中の設計書 (draft / ready) が無い・すべて done のときは
+  full で、defaultTask は undefined (パックに `<task>` を入れず、端末に「タスク: なし(やりたいことはチャットに書く)」。依頼はチャットに書く)。
+  以前は design (新しい設計書を作る) だった。`--mode design` だけなら新しい設計書の design (「指定: 新しい設計書を作成」)、`--design <名前>` は
+  今までどおり。draft は design、ready は full + §9 のバッチのタスク。`--mode full / plan / implement` の明示も、作業中の設計書が無ければタスクなし
+  (implementTask)。full の missingDocNotes は「動作確認が取れた回に仕様書を create」「続きを残してチャットを切り替えるときに引継ぎ書を create」
+  ②**判断の原則**: 依頼で決まっていることだけで書ける変更 (文言・原因のはっきりした不具合・値や条件が依頼にある) は質問せずに出す。
+  画面の振る舞い・業務ルール (条件と境目の値・メッセージ・DB に入れる値・エラーのときの動き) を左右することが依頼から決められないときは、
+  変更を出さずに推奨の答えを添えて 1 回にまとめて聞き (v13 の 4 つの場合も同じ)、答えで決まったことは CHANGES の概要に「決定: 」の行。
+  振る舞いを左右しない細かい点は「前提: 」の行。「そのまま実装して」なら聞かずに推奨の答えを前提にする (v13 の「質問で止まらず」は
+  振る舞いの曖昧さでは聞く方へ戻した。設計書が無くなった分、判断を人に返す場所をここに置く)
+  ③**docs 連携の節**: 設計書は使うときだけ (design モードでも作業中の設計書があるときでもなければ作らない)。設計書が無いまま依頼が大きいと
+  分かれば (新しい画面やテーブル・複数の画面・何回かに分ける・決めることが多い)、変更を出さずに設計書を勧める (名前の案・
+  `--mode design --design <名前>` の操作・新しいチャットに貼る依頼の文。勝手には作らず、「このまま進めて」なら設計書なし)。
+  動作確認 OK の回は設計書が無くても仕様書をコードから書き直す (無ければ create)。引継ぎ書は続きの作業が残るときだけ (無ければ継続判定は継続で
+  同じチャットで続けてよい)。引継ぎ推奨の 3 回は仕様書・引継ぎ書だけの changes.md を数えない。
+  AI 役での確かめ (VB の受注入力・設計書なし・/mnt/project-files/procedure-v24-eval/。設計書 §17 の 2026-12-13): 曖昧な依頼で Opus 2・Haiku 2 とも
+  変更の前に推奨つきで聞き (v23 は前提を置いて実装した)、明確な依頼・極小の文言の変更は 4 回ともそのまま出し、大きな依頼 (複数明細) は 2 回とも
+  設計書を勧めた。「推奨どおり」で決定の行つきの変更、「動作確認 OK」で仕様書をコードから作り引継ぎ書は作らなかった (2 回とも docs check 0 件)。
+  Haiku は 1 回、仕様書の CONTENT の END を書き落として RULES.md のセクションが仕様書の中に入った (本文は加工しない方針のため当たる)
+- 前の版のプロジェクトの再開 (v0.44.0、2026-12-13。利用者の「現状のバージョンで進めていたものを今回の更新したバージョンで完全にそのまま再開
+  できるようにしてほしい」から): 0.42.0 の 9 つの状態を 0.42.0 のコマンドで作って新旧のパックを比べた (設計書 §17 の 2026-12-13)。0.42.0 では
+  完了した設計書も状態行は ready のままで、完了・記録の段は `.tazuna/flow.json` にだけあった。①docs.ts の readLegacyFlowStages / parseLegacyFlowStages
+  (format 1・designs の implemented / done の取り消していない承認だけ。done が勝つ。キーは NFC) を resolveDocs が読み、applyLegacyStages が
+  状態行が ready か無い設計書に当てる: done は status=done として扱い (packDocs・decideMode から外れる)、implemented は DocEntry.legacyStage で
+  decideMode の既定タスクを recordTask (仕様書の書き直しと done。引継ぎ書より先) に。知らせは種類ごとに 1 行 (warning。info は CLI に出ない)。
+  状態行なしの「ready として扱います」の知らせは出さない。draft・done の状態行には当てない ②`tazuna migrate --yes` の 6 番目 (doneStatusStep):
+  完了した設計書の状態行を status=done に (statusLineIndex / doneStatusLine。decodeFile → その行だけ raw: null → encodeDocument なので、
+  ほかの行のバイト列・Shift_JIS・CRLF はそのまま。無ければ先頭に足す)。記録の段の設計書と設定の `flow` は知らせるだけ ③`--mode tests|record` は
+  注記して full (pack.ts) ④core/docs-check.ts の isLegacySpecLayout (前のひな型にだけある章が 2 つ以上) の仕様書は、今のひな型の章が足りないとき
+  章の指摘を legacy-layout の 1 つにまとめる。docs.ts の legacyDocNotes を missingDocNotes が足す (plan 以外): 前の章立ての仕様書は書き直す回に
+  `<template kind="spec">` で rewrite、決まりに `R-3: 中身` の形 (LEGACY_RULE_COMMENT) があれば ID だけに従い決まりを直す ⑤pack.ts の shownElsewhere:
+  init が書いた docs/README.md (isBuiltinDocsReadme: 1 行目 DOCS_README_TITLE。どの版も同じ。0.42.0 までのものには承認の流れが書いてあり AI を
+  迷わせた) を `<file>` に入れない。あわせて allDocs で RULES.md も `<file>` に重ねない (0.35.0 から重なっていた)。承認待ち・テストの段の設計書は
+  実装 (full) に進む (承認が無いので)。前の版の履歴 (manifest の flow) は 0.44.0 の適用とまとめて commit でき、undo もできる。シミュレーションの
+  手順は /tmp を使ったので残っていない (0.42.0 は f862cd2 の worktree で `printf 'y\n' | script -qec "node src/cli.ts flow next" /dev/null`)
 - M365 Copilot Chat の実測 (2026-09-12、設計書 §15.1): 添付ファイル内の指示は「埋め込み指示」として無視され、
   添付の読み取りでは空行・行末空白が落ちる。貼付は約 120K 文字が上限。よって手順文・規約文は本文用テキスト
   (`<出力名>.prompt.md`) で渡す前提 (パック内の埋め込みは貼付運用向けに残す)
@@ -251,7 +298,9 @@ npm の tazuna は 2026-11-01 時点で空き。
 - 寛容パース (§3.5, 2026-08-22 実運用の規約違反対策):
   strict 失敗時のみ `parseChangesRecovering` が lenient 再パースし、**issues ゼロの場合に限り採用**
   (1 件でも残れば strict のエラーへフォールバック = 曖昧解釈で適用に進まない)。
-  許容: マーカー記号 5〜16 個・スペース欠落 / 見出しレベルずれ / ブロック外のフェンス行。
+  許容: マーカー記号 5〜16 個・スペース欠落 / 見出しレベルずれ / ブロック外のフェンス行 /
+  同じファイルの replace セクションが 2 つ以上 (v0.44.0。ブロックを出現順に前のセクションへまとめる。1 つに並べたのと同じ結果。
+  replace 以外が混ざればエラーのまま。手順文 v23 でブロックが増え、Haiku がコメントの削除を別のセクションに書いたため)。
   **ブロック本文 (SEARCH/REPLACE/CONTENT) は一切加工しない** (Markdown ファイル対象でも安全)。
   補正内容は適用前に全件表示。FILE 行の操作種別欠落は推定せずエラーのまま。
   あわせて buildParseErrorReport に「規約フォーマットの要点 (再掲)」を同梱
@@ -511,11 +560,12 @@ npm の tazuna は 2026-11-01 時点で空き。
   「仕様書の変わる所 (今 → 変更後)」。確かめ方・区分の列は無くした
   ③**設計書の done** (pack/docs.ts): 状態行 `status=done` を読む (parseDesignStatus)。最後のバッチの回に AI が判断の理由を仕様書の
   「判断の記録」へ移して done にする。done の設計書はパック (`<docs>`。packDocs) にもモードの自動選択 (decideMode) にも入れない
-  (古い設計がコードと食い違ったまま AI に届かないため)。すべて done なら新しい設計書を作る design (小さな修正は `--mode full`)。
+  (古い設計がコードと食い違ったまま AI に届かないため)。すべて done なら設計書なしの full (0.44.0 から。それまでは新しい設計書を作る design)。
   `--mode design --design <名前>` で開き直せる。docs check は done の設計書の大きさを見ない (CheckedDoc.closed)
   ④**消したもの・残す互換**: core/flow.ts・flow-tests.ts・flow-results.ts・flow-gate.ts、commands/flow.ts、infra/flow.ts と、そのテスト。
   `tazuna flow` (どのサブコマンドも) と watch の `n` は無くなったと知らせて終了コード 0 (cli.ts の FLOW_REMOVED_NOTE)。`--quick` は
-  `--mode full` と同じ (注記を出す)、`--adopt`・`--mode tests|record` はエラー。`.tazuna/flow.json` は読みも書きもせず消さない。
+  `--mode full` と同じ (注記を出す)、`--adopt` はエラー (`--mode tests|record` は 0.44.0 から full と同じ。下の「前の版のプロジェクトの再開」)。
+  `.tazuna/flow.json` は書かず消さない (0.44.0 から完了・記録の段の設計書を見分けるためだけに読む)。
   設定ファイルの `flow` (厳しさ) は警告して無視 (pack/slnmixConfig.ts)。適用の段の検査・厳格で当てない動き・コミットの `Tazuna-Flow:` は無い。
   古い manifest の flow・verify の記録の flow は読み飛ばす (infra/verify.ts の validateRecord が消す)。verify はテスト 1 件ずつの結果・
   ID ごとの判定を記録しない (ビルド・テスト・印・カバレッジ・Tazuna-Verified / Approved は同じ)
@@ -558,8 +608,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
   記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
   既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した。ID だけのコメントは
-  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
-  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置
+  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.45.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.46.0) docs check の
+  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.47.0) `tazuna docs show` (HTML) と Designer.vb の配置 (0.44.0 に手順文 v23 が入ったので 1 つずつ後ろへ)
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -859,7 +909,12 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   番号 Enter で選んだ設計書のパックを作る。n も承認を待つ設計書が複数なら番号で選ぶ。
   v0.43.0: 2026-12-12 ソースを正にする (開発の流れの段と承認・`tazuna flow`・watch の n・tests / record モード・`--adopt` を無くし、
   仕様書はバッチの動作確認が取れた回に AI が今のコードから書き直す。人は仕様書の差分で判断する。手順文 v22・ひな型 v9 (仕様書 13 章)。
-  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ)。
+  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ。業務ルールのコメントは ID だけ)。
+  v0.44.0: 2026-12-13 手順文 v23 (AI が変えるメソッドの中の修正履歴・コメントアウト・言い直しだけのコメントを、頼まなくても同じ回で消す。
+  なぜのコメントは文言のまま残し、変えないメソッドには触れない) + 寛容パースで同じファイルの replace セクションをまとめる +
+  手順文 v24 (設計書なしで、パックを貼ってやりたいことを伝えるだけ。曖昧な振る舞いは先に推奨つきで聞き、決まっている変更はそのまま出す。
+  大きな変更は設計書を勧める。設計書が無い・すべて済んだときのパックは full) + 0.42.0 までの流れで進めていたプロジェクトをそのまま再開できる
+  (完了・記録の段の設計書を flow.json から見分ける、`tazuna migrate` が状態行をそろえる、`--mode tests|record` は full)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

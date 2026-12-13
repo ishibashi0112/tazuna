@@ -254,7 +254,7 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
     assert.ok(config.docs !== undefined);
     assert.deepStrictEqual(
       diagnostics.map((d) => [d.severity, d.message]),
-      [["warning", "tazuna.config.json: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。消して構いません)"]],
+      [["warning", "tazuna.config.json: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。このままで動きます。消すとこの知らせは出なくなります)"]],
     );
   });
 });

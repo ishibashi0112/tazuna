@@ -10,18 +10,16 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | コマンド | すること |
 |---|---|
 | `npx tazuna init` | 初回のセットアップ (何度打っても同じ結果)。構成の判定・`docs/`・`.gitignore`・設定ファイル |
-| `npx tazuna migrate` | 旧名 (slnmix / petari / ashiato) のファイルを tazuna の名前にそろえる。既定は確認だけ、`--yes` で変える |
+| `npx tazuna migrate` | 旧名 (slnmix / petari / ashiato) のファイルを tazuna の名前にそろえ、0.42.0 までの流れで完了した設計書の状態行を `status=done` にそろえる。既定は確認だけ、`--yes` で変える |
 | `npx tazuna protocol` | 内蔵の規約文を表示する (`protocol.md` で上書きしたいときの元に) |
 
 ## パックを作る
 
 | コマンド | すること |
 |---|---|
-| `npx tazuna pack` | パックと本文用テキストを作る (モード・依頼文は自動)。貼るものがクリップボードに入る |
+| `npx tazuna pack` | パックと本文用テキストを作る (モードは自動。設計書が無ければ full で、やりたいことはチャットに書く)。貼るものがクリップボードに入る |
 | `npx tazuna pack --task "依頼文"` | 依頼文を自分で指定する |
-| `npx tazuna pack --design 画面名` | その設計書を新規作成・継続する design モード |
-| `npx tazuna pack --mode design --design 画面名` | 済んだ (done) 設計書も開き直して、仕様を足す・変える design モード |
-| `npx tazuna pack --mode full --task "…"` | 設計書を書かない小さな変更 |
+| `npx tazuna pack --mode design --design 画面名` | 大きな変更を設計書で進める design モード (新規作成・継続。済んだ (done) 設計書も開き直す) |
 | `npx tazuna pack --mode plan` | 方針だけを先に出させる |
 | `npx tazuna pack --no-clip` | クリップボードに入れない |
 

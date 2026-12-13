@@ -11,15 +11,22 @@ import {
   decideMode,
   describeDocs,
   type DocsDeps,
+  docsReadmePath,
+  doneStatusLine,
+  isBuiltinDocsReadme,
+  legacyDocNotes,
   missingDocNotes,
   packDocs,
   parseDesignStatus,
+  parseLegacyFlowStages,
   promptDocs,
   promptTemplateKinds,
   renderDocsBlock,
   renderTemplatesBlock,
   resolveDocs,
+  statusLineIndex,
 } from "../../src/pack/docs.ts";
+import { DOCS_README } from "../../src/pack/assets/docTemplates.ts";
 import { DEFAULT_DOCS_CONFIG } from "../../src/pack/assets/docTemplates.ts";
 
 const ROOT = path.resolve("/work/repo");
@@ -159,26 +166,207 @@ suite("docs: resolveDocs", () => {
   });
 });
 
+suite("docs: 0.42.0 までの流れで進めた設計書 (flow.json。0.44.0)", () => {
+  const stage = { approvedAt: "2026-12-05T00:00:00Z", by: "u", premise: "a".repeat(64), tests: "a".repeat(64), report: null, ok: true, issues: 0 };
+  const flow = (designs: Record<string, unknown>) => JSON.stringify({ format: 1, designs, session: null });
+  const blank = { premise: null, history: [], tests: null, testsHistory: [], implemented: null, done: null };
+
+  test("parseLegacyFlowStages: 取り消していない done / implemented だけを読む。形が違えば無視", () => {
+    const stages = parseLegacyFlowStages(
+      flow({
+        "docs/design/a.md": { ...blank, implemented: stage, done: stage },
+        "docs/design/b.md": { ...blank, implemented: stage },
+        "docs/design/c.md": { ...blank, implemented: { ...stage, revokedAt: "2026-12-06T00:00:00Z" } },
+        "docs/design/d.md": blank,
+        "docs/design/e.md": "broken",
+      }),
+    );
+    assert.deepStrictEqual([...stages], [
+      ["docs/design/a.md", "done"],
+      ["docs/design/b.md", "implemented"],
+    ]);
+    assert.strictEqual(parseLegacyFlowStages("{").size, 0);
+    assert.strictEqual(parseLegacyFlowStages(JSON.stringify({ format: 2, designs: { "docs/design/a.md": { done: stage } } })).size, 0);
+    assert.strictEqual(parseLegacyFlowStages(JSON.stringify({ format: 1, designs: [] })).size, 0);
+  });
+
+  test("完了した設計書は状態行が ready のままでも済み (done) として扱い、パックに入れない。知らせる", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/受注入力.md": READY,
+        ".tazuna/flow.json": flow({ "docs/design/受注入力.md": { ...blank, implemented: stage, done: stage } }),
+      }),
+    );
+    const entry = docs.design[0]!;
+    assert.strictEqual(entry.status?.status, "done");
+    assert.strictEqual(entry.legacyStage, "done");
+    assert.strictEqual(packDocs(docs).length, 0);
+    assert.ok(
+      docs.diagnostics.some(
+        (d) => d.message.includes("前の版 (0.42.0 まで) の流れで完了した設計書 1 件") && d.message.includes("このままで動きます") && d.message.includes("tazuna migrate --yes"),
+      ),
+    );
+    const r = decideMode(docs, {});
+    assert.ok(r.kind === "decided" && r.decision.mode === "full" && r.decision.defaultTask === undefined);
+    assert.ok(r.kind === "decided" && r.decision.reason.includes("設計書はすべて済み"));
+  });
+
+  test("状態行の無い設計書にも当てる。draft に戻した設計書・done の状態行はそのまま。旧 .petari/ の flow.json も読む", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/a.md": "# 状態行なし\n",
+        "docs/design/b.md": DRAFT,
+        "docs/design/c.md": DONE,
+        ".petari/flow.json": flow({
+          "docs/design/a.md": { ...blank, done: stage },
+          "docs/design/b.md": { ...blank, done: stage },
+          "docs/design/c.md": { ...blank, done: stage },
+        }),
+      }),
+    );
+    const [a, b, c] = docs.design;
+    assert.strictEqual(a?.status?.status, "done");
+    assert.strictEqual(b?.status?.status, "draft");
+    assert.strictEqual(b?.legacyStage, undefined);
+    assert.strictEqual(c?.legacyStage, undefined);
+    assert.strictEqual(docs.diagnostics.filter((d) => d.message.includes("前の版")).length, 1);
+    // 前の版の記録で済みと決まったので、「状態行がありません (ready として扱います)」は出さない
+    assert.ok(!docs.diagnostics.some((d) => d.message.includes("状態行がありません")));
+  });
+
+  test("完了した設計書が複数でも知らせは 1 行にまとめる", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/a.md": READY,
+        "docs/design/b.md": READY,
+        "docs/design/c.md": "# 状態行なし (flow.json に無い)\n",
+        ".tazuna/flow.json": flow({ "docs/design/a.md": { ...blank, done: stage }, "docs/design/b.md": { ...blank, done: stage } }),
+      }),
+    );
+    const notes = docs.diagnostics.filter((d) => d.message.includes("前の版"));
+    assert.strictEqual(notes.length, 1);
+    assert.ok(notes[0]?.message.includes("2 件") && notes[0].message.includes("docs/design/a.md、docs/design/b.md"));
+    // flow.json に無い状態行なしの設計書は今までどおり
+    assert.ok(docs.diagnostics.some((d) => d.message.includes("状態行がありません(ready として扱います): docs/design/c.md")));
+  });
+
+  test("statusLineIndex / doneStatusLine: 先頭 3 行以内の状態行の位置と、済みの状態行 (migrate が書き換える)", () => {
+    assert.strictEqual(statusLineIndex(["\uFEFF<!-- slnmix design: status=ready blocking=0 deferred=1 -->", "# x"]), 0);
+    assert.strictEqual(statusLineIndex(["# x", "", "<!-- slnmix design: status=ready -->"]), 2);
+    assert.strictEqual(statusLineIndex(["# x", "", "", "<!-- slnmix design: status=ready -->"]), -1);
+    assert.strictEqual(doneStatusLine({ status: "ready", blocking: 0, deferred: 2 }), "<!-- slnmix design: status=done blocking=0 deferred=2 -->");
+    assert.strictEqual(doneStatusLine(undefined), "<!-- slnmix design: status=done blocking=0 deferred=0 -->");
+  });
+
+  test("実装まで済んだ設計書 (記録の手前) は、バッチではなく仕様書の書き直しと done を頼む。引継ぎ書より先", () => {
+    const files = {
+      "docs/design/締め.md": READY,
+      "docs/HANDOFF.md": "h\n",
+      ".tazuna/flow.json": flow({ "docs/design/締め.md": { ...blank, implemented: stage } }),
+    };
+    const docs = resolveDocs(ROOT, CONFIG, fakeDeps(files));
+    assert.strictEqual(docs.design[0]?.legacyStage, "implemented");
+    assert.strictEqual(docs.design[0]?.status?.status, "ready");
+    assert.strictEqual(packDocs(docs).filter((d) => d.kind === "design").length, 1);
+    assert.ok(docs.diagnostics.some((d) => d.message.includes("実装まで済み、仕様書への記録の手前だった設計書") && d.message.includes("動作確認 OK")));
+    const r = decideMode(docs, {});
+    assert.ok(r.kind === "decided" && r.decision.mode === "full");
+    assert.ok(r.kind === "decided" && r.decision.reason.includes("前の版の流れで実装まで済んだ設計書あり"));
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("docs/design/締め.md は、前の版の流れで実装のバッチまで済み"));
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("status=done"));
+    assert.ok(r.kind === "decided" && !r.decision.defaultTask?.includes("§9"));
+    // flow.json が無ければ今までどおり
+    const plain = decideMode(resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/design/締め.md": READY })), {});
+    assert.ok(plain.kind === "decided" && plain.decision.defaultTask?.includes("§9 の実装バッチ計画"));
+  });
+});
+
+suite("docs: 0.42.0 までに書いた文書 (仕様書の章立て・決まり・docs/README.md。0.44.0)", () => {
+  /** 0.42.0 のひな型 v8 の章立ての仕様書 */
+  const LEGACY_SPEC = [
+    "# 受注入力 仕様書",
+    "## 1. 概要", "受注を入力する。",
+    "## 3. 画面と操作", "一覧と保存ボタン。",
+    "## 4. 機能一覧", "| ID | 機能 |", "|---|---|", "| F-1 | 保存 |",
+    "## 5. 処理フロー(機能ごと)", "1. 保存する",
+    "## 7. 業務ルール・制約", "| ID | ルール |", "|---|---|", "| R-1 | 締めた月は保存しない |",
+    "## 9. 設計からの意図的な逸脱", "なし",
+    "",
+  ].join("\n");
+
+  test("前のひな型の章立ての仕様書は、書き直す回に今の章立てへ rewrite するよう注記する (plan では出さない)", () => {
+    const docs = resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/spec/受注入力.md": LEGACY_SPEC, "docs/spec/今.md": DOC_TEMPLATES.spec }));
+    const notes = legacyDocNotes(docs);
+    assert.strictEqual(notes.length, 1);
+    assert.ok(notes[0]?.includes("仕様書 docs/spec/受注入力.md は前の版 (0.42.0 まで) のひな型の章立て"));
+    assert.ok(notes[0]?.includes('<template kind="spec"> の章立てで rewrite'));
+    assert.ok(notes[0]?.includes("ID と例の番号は変えず"));
+    assert.ok(missingDocNotes(docs, "full").some((n) => n.includes("前の版 (0.42.0 まで) のひな型の章立て")));
+    assert.ok(missingDocNotes(docs, "design").some((n) => n.includes("前の版 (0.42.0 まで) のひな型の章立て")));
+    assert.deepStrictEqual(missingDocNotes(docs, "plan"), []);
+  });
+
+  test("決まりに「' R-3: 理由」の書き方が残っていれば、ID だけの書き方に従い決まりを直すよう注記する", () => {
+    const rules = (comment: string) =>
+      legacyDocNotes(resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/RULES.md": `# プロジェクトの決まり\n\n## 3. コメントの方針\n\n- ${comment}\n` })));
+    assert.ok(rules("理由のコメントは「' R-3: 締めた月は直せない」の形")[0]?.includes("今は ID だけ(' R-3)"));
+    assert.ok(rules("業務上の理由は S-2：のように書く").length === 1);
+    assert.deepStrictEqual(rules("業務ルールを実装した所のコメントは ID だけ (' R-3)"), []);
+    assert.deepStrictEqual(rules("HTTP-2: のような語は数えない (R-3 は文の中)"), []);
+  });
+
+  test("docs/README.md: init が書いたもの (どの版も 1 行目が同じ) を見分ける。パスは設計書ディレクトリの親", () => {
+    assert.ok(isBuiltinDocsReadme(DOCS_README));
+    assert.ok(isBuiltinDocsReadme(`\uFEFF\r\n${DOCS_README.replace(/\n/g, "\r\n")}`));
+    assert.ok(!isBuiltinDocsReadme("# docs\n\nこのプロジェクトの文書\n"));
+    assert.strictEqual(docsReadmePath(CONFIG), "docs/README.md");
+    assert.strictEqual(docsReadmePath({ ...CONFIG, design: "design" }), "README.md");
+    assert.strictEqual(docsReadmePath({ ...CONFIG, design: "doc\\設計" }), "doc/README.md");
+  });
+});
+
 suite("docs: decideMode(自動選択)", () => {
   const decide = (files: Record<string, string>, input = {}) =>
     decideMode(resolveDocs(ROOT, CONFIG, fakeDeps(files)), input);
 
-  test("設計書なし → design(新規作成)", () => {
+  test("設計書なし → full(依頼はチャットに書くので既定タスクなし。0.44.0)", () => {
     const r = decide({});
     assert.strictEqual(r.kind, "decided");
     if (r.kind !== "decided") return;
-    assert.strictEqual(r.decision.mode, "design");
+    assert.strictEqual(r.decision.mode, "full");
     assert.strictEqual(r.decision.currentDesign, undefined);
-    assert.ok(r.decision.reason.includes("新規作成"));
-    assert.ok(r.decision.defaultTask.includes("新しい設計書"));
+    assert.strictEqual(r.decision.defaultTask, undefined);
+    assert.ok(r.decision.reason.includes("設計書なし。依頼から実装(設計書を使うときは --mode design)"));
+    // 引継ぎ書があっても、設計書を使っていなければバッチを指す既定タスクは付けない (手順文が引継ぎ書の 0 を読ませる)
+    const withHandoff = decide({ "docs/HANDOFF.md": "h\n" });
+    assert.ok(withHandoff.kind === "decided" && withHandoff.decision.mode === "full");
+    assert.ok(withHandoff.kind === "decided" && withHandoff.decision.defaultTask === undefined);
+    // 明示の --mode full / plan も同じ
+    const plan = decide({}, { explicitMode: "plan" });
+    assert.ok(plan.kind === "decided" && plan.decision.defaultTask === undefined);
   });
 
-  test("済んだ設計書 (status=done) は数えない。すべて済めば design(新規作成)、ready があれば full (0.43.0)", () => {
+  test("--mode design で新しい設計書を作る (設計書は使うときだけ。0.44.0)", () => {
+    const r = decide({}, { explicitMode: "design" });
+    assert.ok(r.kind === "decided" && r.decision.mode === "design");
+    assert.ok(r.kind === "decided" && r.decision.reason === "指定: 新しい設計書を作成");
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("新しい設計書"));
+  });
+
+  test("済んだ設計書 (status=done) は数えない。すべて済めば full(依頼から)、ready があれば full(バッチ)", () => {
     const allDone = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DONE });
-    assert.ok(allDone.kind === "decided" && allDone.decision.mode === "design");
-    assert.ok(allDone.kind === "decided" && allDone.decision.reason.includes("すべて済んだ"));
+    assert.ok(allDone.kind === "decided" && allDone.decision.mode === "full");
+    assert.ok(allDone.kind === "decided" && allDone.decision.reason.includes("設計書はすべて済み"));
+    assert.ok(allDone.kind === "decided" && allDone.decision.defaultTask === undefined);
     const mixed = decide({ "docs/design/a.md": DONE, "docs/design/b.md": READY });
     assert.ok(mixed.kind === "decided" && mixed.decision.mode === "full");
+    assert.ok(mixed.kind === "decided" && mixed.decision.defaultTask?.includes("§9 の実装バッチ計画"));
     const withDraft = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DRAFT });
     assert.ok(withDraft.kind === "decided" && withDraft.decision.currentDesign?.relativePath === "docs/design/b.md");
     // --design で済んだ設計書を開き直すことはできる (状態行を draft に戻すのは AI)
@@ -192,7 +380,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "design");
     assert.strictEqual(r.decision.currentDesign?.relativePath, "docs/design/a.md");
-    assert.ok(r.decision.defaultTask.includes("必須 1 件 / 後回し 2 件"));
+    assert.ok(r.decision.defaultTask?.includes("必須 1 件 / 後回し 2 件"));
   });
 
   test("draft が 2 件以上 → エラー(--design を促す)", () => {
@@ -207,7 +395,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "full");
     assert.ok(r.decision.reason.includes("最初のバッチ"));
-    assert.ok(r.decision.defaultTask.includes("後回し確認事項"));
+    assert.ok(r.decision.defaultTask?.includes("後回し確認事項"));
   });
 
   test("ready + 引継ぎ書あり → full(続きから)、既定タスクは引継ぎ書を指す", () => {
@@ -216,13 +404,13 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "full");
     assert.ok(r.decision.reason.includes("続きから"));
-    assert.ok(r.decision.defaultTask.includes("docs/HANDOFF.md"));
+    assert.ok(r.decision.defaultTask?.includes("docs/HANDOFF.md"));
   });
 
   test("仕様書がなくても既定タスクの先頭で初版を作らせない(仕様書は動作確認が取れた回にコードから書く。0.43.0)", () => {
     const without = decide({ "docs/design/a.md": READY, "docs/HANDOFF.md": "h\n" });
-    assert.ok(without.kind === "decided" && !without.decision.defaultTask.includes("仕様書がまだない"));
-    assert.ok(without.kind === "decided" && without.decision.defaultTask.includes("docs/HANDOFF.md"));
+    assert.ok(without.kind === "decided" && !without.decision.defaultTask?.includes("仕様書がまだない"));
+    assert.ok(without.kind === "decided" && without.decision.defaultTask?.includes("docs/HANDOFF.md"));
   });
 
   test("状態行のない設計書は ready 扱い → full", () => {
@@ -259,7 +447,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "design");
     assert.strictEqual(r.decision.newDesignPath, "docs/design/機種号機登録.md");
-    assert.ok(r.decision.defaultTask.includes("docs/design/機種号機登録.md"));
+    assert.ok(r.decision.defaultTask?.includes("docs/design/機種号機登録.md"));
   });
 });
 
@@ -305,8 +493,8 @@ suite("docs: 出力", () => {
     const notes = missingDocNotes(docs, "full");
     // 仕様書は動作確認が取れた回に今のコードから。決まり (RULES.md) も同じ回に
     assert.strictEqual(notes.length, 3);
-    assert.ok(notes[0]?.includes("バッチの動作確認が取れた回に、今のコードから docs/spec/<画面名または機能名>.md"));
-    assert.ok(notes[1]?.includes("docs/HANDOFF.md を create"));
+    assert.ok(notes[0]?.includes("動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから docs/spec/<画面名または機能名>.md"));
+    assert.ok(notes[1]?.includes("続きの作業を残してチャットを切り替えるときに docs/HANDOFF.md を create"));
     assert.ok(notes[2]?.includes("動作確認が取れた回の changes.md で docs/RULES.md"));
     const designNotes = missingDocNotes(docs, "design");
     // 設計の始めには、改修対象の今の仕様書と、プロジェクトの決まり (RULES.md) も作ってもらう

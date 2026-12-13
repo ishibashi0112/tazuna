@@ -510,7 +510,7 @@ export function loadSlnmixConfig(
       if (parsed["flow"] !== undefined) {
         diagnostics.push({
           severity: "warning",
-          message: `${fileName}: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。消して構いません)`,
+          message: `${fileName}: flow(開発の流れの厳しさ)は 0.43.0 で使わなくなりました(無視します。このままで動きます。消すとこの知らせは出なくなります)`,
         });
       }
       const schema = asString(parsed["contractSchema"]);

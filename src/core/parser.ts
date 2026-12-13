@@ -50,6 +50,8 @@ interface CurrentSection {
   line: number;
   blocks: ReplaceBlock[];
   content: string[] | null;
+  /** 寛容パースで、前の同じファイルの replace セクションへブロックを足すとき、その足し先 */
+  mergeInto?: ReplaceBlock[];
 }
 
 /**
@@ -128,7 +130,15 @@ function parseCore(text: string, repairs: ParseIssue[] | null): ParseResult {
 
   const finishSection = (): void => {
     if (cur === null) return;
-    if (cur.op === "replace") {
+    if (cur.op === "replace" && cur.mergeInto !== undefined) {
+      if (cur.blocks.length === 0) {
+        issues.push({
+          line: cur.line,
+          message: `${cur.path}: replace 指定ですが SEARCH/REPLACE ブロックがありません`,
+        });
+      }
+      cur.mergeInto.push(...cur.blocks);
+    } else if (cur.op === "replace") {
       if (cur.blocks.length === 0) {
         issues.push({
           line: cur.line,
@@ -153,14 +163,29 @@ function parseCore(text: string, repairs: ParseIssue[] | null): ParseResult {
   const startSection = (path: string, op: Operation, line: number): void => {
     finishSection();
     const normalized = path.replace(/\\/g, "/");
+    let mergeInto: ReplaceBlock[] | undefined;
     if (seenPaths.has(normalized)) {
-      issues.push({
-        line,
-        message: `${normalized}: 同じファイルの FILE セクションが複数あります (1 ファイル 1 セクションに統合してください)`,
-      });
+      // 寛容パース (v0.44.0): 同じファイルの replace セクションが 2 つ以上なら、ブロックを出現順に前のセクションへ
+      // まとめる (1 つのセクションに並べたのと同じ結果。ブロックは上から順に当てるため)。手順文 v23 で変えるメソッドの
+      // コメントも消させるとブロックが増え、Haiku がコメントの削除を別のセクションに書いた。replace 以外が混ざれば
+      // どれを当てるか決められないのでエラーのまま
+      const earlier = files.find((f) => f.path === normalized);
+      if (repairs !== null && op === "replace" && earlier?.op === "replace") {
+        mergeInto = earlier.blocks;
+        repairs.push({
+          line,
+          message: `${normalized}: 同じファイルの replace セクションを、前のセクションにまとめて読みました`,
+        });
+      } else {
+        issues.push({
+          line,
+          message: `${normalized}: 同じファイルの FILE セクションが複数あります (1 ファイル 1 セクションに統合してください)`,
+        });
+      }
     }
     seenPaths.add(normalized);
     cur = { path: normalized, op, line, blocks: [], content: null };
+    if (mergeInto !== undefined) cur.mergeInto = mergeInto;
     state = "fileTop";
   };
 

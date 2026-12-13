@@ -7,6 +7,8 @@ import {
   checkDocs,
   describeDocsCounts,
   describeDocsIssues,
+  isLegacySpecLayout,
+  LEGACY_SPEC_MESSAGE,
   normalizeTitle,
   readSpecIds,
   type CheckedDoc,
@@ -174,6 +176,41 @@ describe("必須の章・ひな型の残り", () => {
     ]);
     expect(normalizeTitle("## 4. 操作と処理の流れ(機能ごと)".slice(3))).toBe("操作と処理の流れ");
     expect(normalizeTitle("§11-2. テスト")).toBe("テスト");
+  });
+
+  it("前の版 (0.42.0 まで) のひな型の章立ての仕様書は、足りない章を並べず 1 つの知らせにまとめる (0.44.0)", () => {
+    const legacy = doc(
+      "# 受注入力 仕様書",
+      "## 1. 概要", "受注を入力する。",
+      "## 2. 用語", "該当なし",
+      "## 3. 画面と操作", "### 3-1. 画面構成", "一覧と保存ボタン。",
+      "## 4. 機能一覧", "| ID | 機能 |", "|---|---|", "| F-1 | 保存 |",
+      "## 5. 処理フロー(機能ごと)", "1. 保存する",
+      "## 6. データ", "該当なし",
+      "## 7. 業務ルール・制約", "| ID | ルール |", "|---|---|", "| R-1 | 締めた月は保存しない |",
+      "## 8. エラー時・0 件時の振る舞い", "該当なし",
+      "## 9. 設計からの意図的な逸脱", "なし",
+      "## 10. テスト", "該当なし",
+      "## 11. 未実装・既知の制限", "なし",
+      "## 12. 更新履歴", "- 初版",
+      "## 13. 対象ファイル", "| ファイル | 役割 |", "|---|---|", "| src/order.ts | 画面 |",
+      "",
+    );
+    expect(isLegacySpecLayout(legacy)).toBe(true);
+    expect(isLegacySpecLayout(spec())).toBe(false);
+    expect(isLegacySpecLayout(DOC_TEMPLATES.spec)).toBe(false);
+    const issues = checkDocs(input({ specText: legacy })).issues.filter((i) => i.path === "docs/spec/受注入力.md");
+    expect(issues.map((i) => [i.code, i.message])).toEqual([["legacy-layout", LEGACY_SPEC_MESSAGE]]);
+    // ひな型を前の章立てで上書きしているプロジェクトでは、足りない章が無いので今までどおり (指摘なし)
+    const legacyTemplate = legacy
+      .split("\n")
+      .filter((line) => line.startsWith("## "))
+      .join("\n\n");
+    const own = checkDocs({ ...input({ specText: legacy }), templates: { spec: legacyTemplate, handoff: DOC_TEMPLATES.handoff, rules: DOC_TEMPLATES.rules } });
+    expect(own.issues.filter((i) => i.path === "docs/spec/受注入力.md")).toEqual([]);
+    // 前の章が 1 つだけ (今の章立てで名前を変えただけ) なら、今までどおり章ごとに知らせる
+    const renamed = spec().replace("## 3. 画面構成", "## 3. 画面と操作");
+    expect(checkDocs(input({ specText: renamed })).issues.map((i) => i.code)).toEqual(["missing-chapter"]);
   });
 
   it("「-」だけの箇条・ひな型と同じ行・コメントだけの章は中身とみなさない。コードブロックの中の見出しは章にしない", () => {

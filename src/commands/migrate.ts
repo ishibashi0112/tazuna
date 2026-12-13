@@ -12,7 +12,10 @@
  *   3. ルートの .petari/ → .tazuna/ (.tazuna/ が無いときだけ。履歴・承認と検証の記録・PC ごとの設定ごと)
  *   4. 手を加えていない protocol.md (旧 init が書いたもの。内蔵の規約文の今の版か過去の版と同じ) を消す
  *   5. PC ごとの設定の petari/config.json → tazuna/config.json (この PC のすべてのリポジトリに効く)
- * 変えないもの: 設計書の状態行 `<!-- slnmix design: ... -->` (tazuna はこの形で読む)、手を加えた protocol.md、
+ *   6. 0.42.0 までの開発の流れで完了した設計書 (状態行は ready のまま、完了は .tazuna/flow.json にだけ) の状態行を
+ *      status=done にする (0.44.0。パックは flow.json から済みと見分けるのでそろえなくても動く。そろえると知らせが消え、
+ *      flow.json が無くなっても済みのまま。行の単位で書き換え、ほかの行のバイト列・文字コード・改行は変えない)
+ * 変えないもの: 設計書の状態行の形 `<!-- slnmix design: ... -->` (tazuna はこの形で読む)、手を加えた protocol.md、
  * procedure.md、旧コマンドの呼び出し (npx slnmix / npx petari・package.json・slnmix.config.json の名前。知らせるだけ)。
  *
  * symlink は動かさない。ルート外へは書かない (5 は PC ごとの設定の置き場で、tazuna が読む場所)。
@@ -22,14 +25,18 @@ import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { FORMER_TOOL_NAME, LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
 import { PROTOCOL_VERSION } from "../assets/protocol.ts";
+import { decodeFile, encodeDocument } from "../core/encoding.ts";
 import { addStateDirectoryToGitignore, findLegacyMentions, type LegacyMention } from "../core/migrate.ts";
 import { globalConfigBase } from "../infra/config.ts";
 import { listGitFiles } from "../infra/git.ts";
+import { isInsideRoot } from "../infra/files.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { err, out } from "../infra/term.ts";
+import { doneStatusLine, resolveDocs, statusLineIndex, type DocEntry } from "../pack/docs.ts";
 import { builtinProtocolVersionOf, DEFAULT_INSTRUCTION_FILE_NAME } from "../pack/instructionFile.ts";
 import { DEFAULT_PROCEDURE_FILE_NAME } from "../pack/procedureFile.ts";
-import { CONFIG_FILE_NAME, LEGACY_CONFIG_FILE_NAME } from "../pack/slnmixConfig.ts";
+import { CONFIG_FILE_NAME, LEGACY_CONFIG_FILE_NAME, loadSlnmixConfig } from "../pack/slnmixConfig.ts";
+import { FS_DEPS, readSourceTextFile } from "./pack-io.ts";
 
 const COMMAND = `${TOOL_NAME} migrate`;
 
@@ -39,7 +46,8 @@ const HELP = `使い方:
 オプション:
   --root <dir>   プロジェクトのルート (既定はカレントから探す)
 変えるもの: slnmix.config.json → tazuna.config.json、.petari/ → .tazuna/ (と .gitignore の行)、手を加えていない
-protocol.md の削除、PC ごとの設定の petari/config.json → tazuna/config.json
+protocol.md の削除、PC ごとの設定の petari/config.json → tazuna/config.json、0.42.0 までの開発の流れで完了した
+設計書の状態行 (status=done に)
 知らせるだけのもの: スクリプト・設定・文書の npx slnmix / npx petari / npx ashiato、package.json の依存、ashiato の import
 置き換えなくても tazuna は旧名のまま動きます。.petari/ と PC ごとの設定は PC ごとのものなので、ほかの PC でも実行します`;
 
@@ -163,7 +171,7 @@ export async function migrateCommand(argv: string[]): Promise<number> {
   // procedure.md は旧版との見分けがつかないので知らせるだけ
   if (lstatOrNull(join(root, DEFAULT_PROCEDURE_FILE_NAME))?.isFile() === true) {
     notes.push(
-      `${DEFAULT_PROCEDURE_FILE_NAME} は内蔵の手順文の代わりに使われるため、開発の流れ (業務ルール・場面・テストの段など) の指示が AI に届きません。手を加えていなければ消してください`,
+      `${DEFAULT_PROCEDURE_FILE_NAME} は内蔵の手順文の代わりに使われるため、今の内蔵の手順文 (曖昧な所は先に相談する・仕様書をコードから書くなど) の指示が AI に届きません。手を加えていなければ消してください`,
     );
   }
 
@@ -191,6 +199,26 @@ export async function migrateCommand(argv: string[]): Promise<number> {
     }
   }
 
+  // 6. 0.42.0 までの開発の流れで完了した設計書の状態行 (完了は flow.json にだけ記録されていた)
+  const loaded = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
+  if (loaded.config.docs !== undefined) {
+    const docs = resolveDocs(root, loaded.config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
+    for (const entry of docs.design) {
+      if (entry.legacyStage === "done") {
+        const step = doneStatusStep(root, entry);
+        if (typeof step === "string") notes.push(step);
+        else steps.push(step);
+      } else if (entry.legacyStage === "implemented") {
+        notes.push(
+          `${entry.relativePath} は前の版の流れで実装まで済み、仕様書への記録の手前です。パックすると AI に仕様書の書き直しを頼む形になります (チャットに「動作確認 OK」と書くと、AI が仕様書を今のコードから書き直し、設計書を done にします)`,
+        );
+      }
+    }
+  }
+  if (loaded.diagnostics.some((d) => d.message.includes("flow(開発の流れの厳しさ)"))) {
+    notes.push(`設定ファイルの flow (開発の流れの厳しさ) は 0.43.0 から使いません (残っていても動きます)。要らなければ消してください`);
+  }
+
   // 旧コマンドの呼び出し (知らせるだけ)
   const mentions = findMentions(root);
   if (mentions === null) {
@@ -201,7 +229,7 @@ export async function migrateCommand(argv: string[]): Promise<number> {
     if (all.length > MENTION_SHOWN) notes.push(`旧名が残っている所が、ほかに ${all.length - MENTION_SHOWN} か所あります`);
   }
 
-  out(`${COMMAND}: slnmix・petari の名残を ${TOOL_NAME} の名前にそろえます (${root})`);
+  out(`${COMMAND}: 前の版の名残 (slnmix・petari の名前、0.42.0 までの開発の流れ) をそろえます (${root})`);
   if (steps.length === 0) {
     out("");
     out(`置き換えるものはありません (${TOOL_NAME} の名前になっています)`);
@@ -215,7 +243,7 @@ export async function migrateCommand(argv: string[]): Promise<number> {
     steps.forEach((s, i) => out(`  ${i + 1}. ${s.text}`));
     printNotes(notes);
     out("");
-    out("変えないもの: 設計書の 1 行目の状態行 (<!-- slnmix design: ... -->)。tazuna はこの形で読みます");
+    out("変えないもの: 設計書の状態行の形 (<!-- slnmix design: ... -->)。tazuna はこの形で読みます");
     out(OTHER_PCS);
     out("");
     out(`確認だけです (何も変えていません)。変えるときは、${TOOL_NAME} watch を止めてから ${COMMAND} --yes`);
@@ -239,10 +267,35 @@ export async function migrateCommand(argv: string[]): Promise<number> {
   const done = steps.length - failed.size;
   out(
     failed.size === 0
-      ? `置き換えました (${done} 件)。git status で確かめて、設定ファイルの名前・.gitignore・protocol.md の削除をコミットしてください。${OTHER_PCS}`
+      ? `置き換えました (${done} 件)。git status で確かめて、設定ファイルの名前・.gitignore・protocol.md の削除・設計書の状態行をコミットしてください。${OTHER_PCS}`
       : `${steps.length} 件のうち ${done} 件を置き換えました。残りは上の理由を直してから、もう一度 ${COMMAND} --yes`,
   );
   return failed.size === 0 ? 0 : 1;
+}
+
+/**
+ * 前の版の流れで完了した設計書の状態行を status=done にする手順 (変えられなければその理由)。
+ * 状態行は先頭 3 行以内の 1 行だけを書き換え (無ければ先頭に足す)、ほかの行は元のバイト列のまま書き戻す
+ */
+function doneStatusStep(root: string, entry: DocEntry): Step | string {
+  const file = join(root, ...entry.relativePath.split("/"));
+  if (lstatOrNull(file)?.isFile() !== true || !isInsideRoot(root, file)) {
+    return `${entry.relativePath} は通常のファイルではないので、状態行を変えません`;
+  }
+  const line = doneStatusLine(entry.status);
+  return {
+    text: `設計書: ${entry.relativePath} の状態行を status=done に (前の版の流れで完了した設計書。flow.json にだけ記録されていた)`,
+    apply: () => {
+      const doc = decodeFile(readFileSync(file));
+      const index = statusLineIndex(doc.lines.map((l) => l.text));
+      if (index >= 0) {
+        doc.lines[index] = { text: line, raw: null, eol: doc.lines[index]?.eol ?? null };
+      } else {
+        doc.lines.unshift({ text: line, raw: null, eol: doc.eol ?? "lf" });
+      }
+      writeFileSync(file, encodeDocument(doc, doc.eol ?? "lf"));
+    },
+  };
 }
 
 function printNotes(notes: readonly string[]): void {
