@@ -404,7 +404,7 @@ describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コード
     expect(result.stdout).toContain("## 仕様書をコードから書く");
   });
 
-  it("済んだ設計書 (status=done) はパックに入れない。すべて済めば新しい設計書から (design)", () => {
+  it("済んだ設計書 (status=done) はパックに入れない。すべて済めば依頼から実装 (full。0.44.0)", () => {
     const dir = docsRepo({ "受注.md": design("done"), "出荷.md": design("ready") });
     const mixed = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
     expect(mixed.code).toBe(0);
@@ -415,8 +415,21 @@ describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コード
     const allDone = docsRepo({ "受注.md": design("done") });
     const result = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], allDone);
     expect(result.code).toBe(0);
-    expect(result.stderr).toContain("モード: design(自動: 設計書がすべて済んだ (done) ため新規作成(小さな修正は --mode full))");
+    expect(result.stderr).toContain("モード: full(自動: 設計書はすべて済み。依頼から実装(設計書を使うときは --mode design))");
+    expect(result.stderr).toContain("タスク: なし(やりたいことはチャットに書く)");
     expect(result.stdout).not.toContain("docs/design/受注.md");
+    // 依頼はチャットに書くので <task> を付けない
+    expect(result.stdout).not.toContain("<task>");
+    expect(result.stdout).toContain("(mode: full)");
+
+    const fresh = docsRepo({});
+    const none = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], fresh);
+    expect(none.code).toBe(0);
+    expect(none.stderr).toContain("モード: full(自動: 設計書なし。依頼から実装(設計書を使うときは --mode design))");
+    expect(none.stdout).not.toContain("<task>");
+    const designNew = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--mode", "design"], fresh);
+    expect(designNew.code).toBe(0);
+    expect(designNew.stderr).toContain("モード: design(指定: 新しい設計書を作成)");
   });
 
   it("前の版の打ち方: --quick は full と同じ (注記)、--adopt・--mode tests / record は無くなったと知らせる", () => {

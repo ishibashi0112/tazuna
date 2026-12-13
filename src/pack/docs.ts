@@ -9,10 +9,12 @@
  * - 引継ぎ書 (handoff) チャット間の申し送りだけ(1 ファイル固定、rewrite で更新)
  *
  * モードの決め方(--mode 省略時。推測しない: 状態行がなければ ready 扱いにして警告):
- *   設計書なし・すべて done   → design(新規作成)
+ *   設計書なし・すべて done   → full(依頼はユーザーがチャットに書く。<task> を付けない。0.44.0)
  *   draft の設計書が 1 件     → design(その設計書を継続)
  *   draft の設計書が 2 件以上 → エラー(--design で対象を指定してもらう)
  *   ほかが ready              → full(引継ぎ書があれば続きから、なければ最初のバッチ)
+ * 設計書は使いたいときだけ (--mode design で新規、--design <名前> で指定)。0.43.0 までは設計書なし・すべて done も
+ * design (新しい設計書を作る) だったが、利用者の「パックを渡してやりたいことを伝えるだけにしたい」から変えた
  *
  * 0.31〜0.42 の開発の流れ (業務ルール・場面の承認、テスト・記録の段) は 0.43.0 で外した。業務ルール・場面の
  * ID の表がある設計書も、状態行だけで扱う
@@ -240,8 +242,11 @@ export interface ModeDecision {
   currentDesign?: DocEntry | undefined;
   /** design モードで新規作成する設計書のルート相対パス(--design で名前が与えられたとき) */
   newDesignPath?: string | undefined;
-  /** --task 省略時に使う既定の依頼文 */
-  defaultTask: string;
+  /**
+   * --task 省略時に使う既定の依頼文。undefined なら <task> を付けない (依頼はユーザーがチャットに書く。
+   * 設計書を使っていないときの実装。0.44.0)
+   */
+  defaultTask?: string | undefined;
 }
 
 export interface ModeDecisionInput {
@@ -317,10 +322,14 @@ export function decideMode(
     docs.handoff === undefined
       ? undefined
       : `引継ぎ書 ${docs.handoff.relativePath} の「0. 次のチャットで最初にやること」に従い、「2. 次にやること」のバッチを進める。`;
-  // 実装モードの既定タスク
-  const implementTask = (): string =>
-    handoffNote ??
-    "設計書 §9 の実装バッチ計画で最初の未完了バッチを実装する。着手前に §10 の後回し確認事項の期限を確認する。";
+  // 実装モードの既定タスク。実装中の設計書 (ready・状態行なし) があるときだけバッチを指す。
+  // 設計書を使っていないときは付けない (依頼はユーザーがチャットに書く。引継ぎ書は手順文の
+  // 「最初にその 0 に従う」で読まれる。0.44.0)
+  const implementTask = (): string | undefined =>
+    open.length === 0
+      ? undefined
+      : (handoffNote ??
+        "設計書 §9 の実装バッチ計画で最初の未完了バッチを実装する。着手前に §10 の後回し確認事項の期限を確認する。");
 
   // --design が指すもの(既存なら継続、なければ新規)
   let designTarget: { entry?: DocEntry; newPath?: string } | undefined;
@@ -387,23 +396,31 @@ export function decideMode(
       },
     };
   }
-  // 設計書がすべて済んだ (done) ら、次は新しい設計書から
-  const allDone = docs.design.length > 0 && open.length === 0;
-  if (docs.design.length === 0 || wantsDesign || allDone) {
+  if (wantsDesign) {
     return {
       kind: "decided",
       decision: {
         mode: "design",
-        reason: wantsDesign
-          ? "指定: 新しい設計書を作成"
-          : allDone
-            ? "自動: 設計書がすべて済んだ (done) ため新規作成(小さな修正は --mode full)"
-            : "自動: 設計書がないため新規作成",
+        reason: "指定: 新しい設計書を作成",
         defaultTask: designTask(undefined, undefined),
       },
     };
   }
-  // すべて ready(または状態行なし)→ 実装
+  // 設計書を使っていない (無い・すべて済んだ) ときは、依頼からそのまま実装する。設計書は使いたいときだけ
+  // (--mode design / --design。0.44.0。0.43.0 までは新しい設計書の design だった)
+  if (open.length === 0) {
+    const allDone = docs.design.length > 0;
+    return {
+      kind: "decided",
+      decision: {
+        mode: "full",
+        reason: allDone
+          ? "自動: 設計書はすべて済み。依頼から実装(設計書を使うときは --mode design)"
+          : "自動: 設計書なし。依頼から実装(設計書を使うときは --mode design)",
+      },
+    };
+  }
+  // 実装中の設計書 (ready または状態行なし) がある → 設計書のバッチを実装
   return {
     kind: "decided",
     decision: {
@@ -442,12 +459,12 @@ export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): stri
   const notes: string[] = [];
   if (docs.spec.length === 0) {
     notes.push(
-      `仕様書(kind="spec")はまだありません。バッチの動作確認が取れた回に、今のコードから ${docs.config.spec}/<画面名または機能名>.md を <template kind="spec"> の章立てで create してください(実装した振る舞いだけを書く)。`,
+      `仕様書(kind="spec")はまだありません。動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから ${docs.config.spec}/<画面名または機能名>.md として <template kind="spec"> の章立てで create してください(実装した振る舞いだけを書く)。`,
     );
   }
   if (docs.handoff === undefined) {
     notes.push(
-      `引継ぎ書(kind="handoff")はまだありません。チャットを切り替えるときに ${docs.config.handoff} を create してください。`,
+      `引継ぎ書(kind="handoff")はまだありません。続きの作業を残してチャットを切り替えるときに ${docs.config.handoff} を create してください。`,
     );
   }
   return [...notes, ...rulesNote("動作確認が取れた回")];

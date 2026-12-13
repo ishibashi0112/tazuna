@@ -163,22 +163,38 @@ suite("docs: decideMode(自動選択)", () => {
   const decide = (files: Record<string, string>, input = {}) =>
     decideMode(resolveDocs(ROOT, CONFIG, fakeDeps(files)), input);
 
-  test("設計書なし → design(新規作成)", () => {
+  test("設計書なし → full(依頼はチャットに書くので既定タスクなし。0.44.0)", () => {
     const r = decide({});
     assert.strictEqual(r.kind, "decided");
     if (r.kind !== "decided") return;
-    assert.strictEqual(r.decision.mode, "design");
+    assert.strictEqual(r.decision.mode, "full");
     assert.strictEqual(r.decision.currentDesign, undefined);
-    assert.ok(r.decision.reason.includes("新規作成"));
-    assert.ok(r.decision.defaultTask.includes("新しい設計書"));
+    assert.strictEqual(r.decision.defaultTask, undefined);
+    assert.ok(r.decision.reason.includes("設計書なし。依頼から実装(設計書を使うときは --mode design)"));
+    // 引継ぎ書があっても、設計書を使っていなければバッチを指す既定タスクは付けない (手順文が引継ぎ書の 0 を読ませる)
+    const withHandoff = decide({ "docs/HANDOFF.md": "h\n" });
+    assert.ok(withHandoff.kind === "decided" && withHandoff.decision.mode === "full");
+    assert.ok(withHandoff.kind === "decided" && withHandoff.decision.defaultTask === undefined);
+    // 明示の --mode full / plan も同じ
+    const plan = decide({}, { explicitMode: "plan" });
+    assert.ok(plan.kind === "decided" && plan.decision.defaultTask === undefined);
   });
 
-  test("済んだ設計書 (status=done) は数えない。すべて済めば design(新規作成)、ready があれば full (0.43.0)", () => {
+  test("--mode design で新しい設計書を作る (設計書は使うときだけ。0.44.0)", () => {
+    const r = decide({}, { explicitMode: "design" });
+    assert.ok(r.kind === "decided" && r.decision.mode === "design");
+    assert.ok(r.kind === "decided" && r.decision.reason === "指定: 新しい設計書を作成");
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("新しい設計書"));
+  });
+
+  test("済んだ設計書 (status=done) は数えない。すべて済めば full(依頼から)、ready があれば full(バッチ)", () => {
     const allDone = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DONE });
-    assert.ok(allDone.kind === "decided" && allDone.decision.mode === "design");
-    assert.ok(allDone.kind === "decided" && allDone.decision.reason.includes("すべて済んだ"));
+    assert.ok(allDone.kind === "decided" && allDone.decision.mode === "full");
+    assert.ok(allDone.kind === "decided" && allDone.decision.reason.includes("設計書はすべて済み"));
+    assert.ok(allDone.kind === "decided" && allDone.decision.defaultTask === undefined);
     const mixed = decide({ "docs/design/a.md": DONE, "docs/design/b.md": READY });
     assert.ok(mixed.kind === "decided" && mixed.decision.mode === "full");
+    assert.ok(mixed.kind === "decided" && mixed.decision.defaultTask?.includes("§9 の実装バッチ計画"));
     const withDraft = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DRAFT });
     assert.ok(withDraft.kind === "decided" && withDraft.decision.currentDesign?.relativePath === "docs/design/b.md");
     // --design で済んだ設計書を開き直すことはできる (状態行を draft に戻すのは AI)
@@ -192,7 +208,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "design");
     assert.strictEqual(r.decision.currentDesign?.relativePath, "docs/design/a.md");
-    assert.ok(r.decision.defaultTask.includes("必須 1 件 / 後回し 2 件"));
+    assert.ok(r.decision.defaultTask?.includes("必須 1 件 / 後回し 2 件"));
   });
 
   test("draft が 2 件以上 → エラー(--design を促す)", () => {
@@ -207,7 +223,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "full");
     assert.ok(r.decision.reason.includes("最初のバッチ"));
-    assert.ok(r.decision.defaultTask.includes("後回し確認事項"));
+    assert.ok(r.decision.defaultTask?.includes("後回し確認事項"));
   });
 
   test("ready + 引継ぎ書あり → full(続きから)、既定タスクは引継ぎ書を指す", () => {
@@ -216,13 +232,13 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "full");
     assert.ok(r.decision.reason.includes("続きから"));
-    assert.ok(r.decision.defaultTask.includes("docs/HANDOFF.md"));
+    assert.ok(r.decision.defaultTask?.includes("docs/HANDOFF.md"));
   });
 
   test("仕様書がなくても既定タスクの先頭で初版を作らせない(仕様書は動作確認が取れた回にコードから書く。0.43.0)", () => {
     const without = decide({ "docs/design/a.md": READY, "docs/HANDOFF.md": "h\n" });
-    assert.ok(without.kind === "decided" && !without.decision.defaultTask.includes("仕様書がまだない"));
-    assert.ok(without.kind === "decided" && without.decision.defaultTask.includes("docs/HANDOFF.md"));
+    assert.ok(without.kind === "decided" && !without.decision.defaultTask?.includes("仕様書がまだない"));
+    assert.ok(without.kind === "decided" && without.decision.defaultTask?.includes("docs/HANDOFF.md"));
   });
 
   test("状態行のない設計書は ready 扱い → full", () => {
@@ -259,7 +275,7 @@ suite("docs: decideMode(自動選択)", () => {
     if (r.kind !== "decided") return;
     assert.strictEqual(r.decision.mode, "design");
     assert.strictEqual(r.decision.newDesignPath, "docs/design/機種号機登録.md");
-    assert.ok(r.decision.defaultTask.includes("docs/design/機種号機登録.md"));
+    assert.ok(r.decision.defaultTask?.includes("docs/design/機種号機登録.md"));
   });
 });
 
@@ -305,8 +321,8 @@ suite("docs: 出力", () => {
     const notes = missingDocNotes(docs, "full");
     // 仕様書は動作確認が取れた回に今のコードから。決まり (RULES.md) も同じ回に
     assert.strictEqual(notes.length, 3);
-    assert.ok(notes[0]?.includes("バッチの動作確認が取れた回に、今のコードから docs/spec/<画面名または機能名>.md"));
-    assert.ok(notes[1]?.includes("docs/HANDOFF.md を create"));
+    assert.ok(notes[0]?.includes("動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから docs/spec/<画面名または機能名>.md"));
+    assert.ok(notes[1]?.includes("続きの作業を残してチャットを切り替えるときに docs/HANDOFF.md を create"));
     assert.ok(notes[2]?.includes("動作確認が取れた回の changes.md で docs/RULES.md"));
     const designNotes = missingDocNotes(docs, "design");
     // 設計の始めには、改修対象の今の仕様書と、プロジェクトの決まり (RULES.md) も作ってもらう

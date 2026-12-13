@@ -63,22 +63,21 @@ AI が `[MASKED]` を含む行を一字も変えずに残したときだけ、ta
 ## モード
 
 モードは、設計書の状態から tazuna が自動で選びます。実行の「文書:」「モード:」の行に出ます。
+設計書が無い・すべて済んだときは full で、依頼文は入れません (やりたいことはチャットに書きます)。
 draft の設計書が 2 つ以上あると、どれを対象にするか決められないので止まります。`--design <名前>` で
 指定するか、watch の画面の `p` で候補から番号で選びます。
 
 | モード | いつ | AI が出すもの |
 |---|---|---|
-| `design` | 設計書が無い・すべて済んだ (done)・draft | 設計書 (changes.md)・確認事項 |
-| `full` | 設計書が ready、または `--mode full` を付けた小さな変更 | コード (changes.md)・自己検証。動作確認が取れた回は、仕様書をコードから書き直したもの |
+| `full` | 設計書が無い・すべて済んだ (done)・ready | 曖昧な所があれば先に質問 (推奨の答えつき)、決まっていればコード (changes.md)・自己検証。動作確認が取れた回は、仕様書をコードから書き直したもの |
+| `design` | draft の設計書がある、または `--mode design` / `--design <名前>` を付けたとき | 設計書 (changes.md)・確認事項 |
 | `plan` / `implement` | 大きめの変更を 2 回に分けたいとき (`--mode plan` → `--mode implement --plan plan.md`) | 方針と質問 → 承認した方針での変更 |
 
 よく使うオプション:
 
 ```sh
 npx tazuna pack --task "依頼文"           # 依頼文を自分で指定する
-npx tazuna pack --design 受注入力         # その設計書を新規作成・継続する design モード
-npx tazuna pack --mode full --task "…"    # 設計書を書かない小さな変更
-npx tazuna pack --mode design --design 受注入力  # 済んだ設計書を開き直す
+npx tazuna pack --mode design --design 受注入力  # 大きな変更: 設計書を新規作成・継続・済んだものを開き直す
 npx tazuna pack --no-clip                 # クリップボードに入れない
 ```
 

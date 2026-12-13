@@ -662,6 +662,9 @@ export function packCommand(argv: string[]): number {
     err(`タスク: 引数の文字列(${task.content.length} 文字)`);
   } else if (task.kind === "default") {
     err(`タスク: 既定(${task.content})`);
+  } else if (docs !== undefined && mode === "full") {
+    // 設計書を使っていない実装 (0.44.0): 依頼は本文用テキストを貼った後にチャットで書く
+    err("タスク: なし(やりたいことはチャットに書く)");
   }
   if (plan.kind === "found") {
     err(`方針: ${plan.path}`);
