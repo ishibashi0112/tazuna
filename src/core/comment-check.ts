@@ -441,151 +441,50 @@ export interface CheckCommentsOptions {
   ruleIds?: boolean;
 }
 
-/** 行のコメントの指摘 (indexes の行だけ。designer は Designer のファイルでコメントの外のコードも見る) */
-function inspectLines(
-  path: string,
-  lines: readonly string[],
-  indexes: readonly number[],
-  options: CheckCommentsOptions,
-  withDesigner: boolean,
-): CommentIssue[] {
-  const issues: CommentIssue[] = [];
-  const language = commentLanguageOf(path);
-  if (language === undefined || indexes.length === 0) return issues;
-  const comments = lineComments(path, lines);
-  const designer = withDesigner && isDesignerPath(path) ? (language === "vb" ? DESIGNER_VB : DESIGNER_CS) : null;
-  for (const index of indexes) {
-    const text = lines[index] ?? "";
-    const comment = comments[index] ?? null;
-    const push = (kind: CommentIssueKind, reason: string): void => {
-      issues.push({ kind, path, line: index + 1, text, reason });
-    };
-    if (comment !== null) {
-      const history = historyReason(comment.text);
-      if (history !== null) {
-        push("history", history);
-        continue;
-      }
-      const ruleText = options.ruleIds === true ? ruleTextReason(comment.text) : null;
-      if (ruleText !== null) {
-        push("rule-text", ruleText);
-        continue;
-      }
-      if (comment.whole && !comment.doc) {
-        const code = commentedCodeReason(comment.text, language);
-        if (code !== null) {
-          push("commented-code", code);
-          continue;
-        }
-      }
-    }
-    if (designer !== null) {
-      const code = (comment === null ? text : text.slice(0, comment.start)).trim();
-      const hit = code === "" ? undefined : designer.find((r) => r.re.test(code));
-      if (hit !== undefined) push("designer", hit.reason);
-    }
-  }
-  return issues;
-}
-
 /** 足した・変えた行のコメントの指摘 (ファイルの順・行の順) */
 export function checkComments(files: readonly CommentFile[], options: CheckCommentsOptions = {}): CommentIssue[] {
   const issues: CommentIssue[] = [];
   for (const file of files) {
-    if (file.after === null || commentLanguageOf(file.path) === undefined) continue;
-    issues.push(...inspectLines(file.path, file.after, addedLineIndexes(file.before, file.after), options, true));
+    if (file.after === null) continue;
+    const language = commentLanguageOf(file.path);
+    if (language === undefined) continue;
+    const added = addedLineIndexes(file.before, file.after);
+    if (added.length === 0) continue;
+    const comments = lineComments(file.path, file.after);
+    const designer = isDesignerPath(file.path) ? (language === "vb" ? DESIGNER_VB : DESIGNER_CS) : null;
+    for (const index of added) {
+      const text = file.after[index] ?? "";
+      const comment = comments[index] ?? null;
+      const push = (kind: CommentIssueKind, reason: string): void => {
+        issues.push({ kind, path: file.path, line: index + 1, text, reason });
+      };
+      if (comment !== null) {
+        const history = historyReason(comment.text);
+        if (history !== null) {
+          push("history", history);
+          continue;
+        }
+        const ruleText = options.ruleIds === true ? ruleTextReason(comment.text) : null;
+        if (ruleText !== null) {
+          push("rule-text", ruleText);
+          continue;
+        }
+        if (comment.whole && !comment.doc) {
+          const code = commentedCodeReason(comment.text, language);
+          if (code !== null) {
+            push("commented-code", code);
+            continue;
+          }
+        }
+      }
+      if (designer !== null) {
+        const code = (comment === null ? text : text.slice(0, comment.start)).trim();
+        const hit = code === "" ? undefined : designer.find((r) => r.re.test(code));
+        if (hit !== undefined) push("designer", hit.reason);
+      }
+    }
   }
   return issues;
-}
-
-// ---- 今あるコメントの一覧 (tazuna comments。0.44.0) ----
-
-/** 一覧で数える種類 (Designer の書き方はコメントではないので数えない) */
-export type ScannedCommentKind = Exclude<CommentIssueKind, "designer">;
-export const SCANNED_COMMENT_KINDS: readonly ScannedCommentKind[] = ["history", "commented-code", "rule-text"];
-
-export interface CommentScanFile {
-  /** ルートからの相対 */
-  path: string;
-  lines: readonly string[];
-}
-
-export interface CommentScanSummary {
-  path: string;
-  /** 空でない行 */
-  lines: number;
-  /** そのうちコメントのある行 */
-  comments: number;
-  /** 種類ごとの指摘の行の数 */
-  counts: Record<ScannedCommentKind, number>;
-}
-
-export interface CommentScan {
-  /** コメントを読める言語のファイルだけ (渡した順) */
-  files: CommentScanSummary[];
-  /** 指摘 (ファイルの順・行の順。designer は入れない) */
-  issues: CommentIssue[];
-}
-
-/**
- * 今あるコメントを、当てるときの検査と同じ見分け方で数える (純粋)。ファイルのすべての行を見る
- * (当てるときは changes.md が足した・変えた行だけ)。コードを言い直しているだけ・コードと食い違うコメントは見分けない
- */
-export function scanComments(files: readonly CommentScanFile[], options: CheckCommentsOptions = {}): CommentScan {
-  const summaries: CommentScanSummary[] = [];
-  const issues: CommentIssue[] = [];
-  for (const file of files) {
-    if (commentLanguageOf(file.path) === undefined) continue;
-    const indexes: number[] = [];
-    file.lines.forEach((line, i) => {
-      if (line.trim() !== "") indexes.push(i);
-    });
-    const comments = lineComments(file.path, file.lines);
-    const found = inspectLines(file.path, file.lines, indexes, options, false);
-    const counts: Record<ScannedCommentKind, number> = { history: 0, "commented-code": 0, "rule-text": 0 };
-    for (const issue of found) {
-      if (issue.kind !== "designer") counts[issue.kind] += 1;
-    }
-    summaries.push({
-      path: file.path,
-      lines: indexes.length,
-      comments: indexes.filter((i) => (comments[i]?.text ?? "") !== "").length,
-      counts,
-    });
-    issues.push(...found);
-  }
-  return { files: summaries, issues };
-}
-
-/** 指摘の行の合計 */
-export const flaggedCount = (summary: CommentScanSummary): number =>
-  SCANNED_COMMENT_KINDS.reduce((n, kind) => n + summary.counts[kind], 0);
-
-/** 整理を頼む順 (指摘の多い順、同じならコメントの多い順、パスの順) */
-export function sortForCleanup(summaries: readonly CommentScanSummary[]): CommentScanSummary[] {
-  return [...summaries].sort(
-    (a, b) => flaggedCount(b) - flaggedCount(a) || b.comments - a.comments || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-  );
-}
-
-/**
- * チャットに頼む文 (コメントだけを整理し、コードは変えない)。手順文の「コード中のコメント」は変更する範囲の外のコメントに
- * 触れさせないので、ファイルを名指しして範囲にする
- */
-export function buildCleanupRequest(path: string, options: CheckCommentsOptions = {}): string {
-  const kinds = [
-    "変更の経緯 (日付・担当者・START / END の印など) とコメントアウトしたコードは消す",
-    ...(options.ruleIds === true ? ["業務ルールのコメントは ID だけにする (中身が仕様書のその ID の行に無ければ、仕様書にも書く)"] : []),
-    "コードを読めば分かることを言い直しているだけのコメントは消す",
-    "今のコードと食い違うコメントは、コードに合わせて直す",
-    "「なぜそうするか」(業務上の決まり・外部の制約・回避策の理由) のコメントは残す",
-  ];
-  return [
-    `${path} のコメントを、手順文の「コード中のコメント」に合わせて整理してください。このファイルのコメントすべてが今回の変更の範囲です。`,
-    "コードは 1 行も変えないでください (コメントだけの行を消すのと、行末のコメントを外すのは構いません)。",
-    ...kinds.map((k) => `- ${k}`),
-    "仕様書を変えないときは、CHANGES の概要の 2 行目に「docs: 変更なし (コメントの整理)」と書いてください。",
-  ].join("\n");
 }
 
 export interface CommentStats {

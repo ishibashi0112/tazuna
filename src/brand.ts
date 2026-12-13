@@ -24,8 +24,6 @@ export const INIT_COMMAND = `${TOOL_NAME} init`;
 export const FLOW_COMMAND = `${TOOL_NAME} flow`;
 /** 文書の検査のコマンド */
 export const DOCS_COMMAND = `${TOOL_NAME} docs`;
-/** 今あるコメントの一覧 (0.44.0) */
-export const COMMENTS_COMMAND = `${TOOL_NAME} comments`;
 
 /**
  * 組んで使う DB の記録・照合の道具 (npm の @tazuna/db。旧名 ashiato、0.4.0 で改名)。手順文がチャットに示すコマンドと、

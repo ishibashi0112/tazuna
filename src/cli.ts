@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "comments", "undo", "show", "list", "protocol", "init", "watch", "commit", "migrate"] as const;
+const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit", "migrate"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
 
 function version(): string {
@@ -23,7 +23,8 @@ Usage:
   ${T} [path]         changes.md を適用 (省略時: Downloads から自動検出)
   ${T} watch          Downloads を見張り、届いた changes.md を確認なしで適用
                         (Ctrl+C で終了)。画面で p を打って Enter でパック、c で前回の
-                        パックで貼るものをもう一度コピー、b でビルド、v で検証、h で一覧
+                        パックで貼るものをもう一度コピー、b でビルド、v で検証、n で前提・
+                        テストの承認、h で一覧
   ${T} undo [ID]      履歴を巻き戻す (ID 省略時: 直近)
   ${T} show [ID]      履歴の差分を表示 (VS Code / ブラウザ)。--edit で手修正 (VS Code)
   ${T} list           履歴の一覧を表示
@@ -38,8 +39,6 @@ Usage:
                         承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ
   ${T} docs check     docs/ の文書を検査する (ひな型の章・記入指示の残り・大きさ・仕様書の業務ルールと
                         場面の ID とテストのつながり・対象ファイル・ID のコメント)
-  ${T} comments       今あるコメントをファイルごとに数え、変更の経緯・コメントアウトしたコード・業務ルールの
-                        中身の多い順に並べる。ファイルを指定すると、その行とチャットに頼む文を出す (読むだけ)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
   ${T} migrate        旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (slnmix.config.json・
@@ -127,10 +126,6 @@ export async function main(argv: string[]): Promise<number> {
     case "docs": {
       const { docsCommand } = await import("./commands/docs.ts");
       return docsCommand(rest);
-    }
-    case "comments": {
-      const { commentsCommand } = await import("./commands/comments.ts");
-      return commentsCommand(rest);
     }
     case "flow": {
       // 0.31.0〜0.42.0 の開発の流れ (段と承認)。0.43.0 で無くした。前の版の打ち方には案内だけ出す

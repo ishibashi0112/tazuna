@@ -4,7 +4,7 @@
 コマンドラインツール tazuna の導入審査用の資料です。
 どのデータがどこへ出るか、ツールが何をして何をしないかを、コードで確かめられる形でまとめます。
 
-- 対象: tazuna 0.44.0(2026-12-13 時点)
+- 対象: tazuna 0.43.0(2026-12-12 時点)
 - ソース: <https://github.com/ishibashi0112/tazuna>
 - ライセンス: MIT
 - 以前の slnmix(パックを作る側)と petari(変更を当てる側)は、0.15.0 で 1 つのパッケージにまとめ、tazuna に
@@ -318,11 +318,6 @@ ignore されない新しいファイル)のうちテストのファイル・`*.
 読むのは適用がもともと読む対象のファイルと changes.md だけで、1 MiB を超えるファイルは見ません。端末に載せるコードの行は
 `maskCredentials`(strict)で伏せます(書き込む前の行は、伏せ字を元の値に戻した後のものであり得るため)。
 `tazuna verify` の記録(`.tazuna/reports/`)には、足した行のうちコメントの行の数だけが入ります(行の中身は入りません)。
-
-`tazuna comments`(0.44.0)は、今あるコードのコメントを同じ見分け方で数えて端末に出すだけです。読むのは git の一覧
-(`git ls-files`。パックと同じ既定の除外の後)か引数で指定したファイルのうち、コメントを読める言語の 1 MiB 以下・NUL を含まない
-通常のファイルで、シンボリックリンク・ルートの外・`.tazuna/` の中は読みません。端末に載せるコードの行は `maskCredentials`(strict)で
-伏せます。ファイルの書き込み・クリップボード・通信・git 以外のコマンドの起動はしません。
 新しく起動するコマンド・通信はありません。
 
 ### 5.1 検証の実行(`tazuna verify`。0.30.0)
@@ -404,7 +399,7 @@ git は、下の表のコミットを除いて読み取りだけで使い、リ�
 | PC ごとの設定の `verify` に書いたコマンド(`npm test`・`dotnet test`・`vstest.console.exe` など) | `tazuna verify` と、`tazuna watch` の画面で `v` を打って Enter を押したときだけ(走らせる前の確認で OK したとき) | 利用者が決めたビルド・テストを走らせる。標準入力は渡さず、出力は読むだけ(§5.1) |
 | `taskkill /PID <番号> /T` | `tazuna verify` の手順が時間の上限を超えたとき・Ctrl+C で止めたとき(Windows) | 走らせた手順とその子プロセスを止める |
 | `git status` / `git cat-file blob` / `git diff --numstat` / `git config user.name` | `tazuna verify` | 走らせる前の確認(HEAD との差分)、検証したときのファイルの指紋と行数の記録、OK した人の名前(読み取りだけ) |
-| `git ls-files` | `tazuna docs check`・`tazuna comments`(0.44.0)と、docs/ 連携のあるプロジェクトの適用(`tazuna` と watch。当てた後の知らせ) | 業務ルール・場面の ID を名前・理由のコメントに含むテストのファイル・verify.md・コードのファイルを探す(読み取りだけ。0.32.0。0.43.0 から `tazuna pack`・`tazuna commit` では呼ばない) |
+| `git ls-files` | `tazuna docs check` と、docs/ 連携のあるプロジェクトの適用(`tazuna` と watch。当てた後の知らせ) | 業務ルール・場面の ID を名前・理由のコメントに含むテストのファイル・verify.md・コードのファイルを探す(読み取りだけ。0.32.0。0.43.0 から `tazuna pack`・`tazuna commit` では呼ばない) |
 | `git ls-files` | `tazuna migrate` | 旧名のコマンド(`npx slnmix` など)が残っているスクリプト・設定・文書と、旧名 ashiato の import が残っている JS / TS を探して知らせる(読み取りだけ。書き換えない。0.40.0、JS / TS は 0.41.0) |
 | `reg query` | 引数なしの `tazuna` / `tazuna watch` | ダウンロードフォルダの場所を調べる(OneDrive へのリダイレクト対応) |
 | `code --diff` | `tazuna show` | VS Code で差分を開く(コマンド名か絶対パスのみ許可)。Windows で設定が既定の `code` のときは、VS Code の既定のインストール先(`%LOCALAPPDATA%\Programs\Microsoft VS Code` と `%ProgramFiles%` の下)にある `Code.exe` を起動する(0.24.0。ドライブからの絶対パスのときだけ。プロジェクトの中のファイルは使わない) |

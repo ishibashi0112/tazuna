@@ -51,8 +51,6 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | コマンド | すること |
 |---|---|
 | `npx tazuna docs check` | `docs/` の文書を検査して知らせる (ひな型の章・記入指示の残り・仕様書の ID とテスト・対象ファイル・ID のコメント)。止めない |
-| `npx tazuna comments` | 今あるコメントをファイルごとに数え、変更の経緯・コメントアウトしたコード・業務ルールの中身の多い順に並べる。読むだけ |
-| `npx tazuna comments <ファイル>` | そのファイルの指摘の行と、コメントの整理をチャットに頼む文を出す |
 
 0.42.0 までの `npx tazuna flow` (`flow next` / `flow back` / `flow adopt`) は 0.43.0 で無くなりました。打つと、無くなったと
 1 行出すだけです ([今あるプロジェクトで使う](/flow/adopt/))。

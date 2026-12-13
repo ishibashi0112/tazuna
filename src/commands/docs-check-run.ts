@@ -24,13 +24,13 @@ export type DocsLookup =
   | { kind: "no-docs"; message: string }
   | { kind: "found"; docs: DocsResolution; refs: IdReference[]; warnings: string[] };
 
+/** ルートの設定の docs/ 連携を読み、文書とテストのファイルが指す ID を集める */
 /** docs/ 連携が設定されているか (設定ファイルだけを読む。文書・テストは読まない) */
 export function hasDocsConfig(root: string): boolean {
   const configResult = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
   return configResult.conflict === undefined && configResult.config.docs !== undefined;
 }
 
-/** ルートの設定の docs/ 連携を読み、文書とテストのファイルが指す ID を集める */
 export function lookupDocs(root: string): DocsLookup {
   const configResult = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
   if (configResult.conflict !== undefined) return { kind: "no-docs", message: configResult.conflict };
@@ -107,31 +107,8 @@ export interface DocsCheckOptions {
   commentPaths?: readonly string[];
 }
 
-/** コメントを読むファイルの大きさの上限 */
-export const COMMENT_SCAN_MAX_BYTES = 1024 * 1024;
-
-/**
- * コメントを読むコードのファイルの行 (読めなければ null)。ルートの外 (symlink)・通常のファイルでない・1 MiB 超・NUL を含む・
- * 文字コードが分からないものは読まない。パスは git の一覧かコマンドの引数 (invalidPathReason で確かめる)
- */
-export function readCodeLines(root: string, path: string): string[] | null {
-  if (invalidPathReason(path) !== null) return null;
-  let bytes: Buffer;
-  try {
-    const abs = join(root, path);
-    const st = lstatSync(abs);
-    if (!st.isFile() || st.size > COMMENT_SCAN_MAX_BYTES || !isInsideRoot(root, abs)) return null;
-    bytes = readFileSync(abs);
-  } catch {
-    return null;
-  }
-  if (bytes.includes(0)) return null;
-  try {
-    return decodeSourceBuffer(bytes).split(/\r\n|\n|\r/);
-  } catch {
-    return null;
-  }
-}
+/** コメントの ID を探すファイルの大きさの上限 */
+const COMMENT_SCAN_MAX_BYTES = 1024 * 1024;
 
 /**
  * コードのコメントが指す業務ルール・場面の ID (ID のコメント)。テストのファイルは名前を scanIdReferences が見るので
@@ -150,10 +127,25 @@ export function scanCommentIds(root: string, options: DocsCheckOptions = {}): Co
   for (const path of paths) {
     const first = (path.split("/")[0] ?? "").toLowerCase();
     if (first === ".tazuna" || first === ".petari") continue;
-    if (commentLanguageOf(path) === undefined || isTestPath(path)) continue;
-    const lines = readCodeLines(root, path);
-    if (lines === null || !lines.some((line) => /[RS]-\d/.test(line))) continue;
-    refs.push(...findCommentIdRefs(path, lines));
+    if (commentLanguageOf(path) === undefined || isTestPath(path) || invalidPathReason(path) !== null) continue;
+    let bytes: Buffer;
+    try {
+      const abs = join(root, path);
+      const st = lstatSync(abs);
+      if (!st.isFile() || st.size > COMMENT_SCAN_MAX_BYTES || !isInsideRoot(root, abs)) continue;
+      bytes = readFileSync(abs);
+    } catch {
+      continue;
+    }
+    if (bytes.includes(0)) continue;
+    let text: string;
+    try {
+      text = decodeSourceBuffer(bytes);
+    } catch {
+      continue;
+    }
+    if (!/[RS]-\d/.test(text)) continue;
+    refs.push(...findCommentIdRefs(path, text.split(/\r\n|\n|\r/)));
   }
   return refs;
 }
