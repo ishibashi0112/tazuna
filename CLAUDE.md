@@ -11,7 +11,8 @@ AI の返答 (changes.md) をローカルへ安全に適用し (`tazuna`)、MSBu
 - パックの機能説明は `docs/PACK.md` (旧 slnmix の README)
 - ドキュメントサイトは `site/` (Astro Starlight。2026-11-30)。独立した pnpm のプロジェクト (`site/pnpm-workspace.yaml`) で、
   tazuna の依存・lockfile・tsconfig・テスト・npm のパッケージには入らない。`cd site && pnpm install && pnpm build` で
-  `site/dist/` に静的な HTML。Vercel は Root Directory を `site` にして取り込む。docs/ の文書の要点をページに分けたもので、
+  `site/dist/` に静的な HTML。Vercel は Root Directory を `site` にして取り込んだ (2026-11-30。公開先は
+  https://tazuna-khaki.vercel.app/ 。main への push のたびに作り直される)。docs/ の文書の要点をページに分けたもので、
   正本は docs/ のまま。利用者に見える挙動 (コマンド・キー・段・承認・印・トレーラー) を変えたら、該当のページも直す。
   外部のフォント・解析・通信は入れない (導入審査の説明と同じ線引き)。依存の版は固定し、`minimumReleaseAge` を守る
 - 導入審査向けの説明 (通信・依存・外部コマンド・残るファイル) は `docs/SECURITY-REVIEW.md`。依存・起動する外部
