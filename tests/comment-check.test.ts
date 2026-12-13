@@ -8,9 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
+import { commentsCommand } from "../src/commands/comments.ts";
 import { docsCommand } from "../src/commands/docs.ts";
 import {
   addedLineIndexes,
+  buildCleanupRequest,
   checkComments,
   commentedCodeReason,
   commentStats,
@@ -20,6 +22,8 @@ import {
   isIdOnlyComment,
   lineComments,
   ruleTextReason,
+  scanComments,
+  sortForCleanup,
   type CommentLanguage,
 } from "../src/core/comment-check.ts";
 import { checkDocs } from "../src/core/docs-check.ts";
@@ -346,6 +350,67 @@ describe("verify の記録の足したコメント", () => {
 
 const hasGit = spawnSync("git", ["--version"]).status === 0;
 
+describe("今あるコメントの一覧 (scanComments。tazuna comments)", () => {
+  const vb = [
+    "Public Class Form1",
+    "    ' 2014/04/01 山田 税率8%対応",
+    "    Private Sub Save()",
+    "        ' R-9: 数量が 0 以下は登録しない",
+    "        If qty <= 0 Then Return ' R-9",
+    "        'Dim old As Integer = 1",
+    "        ' 締めた月は直せないため",
+    "",
+    "    End Sub",
+    "End Class",
+  ];
+
+  it("ファイルのすべての行を当てるときと同じ見分け方で数える (空行は行数に入れない)", () => {
+    const scan = scanComments([{ path: "src/Form1.vb", lines: vb }], { ruleIds: true });
+    expect(scan.files).toEqual([
+      { path: "src/Form1.vb", lines: 9, comments: 5, counts: { history: 1, "commented-code": 1, "rule-text": 1 } },
+    ]);
+    expect(scan.issues.map((i) => [i.line, i.kind])).toEqual([
+      [2, "history"],
+      [4, "rule-text"],
+      [6, "commented-code"],
+    ]);
+  });
+
+  it("業務ルールの中身は docs/ 連携のあるときだけ数える。ID だけ・なぜのコメントは数えない", () => {
+    const scan = scanComments([{ path: "src/Form1.vb", lines: vb }]);
+    expect(scan.files[0]?.counts).toEqual({ history: 1, "commented-code": 1, "rule-text": 0 });
+    expect(scan.issues.some((i) => i.line === 5 || i.line === 7)).toBe(false);
+  });
+
+  it("コメントを読めないファイルは入れない。Designer の書き方は数えない (コメントではない)", () => {
+    const designer = ["Partial Class Form1", "    Private Sub InitializeComponent()", "        If x Then y()", "    End Sub", "End Class"];
+    const scan = scanComments([
+      { path: "README.md", lines: ["# 2014/04/01 追加"] },
+      { path: "src/Form1.Designer.vb", lines: designer },
+    ]);
+    expect(scan.files.map((f) => f.path)).toEqual(["src/Form1.Designer.vb"]);
+    expect(scan.issues).toEqual([]);
+  });
+
+  it("指摘の多い順、同じならコメントの多い順、パスの順に並べる", () => {
+    const scan = scanComments([
+      { path: "b.ts", lines: ["// a", "// b", "const x = 1;"] },
+      { path: "a.ts", lines: ["// c", "const y = 1;"] },
+      { path: "c.ts", lines: ["// 2020/01/01 追加", "const z = 1;"] },
+    ]);
+    expect(sortForCleanup(scan.files).map((f) => f.path)).toEqual(["c.ts", "b.ts", "a.ts"]);
+  });
+
+  it("頼む文はファイルを名指しして範囲にし、コードを変えさせない (業務ルールの行は docs/ 連携のときだけ)", () => {
+    const plain = buildCleanupRequest("src/Form1.vb");
+    expect(plain).toContain("src/Form1.vb のコメントを、手順文の「コード中のコメント」に合わせて整理してください。このファイルのコメントすべてが今回の変更の範囲です。");
+    expect(plain).toContain("コードは 1 行も変えないでください");
+    expect(plain).toContain("docs: 変更なし (コメントの整理)");
+    expect(plain).not.toContain("ID だけ");
+    expect(buildCleanupRequest("src/Form1.vb", { ruleIds: true })).toContain("業務ルールのコメントは ID だけにする");
+  });
+});
+
 describe("当てるときの検査", () => {
   let output: string[];
   let savedXdg: string | undefined;
@@ -453,6 +518,60 @@ describe("当てるときの検査", () => {
     expect(shown).toContain("src/ship.ts");
     expect(shown).toContain("コメントが指す R-1 は廃止です");
     expect(shown).not.toContain("tests/ship.test.ts");
+  });
+
+  async function runComments(root: string, args: string[]): Promise<{ code: number; shown: string }> {
+    output = [];
+    process.chdir(root);
+    try {
+      const code = await commentsCommand(args);
+      return { code, shown: output.join("") };
+    } finally {
+      process.chdir(tmpdir());
+    }
+  }
+
+  it.skipIf(!hasGit)("comments: git の一覧のコードを数え、指摘の多い順に並べる (読むだけ。Shift_JIS も読む)", async () => {
+    const root = project({ docs: true }, {
+      "src/ship.ts": "// 2020/01/01 tanaka: 追加\n// const old = 1;\nexport const a = 1;\n",
+      "src/clean.ts": "// 送料は外部の仕様で決まるため\nexport const b = 1;\n",
+    });
+    // 「' 2014/04/01 山田 対応」を Shift_JIS で
+    writeFileSync(
+      join(root, "src", "Form1.vb"),
+      Buffer.concat([Buffer.from("' 2014/04/01 "), Buffer.from([0x8e, 0x52, 0x93, 0x63, 0x20, 0x91, 0xce, 0x89, 0x9e]), Buffer.from("\r\nPublic Class Form1\r\nEnd Class\r\n")]),
+    );
+    expect(spawnSync("git", ["init", "-q", "."], { cwd: root }).status).toBe(0);
+    const before = readFileSync(join(root, "src", "ship.ts"), "utf8");
+    const { code, shown } = await runComments(root, []);
+    expect(code).toBe(0);
+    expect(shown).toContain("経緯  コード  ルール");
+    expect(shown.indexOf("src/ship.ts")).toBeGreaterThan(-1);
+    expect(shown.indexOf("src/ship.ts")).toBeLessThan(shown.indexOf("src/Form1.vb"));
+    expect(shown).not.toContain("src/clean.ts");
+    expect(shown).toContain("合計: 変更の経緯 2 行・コメントアウトしたコード 1 行・業務ルールの中身 0 行 (2 ファイル)");
+    expect(shown).toContain("tazuna comments src/ship.ts");
+    expect(readFileSync(join(root, "src", "ship.ts"), "utf8")).toBe(before);
+    const all = await runComments(root, ["--all"]);
+    expect(all.shown).toContain("src/clean.ts");
+  });
+
+  it("comments <ファイル>: 指摘の行 (伏せる) と頼む文を出す。ルートの外は断る", async () => {
+    const root = project({}, {
+      "src/conf.ts": "// 2020/01/01 追加 password = \"Abcdefgh12345678XyzQwerty\"\nexport const c = 1;\n",
+    });
+    const { code, shown } = await runComments(root, ["src/conf.ts"]);
+    expect(code).toBe(0);
+    expect(shown).toContain("src/conf.ts 1 行目 (変更の経緯)");
+    expect(shown).toContain("[MASKED]");
+    expect(shown).not.toContain("Abcdefgh12345678XyzQwerty");
+    expect(shown).toContain("チャットに頼む文");
+    expect(shown).toContain("src/conf.ts のコメントを、手順文の「コード中のコメント」に合わせて整理してください。");
+    const outside = await runComments(root, ["../x.ts"]);
+    expect(outside.code).toBe(1);
+    expect(outside.shown).toContain("プロジェクトのルート");
+    const missing = await runComments(root, ["src/none.ts"]);
+    expect(missing.code).toBe(1);
   });
 });
 

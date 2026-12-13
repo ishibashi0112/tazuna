@@ -558,8 +558,22 @@ npm の tazuna は 2026-11-01 時点で空き。
   ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
   記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
   既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した。ID だけのコメントは
-  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.44.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.45.0) docs check の
-  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置
+  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.45.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.46.0) docs check の
+  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.47.0) `tazuna docs show` (HTML) と Designer.vb の配置 (0.44.0 に下の comments が入ったので 1 つずつ後ろへ)
+- `tazuna comments` (v0.44.0 / 2026-12-13、利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない。これまでの蓄積のコメントは
+  どう判断し、整理したいときは指示を送らないといけないか」から、利用者が選んだ): 当てるときのコメントの検査は changes.md が足した・変えた行だけ、
+  手順文も「変更する範囲の外のコメントには触れない」なので、前からあるコメントは頼まない限り残る。commands/comments.ts は**読むだけ**で、
+  引数なしは git の一覧 (pack-io.ts の listPackableGitFiles。パックと同じ既定の除外) のコメントを読める言語のファイルを core/comment-check.ts の
+  scanComments (checkComments と同じ見分け方 inspectLines を、すべての空でない行に。Designer の書き方はコメントではないので数えない) で数え、
+  sortForCleanup (指摘の多い順 → コメントの多い順 → パス) で 30 件まで並べる (`--all` で指摘の無いファイルも)。業務ルールの中身は
+  docs/ 連携のあるとき (hasDocsConfig) だけ。ファイルを指定すると、その指摘の行 (describeCommentIssues。maskCredentials strict で伏せる) と
+  直し方と buildCleanupRequest の「チャットに頼む文」(そのファイルのコメントすべてを変更の範囲にする・コードは 1 行も変えない・
+  経緯とコメントアウトは消す・言い直しだけのコメントは消す・食い違うコメントはコードに合わせる・なぜは残す・`docs: 変更なし (コメントの整理)`)。
+  ファイルの読み込みは docs-check-run.ts の readCodeLines (scanCommentIds と共通。invalidPathReason・lstat の通常のファイル・isInsideRoot・1 MiB・NUL・
+  decodeSourceBuffer)。引数のパスはカレントから解決してルートの外は断る。書き込み・クリップボード・通信なし (SECURITY-REVIEW)。
+  頼む文の確かめ (/mnt/project-files/source-as-truth-eval/runs-comment-cleanup/。受注入力の FrmOrder.vb に食い違うコメント・なぜのコメントを足して
+  `pack --task` で 1 回ずつ): Opus・Haiku ともコメントと空行を除いたコードの行が前と同じ、修正履歴 8 → 0・コメントアウト 3 → 0、なぜのコメントは残し、
+  食い違うコメントは Opus が書き直し Haiku が消した。テストは tests/comment-check.test.ts
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -859,7 +873,9 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   番号 Enter で選んだ設計書のパックを作る。n も承認を待つ設計書が複数なら番号で選ぶ。
   v0.43.0: 2026-12-12 ソースを正にする (開発の流れの段と承認・`tazuna flow`・watch の n・tests / record モード・`--adopt` を無くし、
   仕様書はバッチの動作確認が取れた回に AI が今のコードから書き直す。人は仕様書の差分で判断する。手順文 v22・ひな型 v9 (仕様書 13 章)。
-  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ)。
+  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ。業務ルールのコメントは ID だけ)。
+  v0.44.0: 2026-12-13 `tazuna comments` (今あるコメントをファイルごとに数え、変更の経緯・コメントアウトしたコード・業務ルールの中身の多い順に並べる。
+  ファイルを指定するとその行と、コメントの整理をチャットに頼む文を出す。読むだけ)。watch のヘルプに残っていた n の説明を消した。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、
