@@ -217,6 +217,22 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   変更の前に推奨つきで聞き (v23 は前提を置いて実装した)、明確な依頼・極小の文言の変更は 4 回ともそのまま出し、大きな依頼 (複数明細) は 2 回とも
   設計書を勧めた。「推奨どおり」で決定の行つきの変更、「動作確認 OK」で仕様書をコードから作り引継ぎ書は作らなかった (2 回とも docs check 0 件)。
   Haiku は 1 回、仕様書の CONTENT の END を書き落として RULES.md のセクションが仕様書の中に入った (本文は加工しない方針のため当たる)
+- 前の版のプロジェクトの再開 (v0.44.0、2026-12-13。利用者の「現状のバージョンで進めていたものを今回の更新したバージョンで完全にそのまま再開
+  できるようにしてほしい」から): 0.42.0 の 9 つの状態を 0.42.0 のコマンドで作って新旧のパックを比べた (設計書 §17 の 2026-12-13)。0.42.0 では
+  完了した設計書も状態行は ready のままで、完了・記録の段は `.tazuna/flow.json` にだけあった。①docs.ts の readLegacyFlowStages / parseLegacyFlowStages
+  (format 1・designs の implemented / done の取り消していない承認だけ。done が勝つ。キーは NFC) を resolveDocs が読み、applyLegacyStages が
+  状態行が ready か無い設計書に当てる: done は status=done として扱い (packDocs・decideMode から外れる)、implemented は DocEntry.legacyStage で
+  decideMode の既定タスクを recordTask (仕様書の書き直しと done。引継ぎ書より先) に。知らせは種類ごとに 1 行 (warning。info は CLI に出ない)。
+  状態行なしの「ready として扱います」の知らせは出さない。draft・done の状態行には当てない ②`tazuna migrate --yes` の 6 番目 (doneStatusStep):
+  完了した設計書の状態行を status=done に (statusLineIndex / doneStatusLine。decodeFile → その行だけ raw: null → encodeDocument なので、
+  ほかの行のバイト列・Shift_JIS・CRLF はそのまま。無ければ先頭に足す)。記録の段の設計書と設定の `flow` は知らせるだけ ③`--mode tests|record` は
+  注記して full (pack.ts) ④core/docs-check.ts の isLegacySpecLayout (前のひな型にだけある章が 2 つ以上) の仕様書は、今のひな型の章が足りないとき
+  章の指摘を legacy-layout の 1 つにまとめる。docs.ts の legacyDocNotes を missingDocNotes が足す (plan 以外): 前の章立ての仕様書は書き直す回に
+  `<template kind="spec">` で rewrite、決まりに `R-3: 中身` の形 (LEGACY_RULE_COMMENT) があれば ID だけに従い決まりを直す ⑤pack.ts の shownElsewhere:
+  init が書いた docs/README.md (isBuiltinDocsReadme: 1 行目 DOCS_README_TITLE。どの版も同じ。0.42.0 までのものには承認の流れが書いてあり AI を
+  迷わせた) を `<file>` に入れない。あわせて allDocs で RULES.md も `<file>` に重ねない (0.35.0 から重なっていた)。承認待ち・テストの段の設計書は
+  実装 (full) に進む (承認が無いので)。前の版の履歴 (manifest の flow) は 0.44.0 の適用とまとめて commit でき、undo もできる。シミュレーションの
+  手順は /tmp を使ったので残っていない (0.42.0 は f862cd2 の worktree で `printf 'y\n' | script -qec "node src/cli.ts flow next" /dev/null`)
 - M365 Copilot Chat の実測 (2026-09-12、設計書 §15.1): 添付ファイル内の指示は「埋め込み指示」として無視され、
   添付の読み取りでは空行・行末空白が落ちる。貼付は約 120K 文字が上限。よって手順文・規約文は本文用テキスト
   (`<出力名>.prompt.md`) で渡す前提 (パック内の埋め込みは貼付運用向けに残す)
@@ -548,7 +564,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   `--mode design --design <名前>` で開き直せる。docs check は done の設計書の大きさを見ない (CheckedDoc.closed)
   ④**消したもの・残す互換**: core/flow.ts・flow-tests.ts・flow-results.ts・flow-gate.ts、commands/flow.ts、infra/flow.ts と、そのテスト。
   `tazuna flow` (どのサブコマンドも) と watch の `n` は無くなったと知らせて終了コード 0 (cli.ts の FLOW_REMOVED_NOTE)。`--quick` は
-  `--mode full` と同じ (注記を出す)、`--adopt`・`--mode tests|record` はエラー。`.tazuna/flow.json` は読みも書きもせず消さない。
+  `--mode full` と同じ (注記を出す)、`--adopt` はエラー (`--mode tests|record` は 0.44.0 から full と同じ。下の「前の版のプロジェクトの再開」)。
+  `.tazuna/flow.json` は書かず消さない (0.44.0 から完了・記録の段の設計書を見分けるためだけに読む)。
   設定ファイルの `flow` (厳しさ) は警告して無視 (pack/slnmixConfig.ts)。適用の段の検査・厳格で当てない動き・コミットの `Tazuna-Flow:` は無い。
   古い manifest の flow・verify の記録の flow は読み飛ばす (infra/verify.ts の validateRecord が消す)。verify はテスト 1 件ずつの結果・
   ID ごとの判定を記録しない (ビルド・テスト・印・カバレッジ・Tazuna-Verified / Approved は同じ)
@@ -896,7 +913,8 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   v0.44.0: 2026-12-13 手順文 v23 (AI が変えるメソッドの中の修正履歴・コメントアウト・言い直しだけのコメントを、頼まなくても同じ回で消す。
   なぜのコメントは文言のまま残し、変えないメソッドには触れない) + 寛容パースで同じファイルの replace セクションをまとめる +
   手順文 v24 (設計書なしで、パックを貼ってやりたいことを伝えるだけ。曖昧な振る舞いは先に推奨つきで聞き、決まっている変更はそのまま出す。
-  大きな変更は設計書を勧める。設計書が無い・すべて済んだときのパックは full)。
+  大きな変更は設計書を勧める。設計書が無い・すべて済んだときのパックは full) + 0.42.0 までの流れで進めていたプロジェクトをそのまま再開できる
+  (完了・記録の段の設計書を flow.json から見分ける、`tazuna migrate` が状態行をそろえる、`--mode tests|record` は full)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

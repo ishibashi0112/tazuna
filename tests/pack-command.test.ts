@@ -149,6 +149,28 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     expect(result.stdout).toContain('<file path="docs/notes.md">');
   });
 
+  it.skipIf(!hasGit)("決まり (RULES.md) も <file> に重ねない。init が書いた docs/README.md (前の版の承認の流れが書いてあるもの) は入れない (0.44.0)", () => {
+    const dir = gitRepo();
+    writeFileSync(join(dir, "tazuna.config.json"), '{ "kind": "generic", "docs": true }\n');
+    mkdirSync(join(dir, "docs", "design"), { recursive: true });
+    writeFileSync(join(dir, "docs", "RULES.md"), "# プロジェクトの決まり\n\n## 1. 技術の前提\n\n- Python 3.12\n");
+    // 0.42.0 の init が書いた README の書き出し (1 行目はどの版も同じ)
+    writeFileSync(
+      join(dir, "docs", "README.md"),
+      "# docs/ — AI チャットと共有するプロジェクト文書\n\nnpx tazuna flow next  # 設計書の目的・業務ルール・場面の一覧を見て承認する(承認するまで実装に進まない)\n",
+    );
+    const result = run(["--stdout", "--no-clip"], dir);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('<doc path="docs/RULES.md" kind="rules">');
+    expect(result.stdout).not.toContain('<file path="docs/RULES.md"');
+    expect(result.stdout).not.toContain('<file path="docs/README.md"');
+    expect(result.stdout).not.toContain("tazuna flow next");
+    expect(result.stdout).toContain("- docs/README.md: tazuna の init が書いた docs/ の説明(人向け。AI には手順文で伝える)のためパックに入れない");
+    // 利用者が書いた README は今までどおり入れる
+    writeFileSync(join(dir, "docs", "README.md"), "# 文書\n\nこのプロジェクトの文書の置き場\n");
+    expect(run(["--stdout", "--no-clip"], dir).stdout).toContain('<file path="docs/README.md">');
+  });
+
   it.skipIf(!hasGit)("データの姿つきの schema.md (改名の前の ashiato schema --data の出力。CRLF・未コミット・.gitignore に書いても) は手順文 v12 の節にする", () => {
     const dir = gitRepo();
     mkdirSync(join(dir, "docs", "db"), { recursive: true });
@@ -432,7 +454,7 @@ describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コード
     expect(designNew.stderr).toContain("モード: design(指定: 新しい設計書を作成)");
   });
 
-  it("前の版の打ち方: --quick は full と同じ (注記)、--adopt・--mode tests / record は無くなったと知らせる", () => {
+  it("前の版の打ち方: --quick・--mode tests / record は full と同じ (注記。止めない)、--adopt は無くなったと知らせる", () => {
     const dir = docsRepo({ "受注.md": design("ready") });
     const quick = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--task", "ボタンの文言を直す"], dir);
     expect(quick.code).toBe(0);
@@ -442,10 +464,12 @@ describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コード
     const adopt = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--adopt", "受注"], dir);
     expect(adopt.code).toBe(1);
     expect(adopt.stderr).toContain("--adopt は tazuna 0.43.0 で無くなりました");
+    // 0.42.0 までのプロジェクトを前の打ち方のまま再開しても止めない (0.44.0)
     for (const mode of ["tests", "record"]) {
       const old = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--mode", mode], dir);
-      expect(old.code).toBe(1);
-      expect(old.stderr).toContain(`--mode ${mode} は tazuna 0.43.0 で無くなりました`);
+      expect(old.code).toBe(0);
+      expect(old.stderr).toContain(`注記: --mode ${mode} は tazuna 0.43.0 で無くなったため --mode full として扱います`);
+      expect(old.stdout).toContain("(mode: full)");
     }
     expect(existsSync(join(dir, ".tazuna", "flow.json"))).toBe(false);
   });

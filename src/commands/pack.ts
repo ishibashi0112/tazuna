@@ -22,7 +22,7 @@ import {
 import { describeAutoTests, detectAutoTests } from "../pack/autoTests.ts";
 import { describeDbSchema, resolveDbSchema } from "../pack/dbChecks.ts";
 import { buildDesignerFileMatcher } from "../pack/designerFileFilter.ts";
-import { decideMode, describeDocs, isClosedDesign, resolveDocs, type DocsResolution } from "../pack/docs.ts";
+import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, resolveDocs, type DocsResolution } from "../pack/docs.ts";
 import { PASTE_LIMIT_CHARS, planHandoff } from "../pack/handoff.ts";
 import { initConfig } from "../pack/initConfig.ts";
 import { describeCreatedGenericConfig, findRepositoryRoot, GENERATED_OUTPUTS } from "../pack/initProject.ts";
@@ -232,10 +232,14 @@ export function packCommand(argv: string[]): number {
     return 0;
   }
 
-  const explicitMode = values.mode;
+  // 0.42.0 までの tests / record モードは段を無くしたので full にする (前の版の打ち方でも止めない。0.44.0。
+  // 記録の手前だった設計書は、モードの自動選択と同じく flow.json から仕様書の書き直しの依頼になる)
+  let explicitMode = values.mode;
   if (explicitMode === "tests" || explicitMode === "record") {
-    err(`--mode ${explicitMode} は ${TOOL_NAME} 0.43.0 で無くなりました(開発の流れの段を無くしたため)。--mode full か、省略してください。`);
-    return 1;
+    err(
+      `注記: --mode ${explicitMode} は ${TOOL_NAME} 0.43.0 で無くなったため --mode full として扱います(開発の流れの段を無くしたため。次からは --mode を省略して構いません)`,
+    );
+    explicitMode = "full";
   }
   if (explicitMode !== undefined && !isProcedureMode(explicitMode)) {
     err(`--mode は ${PROCEDURE_MODES.join(" / ")} のいずれかを指定してください: ${explicitMode}`);
@@ -448,12 +452,21 @@ export function packCommand(argv: string[]): number {
       : resolveDocs(rootDir, config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
   const dbSchema = resolveDbSchema(rootDir, { readTextFile: readSourceTextFile });
   const shownElsewhere = new Map<string, string>();
-  for (const entry of docsRead === undefined ? [] : [...docsRead.design, ...docsRead.spec, ...(docsRead.handoff === undefined ? [] : [docsRead.handoff])]) {
+  for (const entry of docsRead === undefined ? [] : allDocs(docsRead)) {
     // 済んだ設計書 (status=done) は <docs> にも <file> にも入れない (コードと食い違ったまま AI に届かないように)
     shownElsewhere.set(
       entry.relativePath.toLowerCase(),
       entry.kind === "design" && isClosedDesign(entry) ? "済んだ設計書(status=done)のためパックに入れない" : "<docs>",
     );
+  }
+  // init が書いた docs/README.md は人向けの説明 (AI には手順文で伝える)。0.42.0 までの版が書いたものには
+  // 無くなった承認の流れが書いてあり AI を迷わせるので、どの版のものも <file> に入れない (0.44.0)
+  if (config.docs !== undefined) {
+    const readme = docsReadmePath(config.docs);
+    const readmeText = readSourceTextFile(path.join(rootDir, ...readme.split("/")));
+    if (readmeText !== undefined && isBuiltinDocsReadme(readmeText)) {
+      shownElsewhere.set(readme.toLowerCase(), `${TOOL_NAME} の init が書いた docs/ の説明(人向け。AI には手順文で伝える)のためパックに入れない`);
+    }
   }
   for (const [kind, template] of Object.entries(docsRead?.templates ?? {})) {
     if (template.source === "file") {

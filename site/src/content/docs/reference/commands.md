@@ -10,7 +10,7 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | コマンド | すること |
 |---|---|
 | `npx tazuna init` | 初回のセットアップ (何度打っても同じ結果)。構成の判定・`docs/`・`.gitignore`・設定ファイル |
-| `npx tazuna migrate` | 旧名 (slnmix / petari / ashiato) のファイルを tazuna の名前にそろえる。既定は確認だけ、`--yes` で変える |
+| `npx tazuna migrate` | 旧名 (slnmix / petari / ashiato) のファイルを tazuna の名前にそろえ、0.42.0 までの流れで完了した設計書の状態行を `status=done` にそろえる。既定は確認だけ、`--yes` で変える |
 | `npx tazuna protocol` | 内蔵の規約文を表示する (`protocol.md` で上書きしたいときの元に) |
 
 ## パックを作る

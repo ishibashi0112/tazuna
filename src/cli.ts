@@ -53,7 +53,8 @@ Options:
 export const FLOW_REMOVED_NOTE = `${FLOW_COMMAND} (開発の流れの段と承認) は ${TOOL_NAME} 0.43.0 で無くなりました。承認は要りません。
   設計書が ready になれば ${PACK_COMMAND} で実装に進み、動作確認が取れた回に AI が仕様書をコードから書き直します。
   最後のバッチの回に AI が設計書を status=done にし、done の設計書はパックに入らなくなります。
-  .tazuna/flow.json は読まなくなっただけで消していません (要らなければ消して構いません)。
+  前の版で完了した設計書・実装まで済んだ設計書は .tazuna/flow.json から見分けて、続きから進めます
+  (${TOOL_NAME} migrate --yes で完了した設計書の状態行を status=done にそろえるまでは、flow.json を消さないでください)。
   流れは docs/WORKFLOW.md を見てください。
 `;
 

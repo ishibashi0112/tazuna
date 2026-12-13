@@ -11,15 +11,22 @@ import {
   decideMode,
   describeDocs,
   type DocsDeps,
+  docsReadmePath,
+  doneStatusLine,
+  isBuiltinDocsReadme,
+  legacyDocNotes,
   missingDocNotes,
   packDocs,
   parseDesignStatus,
+  parseLegacyFlowStages,
   promptDocs,
   promptTemplateKinds,
   renderDocsBlock,
   renderTemplatesBlock,
   resolveDocs,
+  statusLineIndex,
 } from "../../src/pack/docs.ts";
+import { DOCS_README } from "../../src/pack/assets/docTemplates.ts";
 import { DEFAULT_DOCS_CONFIG } from "../../src/pack/assets/docTemplates.ts";
 
 const ROOT = path.resolve("/work/repo");
@@ -156,6 +163,171 @@ suite("docs: resolveDocs", () => {
     );
     assert.strictEqual(docs.design[0]?.relativePath, "doc/設計/x.md");
     assert.strictEqual(docs.handoff?.relativePath, "doc/引継ぎ.md");
+  });
+});
+
+suite("docs: 0.42.0 までの流れで進めた設計書 (flow.json。0.44.0)", () => {
+  const stage = { approvedAt: "2026-12-05T00:00:00Z", by: "u", premise: "a".repeat(64), tests: "a".repeat(64), report: null, ok: true, issues: 0 };
+  const flow = (designs: Record<string, unknown>) => JSON.stringify({ format: 1, designs, session: null });
+  const blank = { premise: null, history: [], tests: null, testsHistory: [], implemented: null, done: null };
+
+  test("parseLegacyFlowStages: 取り消していない done / implemented だけを読む。形が違えば無視", () => {
+    const stages = parseLegacyFlowStages(
+      flow({
+        "docs/design/a.md": { ...blank, implemented: stage, done: stage },
+        "docs/design/b.md": { ...blank, implemented: stage },
+        "docs/design/c.md": { ...blank, implemented: { ...stage, revokedAt: "2026-12-06T00:00:00Z" } },
+        "docs/design/d.md": blank,
+        "docs/design/e.md": "broken",
+      }),
+    );
+    assert.deepStrictEqual([...stages], [
+      ["docs/design/a.md", "done"],
+      ["docs/design/b.md", "implemented"],
+    ]);
+    assert.strictEqual(parseLegacyFlowStages("{").size, 0);
+    assert.strictEqual(parseLegacyFlowStages(JSON.stringify({ format: 2, designs: { "docs/design/a.md": { done: stage } } })).size, 0);
+    assert.strictEqual(parseLegacyFlowStages(JSON.stringify({ format: 1, designs: [] })).size, 0);
+  });
+
+  test("完了した設計書は状態行が ready のままでも済み (done) として扱い、パックに入れない。知らせる", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/受注入力.md": READY,
+        ".tazuna/flow.json": flow({ "docs/design/受注入力.md": { ...blank, implemented: stage, done: stage } }),
+      }),
+    );
+    const entry = docs.design[0]!;
+    assert.strictEqual(entry.status?.status, "done");
+    assert.strictEqual(entry.legacyStage, "done");
+    assert.strictEqual(packDocs(docs).length, 0);
+    assert.ok(
+      docs.diagnostics.some(
+        (d) => d.message.includes("前の版 (0.42.0 まで) の流れで完了した設計書 1 件") && d.message.includes("このままで動きます") && d.message.includes("tazuna migrate --yes"),
+      ),
+    );
+    const r = decideMode(docs, {});
+    assert.ok(r.kind === "decided" && r.decision.mode === "full" && r.decision.defaultTask === undefined);
+    assert.ok(r.kind === "decided" && r.decision.reason.includes("設計書はすべて済み"));
+  });
+
+  test("状態行の無い設計書にも当てる。draft に戻した設計書・done の状態行はそのまま。旧 .petari/ の flow.json も読む", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/a.md": "# 状態行なし\n",
+        "docs/design/b.md": DRAFT,
+        "docs/design/c.md": DONE,
+        ".petari/flow.json": flow({
+          "docs/design/a.md": { ...blank, done: stage },
+          "docs/design/b.md": { ...blank, done: stage },
+          "docs/design/c.md": { ...blank, done: stage },
+        }),
+      }),
+    );
+    const [a, b, c] = docs.design;
+    assert.strictEqual(a?.status?.status, "done");
+    assert.strictEqual(b?.status?.status, "draft");
+    assert.strictEqual(b?.legacyStage, undefined);
+    assert.strictEqual(c?.legacyStage, undefined);
+    assert.strictEqual(docs.diagnostics.filter((d) => d.message.includes("前の版")).length, 1);
+    // 前の版の記録で済みと決まったので、「状態行がありません (ready として扱います)」は出さない
+    assert.ok(!docs.diagnostics.some((d) => d.message.includes("状態行がありません")));
+  });
+
+  test("完了した設計書が複数でも知らせは 1 行にまとめる", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({
+        "docs/design/a.md": READY,
+        "docs/design/b.md": READY,
+        "docs/design/c.md": "# 状態行なし (flow.json に無い)\n",
+        ".tazuna/flow.json": flow({ "docs/design/a.md": { ...blank, done: stage }, "docs/design/b.md": { ...blank, done: stage } }),
+      }),
+    );
+    const notes = docs.diagnostics.filter((d) => d.message.includes("前の版"));
+    assert.strictEqual(notes.length, 1);
+    assert.ok(notes[0]?.message.includes("2 件") && notes[0].message.includes("docs/design/a.md、docs/design/b.md"));
+    // flow.json に無い状態行なしの設計書は今までどおり
+    assert.ok(docs.diagnostics.some((d) => d.message.includes("状態行がありません(ready として扱います): docs/design/c.md")));
+  });
+
+  test("statusLineIndex / doneStatusLine: 先頭 3 行以内の状態行の位置と、済みの状態行 (migrate が書き換える)", () => {
+    assert.strictEqual(statusLineIndex(["\uFEFF<!-- slnmix design: status=ready blocking=0 deferred=1 -->", "# x"]), 0);
+    assert.strictEqual(statusLineIndex(["# x", "", "<!-- slnmix design: status=ready -->"]), 2);
+    assert.strictEqual(statusLineIndex(["# x", "", "", "<!-- slnmix design: status=ready -->"]), -1);
+    assert.strictEqual(doneStatusLine({ status: "ready", blocking: 0, deferred: 2 }), "<!-- slnmix design: status=done blocking=0 deferred=2 -->");
+    assert.strictEqual(doneStatusLine(undefined), "<!-- slnmix design: status=done blocking=0 deferred=0 -->");
+  });
+
+  test("実装まで済んだ設計書 (記録の手前) は、バッチではなく仕様書の書き直しと done を頼む。引継ぎ書より先", () => {
+    const files = {
+      "docs/design/締め.md": READY,
+      "docs/HANDOFF.md": "h\n",
+      ".tazuna/flow.json": flow({ "docs/design/締め.md": { ...blank, implemented: stage } }),
+    };
+    const docs = resolveDocs(ROOT, CONFIG, fakeDeps(files));
+    assert.strictEqual(docs.design[0]?.legacyStage, "implemented");
+    assert.strictEqual(docs.design[0]?.status?.status, "ready");
+    assert.strictEqual(packDocs(docs).filter((d) => d.kind === "design").length, 1);
+    assert.ok(docs.diagnostics.some((d) => d.message.includes("実装まで済み、仕様書への記録の手前だった設計書") && d.message.includes("動作確認 OK")));
+    const r = decideMode(docs, {});
+    assert.ok(r.kind === "decided" && r.decision.mode === "full");
+    assert.ok(r.kind === "decided" && r.decision.reason.includes("前の版の流れで実装まで済んだ設計書あり"));
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("docs/design/締め.md は、前の版の流れで実装のバッチまで済み"));
+    assert.ok(r.kind === "decided" && r.decision.defaultTask?.includes("status=done"));
+    assert.ok(r.kind === "decided" && !r.decision.defaultTask?.includes("§9"));
+    // flow.json が無ければ今までどおり
+    const plain = decideMode(resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/design/締め.md": READY })), {});
+    assert.ok(plain.kind === "decided" && plain.decision.defaultTask?.includes("§9 の実装バッチ計画"));
+  });
+});
+
+suite("docs: 0.42.0 までに書いた文書 (仕様書の章立て・決まり・docs/README.md。0.44.0)", () => {
+  /** 0.42.0 のひな型 v8 の章立ての仕様書 */
+  const LEGACY_SPEC = [
+    "# 受注入力 仕様書",
+    "## 1. 概要", "受注を入力する。",
+    "## 3. 画面と操作", "一覧と保存ボタン。",
+    "## 4. 機能一覧", "| ID | 機能 |", "|---|---|", "| F-1 | 保存 |",
+    "## 5. 処理フロー(機能ごと)", "1. 保存する",
+    "## 7. 業務ルール・制約", "| ID | ルール |", "|---|---|", "| R-1 | 締めた月は保存しない |",
+    "## 9. 設計からの意図的な逸脱", "なし",
+    "",
+  ].join("\n");
+
+  test("前のひな型の章立ての仕様書は、書き直す回に今の章立てへ rewrite するよう注記する (plan では出さない)", () => {
+    const docs = resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/spec/受注入力.md": LEGACY_SPEC, "docs/spec/今.md": DOC_TEMPLATES.spec }));
+    const notes = legacyDocNotes(docs);
+    assert.strictEqual(notes.length, 1);
+    assert.ok(notes[0]?.includes("仕様書 docs/spec/受注入力.md は前の版 (0.42.0 まで) のひな型の章立て"));
+    assert.ok(notes[0]?.includes('<template kind="spec"> の章立てで rewrite'));
+    assert.ok(notes[0]?.includes("ID と例の番号は変えず"));
+    assert.ok(missingDocNotes(docs, "full").some((n) => n.includes("前の版 (0.42.0 まで) のひな型の章立て")));
+    assert.ok(missingDocNotes(docs, "design").some((n) => n.includes("前の版 (0.42.0 まで) のひな型の章立て")));
+    assert.deepStrictEqual(missingDocNotes(docs, "plan"), []);
+  });
+
+  test("決まりに「' R-3: 理由」の書き方が残っていれば、ID だけの書き方に従い決まりを直すよう注記する", () => {
+    const rules = (comment: string) =>
+      legacyDocNotes(resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/RULES.md": `# プロジェクトの決まり\n\n## 3. コメントの方針\n\n- ${comment}\n` })));
+    assert.ok(rules("理由のコメントは「' R-3: 締めた月は直せない」の形")[0]?.includes("今は ID だけ(' R-3)"));
+    assert.ok(rules("業務上の理由は S-2：のように書く").length === 1);
+    assert.deepStrictEqual(rules("業務ルールを実装した所のコメントは ID だけ (' R-3)"), []);
+    assert.deepStrictEqual(rules("HTTP-2: のような語は数えない (R-3 は文の中)"), []);
+  });
+
+  test("docs/README.md: init が書いたもの (どの版も 1 行目が同じ) を見分ける。パスは設計書ディレクトリの親", () => {
+    assert.ok(isBuiltinDocsReadme(DOCS_README));
+    assert.ok(isBuiltinDocsReadme(`\uFEFF\r\n${DOCS_README.replace(/\n/g, "\r\n")}`));
+    assert.ok(!isBuiltinDocsReadme("# docs\n\nこのプロジェクトの文書\n"));
+    assert.strictEqual(docsReadmePath(CONFIG), "docs/README.md");
+    assert.strictEqual(docsReadmePath({ ...CONFIG, design: "design" }), "README.md");
+    assert.strictEqual(docsReadmePath({ ...CONFIG, design: "doc\\設計" }), "doc/README.md");
   });
 });
 
