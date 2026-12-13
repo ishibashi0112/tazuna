@@ -29,7 +29,7 @@ Windows では `%APPDATA%\tazuna\config.json` (エクスプローラーのアド
 |---|---|
 | `builtin: "msbuild"` | `npx tazuna build` と同じビルド |
 | `command` / `args` | コマンド名か絶対パスと、引数の配列。シェルを通さないので `&&` やパイプは使えない |
-| `results` | テストの結果のファイル (JUnit XML・TRX・Playwright の JSON・CTRF)。件数と失敗したテストの名前、業務ルール・場面の ID ごとの結果をここから読む |
+| `results` | テストの結果のファイル (JUnit XML・TRX・Playwright の JSON・CTRF)。件数と失敗したテストの名前をここから読む |
 | `coverage` | カバレッジのファイル (lcov・Cobertura・Clover・JaCoCo・Go)。AI が足した・変えた行のうち、どのテストも通らなかった行を人の確認に出す |
 | `key` | コミットの記録に出る短い名前 |
 | `projects` | リポジトリごとに手順を変えるとき (`"projects": [{ "root": "C:\\work\\order", "steps": [...] }]`) |

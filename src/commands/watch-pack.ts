@@ -10,7 +10,9 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PACK_COMMAND } from "../brand.ts";
 import type { WatchChoice } from "../core/watch-keys.ts";
-import { decideMode, describeDesignState } from "../pack/docs.ts";
+import { decideMode, describeDesignState, resolveDocs } from "../pack/docs.ts";
+import { loadSlnmixConfig } from "../pack/slnmixConfig.ts";
+import { FS_DEPS, readSourceTextFile } from "./pack-io.ts";
 import { GENERATED_OUTPUTS } from "../pack/initProject.ts";
 import { PASTE_LIMIT_CHARS, type HandoffPlan } from "../pack/handoff.ts";
 import { listHistoryIds, readManifest } from "../infra/history.ts";
@@ -181,22 +183,22 @@ export function describeCopy(
 
 /** p の前に番号で選んでもらう設計書 (tazuna pack が「--design <名前> で対象を指定してください」で止まる候補) */
 export interface PackChoices {
-  /** 何の候補か (「draft か前提が未承認の設計書」など) */
+  /** 何の候補か (「draft の設計書」) */
   what: string;
   choices: WatchChoice[];
 }
 
 /**
  * 引数なしの tazuna pack が、対象の設計書を決められずに止まるか (docs/ 連携の設計書の読み方と作業モードの決め方は
- * tazuna pack と同じ。commands/flow.ts の lookupFlow と pack/docs.ts の decideMode)。止まるならその候補、
+ * tazuna pack と同じ。pack/docs.ts の resolveDocs と decideMode)。止まるならその候補、
  * 止まらない・docs/ 連携が無い・読めないなら null (そのまま tazuna pack を行い、理由は pack が出す)
  */
 export async function findPackChoices(root: string): Promise<PackChoices | null> {
   try {
-    const { lookupFlow } = await import("./flow.ts");
-    const lookup = lookupFlow(root);
-    if (lookup.kind !== "found") return null;
-    const decided = decideMode(lookup.docs, {});
+    const config = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
+    if (config.conflict !== undefined || config.config.docs === undefined) return null;
+    const docs = resolveDocs(root, config.config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
+    const decided = decideMode(docs, {});
     if (decided.kind !== "error" || decided.choices === undefined) return null;
     return {
       what: decided.choices.what,

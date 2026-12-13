@@ -6,7 +6,7 @@ description: あなたの手は、貼る・保存する・見る。tazuna watch 
 import { Aside } from "@astrojs/starlight/components";
 import RoundTrip from "../../../components/RoundTrip.astro";
 
-どの段でも、1 回の往復は同じ形です。`tazuna watch` を起動しておけば、届いた changes.md は確認なしで当たり、パック・
+設計でも実装でも、1 回の往復は同じ形です。`tazuna watch` を起動しておけば、届いた changes.md は確認なしで当たり、パック・
 ビルド・検証も同じ画面のキー 1 つでできます。
 
 <RoundTrip />
@@ -18,8 +18,8 @@ import RoundTrip from "../../../components/RoundTrip.astro";
 
 ```text
 tazuna watch  受注システム
-  p パック   c もう一度コピー   b ビルド   v 検証   n 承認   h 一覧
-✓ changes.md を当てました (3 ファイル: +42 −7)  段: 実装
+  p パック   c もう一度コピー   b ビルド   v 検証   h 一覧
+✓ changes.md を当てました (3 ファイル: +42 −7)
 ```
 
 1 文字打って Enter です。全角の `ｐ` (IME がオンのとき) や大文字でも同じです。
@@ -30,11 +30,10 @@ tazuna watch  受注システム
 | `c` Enter | 前回のパックで貼るものを、もう一度クリップボードに入れる (失敗レポートなど別のものをコピーした後や、新しいチャットに貼り直すとき) |
 | `b` Enter | ビルドする (`npx tazuna build` と同じ。.sln / .vbproj / .csproj のプロジェクトだけ) |
 | `v` Enter | 検証する (`npx tazuna verify` と同じ。[確かめて残す](/daily/verify/)) |
-| `n` Enter | 承認して次の段に進める (`npx tazuna flow next` と同じ。続けて `y` Enter)。承認を待つ設計書が 2 つ以上なら、先に番号で選ぶ |
 | `h` Enter | 一覧を出す |
 
 ビルドと検証は、キーを打ったときだけです。適用の後に自動では走らせません (差分を確かめてから動かすため)。
-`--task` の付いたパックと、新しい設計書を始める `--design` は、別の端末で打ちます。draft や前提が未承認の設計書が
+`--task` の付いたパックと、新しい設計書を始める `--design` は、別の端末で打ちます。draft の設計書が
 2 つ以上あると `npx tazuna pack` は対象を決められずに止まりますが、watch の `p` なら候補から番号で選べます。
 
 ## watch がしてくれること
@@ -55,7 +54,7 @@ watch は、ブラウザのダウンロード先とコードが同じ PC にあ�
 ## コミットする
 
 `npx tazuna commit` は、前回のコミットの後に当てた分を、changes.md の概要の 1 行目を件名にしてまとめてコミットします。
-実装と仕様書の更新が別の changes.md でも、1 つのコミットになります。件名を替えるときは `-m "件名"` を付けます。
+実装と仕様書の書き直しが別の changes.md でも、1 つのコミットになります。件名を替えるときは `-m "件名"` を付けます。
 
 1 回の適用ごとにコミットしたいときは、`.tazuna/config.json` に `"git": { "commitEachApply": true }` を書きます。
 当てた直後ではなく、**次の changes.md を当てる直前**に前回の分をコミットします (直後にコミットすると、差分を見られなく

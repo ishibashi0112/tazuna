@@ -66,10 +66,10 @@ npx tazuna-db schema --tables "受注,受注明細,顧客"
 テーブルが多い DB では、`--tables "A,B,C"` で見張るテーブルを絞ります (手順ファイルに書かれたテーブルは含めます)。
 Excel の証跡が要るときは `--save-session` を付け、表示された `tazuna-db export ...` を打ちます。
 
-## 開発の流れでは
+## 仕様書とのつながり
 
-設計書の業務ルール・場面の確かめ方が「DB」の行は、テストの段で AI がその ID を見出しに付けた verify.md を書きます。
-[開発の流れ](/flow/overview/)の対応表では、DB の ID には verify.md が要ります。
+verify.md の見出しの先頭に仕様書の業務ルール・場面の ID (`## S-1 締めた月の受注を直す`) を書いておくと、
+`tazuna docs check` が仕様書の ID とのつながりを見ます ([仕様書で判断する](/flow/spec/))。
 
 ## 守っていること
 

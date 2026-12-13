@@ -339,19 +339,7 @@
 }
 .tz-demo .sg.now { background: var(--tz-co); border-color: var(--tz-co); color: var(--tz-on); }
 .tz-demo .sg.done { color: var(--tz-co); border-color: var(--tz-co); }
-.tz-demo .gp {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 2px dashed var(--tz-hu);
-  color: var(--tz-hu);
-  display: grid;
-  place-items: center;
-  font-size: 0.78rem;
-  font-weight: 700;
-  background: var(--tz-bg);
-}
-.tz-demo .gp.ok { background: var(--tz-hu); border-style: solid; color: var(--tz-on); }
+.tz-demo .ar { color: var(--tz-mut); font-weight: 700; padding: 0 2px; }
 .tz-demo .panes { display: grid; grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.15fr) minmax(0, 1.2fr); gap: 0.6rem; }
 .tz-demo .pane {
   border-radius: 10px;
@@ -469,7 +457,7 @@ html:has([data-tz-demo]):not([data-has-toc]) { --sl-content-width: 62rem; }
   .tz-demo { padding: 0.6rem; }
   .tz-demo .strip { gap: 3px; margin-bottom: 0.5rem; }
   .tz-demo .sg { padding: 2px 6px; font-size: 0.78rem; }
-  .tz-demo .gp { width: 18px; height: 18px; font-size: 0.64rem; border-width: 1.5px; }
+  .tz-demo .ar { padding: 0; }
   .tz-demo .panes { grid-template-columns: minmax(0, 1fr); gap: 0.45rem; }
   .tz-demo .pane.ap { height: 10rem; }
   .tz-demo .pane.tp { height: 10rem; }
@@ -492,30 +480,6 @@ html:has([data-tz-demo]):not([data-has-toc]) { --sl-content-width: 62rem; }
   .tz-demo .fresh { animation: none; }
   .tz-demo .pane { transition: none; }
   .tz-demo .pane.act { transform: none; }
-}
-
-/* 承認の札 */
-.tz-apv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; }
-.tz-card { border: 1px solid var(--tz-rule); border-radius: 12px; padding: 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
-.tz-card .hd { display: flex; gap: 0.75rem; align-items: flex-start; }
-.tz-card .n {
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--tz-hu);
-  color: var(--tz-on);
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-}
-.tz-card h3 { margin: 0; font-size: 1.1rem; color: var(--tz-ink); }
-.tz-card .when { font-size: 0.875rem; color: var(--tz-mut); margin-top: 2px; }
-.tz-card dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 0.9rem; }
-.tz-card dt { font-weight: 600; white-space: nowrap; color: var(--tz-ink); }
-.tz-card dd { margin: 0; }
-@container (max-width: 760px) {
-  .tz-apv { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* 端末の画面の例 */
@@ -550,10 +514,6 @@ html:has([data-tz-demo]):not([data-has-toc]) { --sl-content-width: 62rem; }
 @container (max-width: 460px) {
   .tz-route { grid-template-columns: minmax(0, 1fr); }
 }
-
-/* コミットの末尾の行 */
-.tz-trailer { background: var(--tz-co-t); border-radius: 10px; padding: 0.75rem 0.9rem; }
-.tz-trailer code { display: block; font-size: 0.85rem; overflow-wrap: anywhere; background: none; padding: 0; }
 
 /* 最初の列が短い見出しの表 (「前提」が 1 文字ずつ折り返さないように) */
 .tz-labeled th:first-child,

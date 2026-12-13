@@ -23,7 +23,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "tazuna",
-      description: "AI チャットで進める、仕様駆動開発。tazuna のドキュメント",
+      description: "AI チャットで開発し、仕様書で判断する。tazuna のドキュメント",
       defaultLocale: "root",
       locales: { root: { label: "日本語", lang: "ja" } },
       social: [{ icon: "github", label: "GitHub", href: repo }],
@@ -44,9 +44,9 @@ export default defineConfig({
           items: [
             { label: "全体の流れ", slug: "flow/overview" },
             { label: "デモで見る", slug: "flow/demo" },
-            { label: "4 つの承認", slug: "flow/approvals" },
+            { label: "仕様書で判断する", slug: "flow/spec" },
             { label: "途中で仕様を足す・変える", slug: "flow/change" },
-            { label: "途中から入れる", slug: "flow/adopt" },
+            { label: "今あるプロジェクトで使う", slug: "flow/adopt" },
           ],
         },
         {

@@ -20,7 +20,7 @@ export const PACK_COMMAND = `${TOOL_NAME} pack`;
 export const BUILD_COMMAND = `${TOOL_NAME} build`;
 /** 初回セットアップのコマンド */
 export const INIT_COMMAND = `${TOOL_NAME} init`;
-/** 開発の流れ (前提の承認と段の状態) のコマンド */
+/** 0.42.0 までの開発の流れ (段と承認) のコマンド。0.43.0 で無くした (打つと案内だけ出す。cli.ts) */
 export const FLOW_COMMAND = `${TOOL_NAME} flow`;
 /** 文書の検査のコマンド */
 export const DOCS_COMMAND = `${TOOL_NAME} docs`;

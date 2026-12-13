@@ -1,5 +1,5 @@
 /**
- * コード中のコメントの検査 (v0.37.0、開発の流れの段階 3b)。純粋関数。
+ * コード中のコメントの検査 (v0.37.0)。純粋関数。当てた結果の後に知らせるだけで、止めない (0.43.0 で厳しさ「厳格」を無くした)。
  *
  * changes.md が足した・変えた行のコメントだけを見る (すでにファイルにあった行・場所を移しただけの行は見ない)。
  * 見つけるもの:
@@ -10,9 +10,13 @@
  * - Designer.vb / Designer.cs の、Windows フォーム デザイナーが読めない書き方 (designer): 条件分岐・繰り返し・
  *   ラムダ・AddHandler。デザイナーで開き直すと読めない・消える
  *
- * 見分け方は行の文字だけで決める (意味は推測しない)。止める (厳しさが厳格) ことがあるので、誤って止めるより
- * 見逃す側に寄せる: 日付だけ・「変更する」のような今の決まりの説明は経緯にしない、英語の文らしいもの・日本語の
- * 文はコードにしない。業務上の理由は「R-3: 締めた月は直せない」のように ID を添えて書く (指摘しない)
+ * - 業務ルールの中身 (rule-text。docs/ 連携のあるプロジェクトだけ。0.43.0): 業務ルール・場面の ID に続けて中身を書いた
+ *   コメント (「R-9: 数量が 0 以下は登録しない」)。コメントは ID だけにする (`' R-9`)。中身は仕様書のその ID の行にあり、
+ *   コメントに写すとコードと食い違ったときに誤りが見えにくくなる (手順文 v22。受注入力の確かめでコメントの「0 以下」と
+ *   コードの `qty < 0` が食い違った)
+ *
+ * 見分け方は行の文字だけで決める (意味は推測しない)。誤って知らせるより見逃す側に寄せる: 日付だけ・「変更する」のような今の決まりの説明は経緯にしない、英語の文らしいもの・日本語の
+ * 文はコードにしない。ID だけのコメント (`' R-9`・`' R-10・R-11`) は指摘しない
  */
 import { commentRegions, sourceLanguageOf, type SourceLanguage } from "./source-lexer.ts";
 import { diffLines } from "./diff.ts";
@@ -356,13 +360,37 @@ const DESIGNER_CS: ReadonlyArray<{ re: RegExp; reason: string }> = [
 
 // ---- 検査 ----
 
-export type CommentIssueKind = "history" | "commented-code" | "designer";
+export type CommentIssueKind = "history" | "commented-code" | "designer" | "rule-text";
 
 export const COMMENT_ISSUE_LABELS: Readonly<Record<CommentIssueKind, string>> = {
   history: "変更の経緯",
   "commented-code": "コメントアウトしたコード",
   designer: "デザイナーが読めない書き方",
+  "rule-text": "業務ルールの中身",
 };
+
+/** 業務ルール・場面の ID (「R-1 例2」も)。後ろに数字・「-数字」・「.」が続くものは別の番号 */
+const ID_TOKEN = String.raw`[RS]-\d{1,4}(?![\d.]|-\d)(?:\s*例\d{1,3})?`;
+/** コメントの先頭の ID の並び (「R-10・R-11」「R-10, R-11」「R-10 R-11」) */
+const LEADING_IDS = new RegExp(`^${ID_TOKEN}(?:\\s*[、,・/／]?\\s*${ID_TOKEN})*`);
+
+/** コメントが ID だけ (業務ルールのコメントの書き方。手順文 v22) */
+export function isIdOnlyComment(text: string): boolean {
+  const m = LEADING_IDS.exec(text);
+  return m !== null && text.slice(m[0].length).trim() === "";
+}
+
+/**
+ * 業務ルール・場面の ID に続けて中身を書いたコメントか (「R-9: 数量が…」「R-9 数量が…」)。ID だけ・ID で始まらないものは null。
+ * ID の後に区切り (空白か「:」) が無いもの (「R-3abc」) は別の書き方とみなす
+ */
+export function ruleTextReason(text: string): string | null {
+  const m = LEADING_IDS.exec(text);
+  if (m === null) return null;
+  const rest = text.slice(m[0].length);
+  if (rest.trim() === "" || !/^(?:\s*[:：]|\s)/.test(rest)) return null;
+  return "ID に続けて業務ルールの中身を書いている";
+}
 
 export interface CommentIssue {
   kind: CommentIssueKind;
@@ -408,8 +436,13 @@ export function addedLineIndexes(before: readonly string[] | null, after: readon
   });
 }
 
+export interface CheckCommentsOptions {
+  /** 業務ルールの中身のコメント (rule-text) も見る (docs/ 連携のあるプロジェクト) */
+  ruleIds?: boolean;
+}
+
 /** 足した・変えた行のコメントの指摘 (ファイルの順・行の順) */
-export function checkComments(files: readonly CommentFile[]): CommentIssue[] {
+export function checkComments(files: readonly CommentFile[], options: CheckCommentsOptions = {}): CommentIssue[] {
   const issues: CommentIssue[] = [];
   for (const file of files) {
     if (file.after === null) continue;
@@ -429,6 +462,11 @@ export function checkComments(files: readonly CommentFile[]): CommentIssue[] {
         const history = historyReason(comment.text);
         if (history !== null) {
           push("history", history);
+          continue;
+        }
+        const ruleText = options.ruleIds === true ? ruleTextReason(comment.text) : null;
+        if (ruleText !== null) {
+          push("rule-text", ruleText);
           continue;
         }
         if (comment.whole && !comment.doc) {
@@ -526,6 +564,8 @@ export const COMMENT_FIXES: Readonly<Record<CommentIssueKind, string>> = {
   "commented-code": "使わなくなったコードはコメントで残さず消します (前の中身は git に残ります)",
   designer:
     "Windows フォーム デザイナーが読めない書き方です (デザイナーで開き直すと読めない・消える)。イベントの処理・条件分岐はフォームのコードのファイル (Designer の付かない方) に書きます",
+  "rule-text":
+    "業務ルールのコメントは ID だけにします (例: ' R-9)。ルールの中身は仕様書のその ID の行に書きます (コメントに写すと、コードと食い違ったときに誤りが見えにくくなります)",
 };
 
 /** 端末の表示 (行は伏せてから渡す) */
@@ -539,56 +579,20 @@ export function describeCommentIssues(issues: readonly CommentIssue[], maskLine:
   return lines;
 }
 
-/**
- * 厳しさが厳格で当てなかったときに、AI に貼るレポート。comments はコメントの指摘、docs は文書の検査の指摘の
- * 箇条書き (commands/docs.ts の describeBlockingDocs)。行は maskLine で伏せる
- */
-export function buildCheckReport(
-  input: { comments: readonly CommentIssue[]; docs: readonly string[]; usesIds?: boolean },
-  maskLine: (text: string) => string,
-): string {
-  const { comments, docs } = input;
-  const what = comments.length > 0 && docs.length > 0 ? "コメントと文書" : comments.length > 0 ? "コメント" : "文書";
-  const out: string[] = [
-    `## tazuna の適用結果: ${what}の検査で止めました (何も書き込んでいません)`,
-    "",
-    `厳しさが「厳格」のため、changes.md の全体を当てていません。次の${what}だけを直して、同じ変更の changes.md を最初から出し直してください。` +
-      "ほかの変更・SEARCH は前のままで構いません。",
-  ];
-  if (comments.length > 0) {
-    const groups = groupIssues(comments);
-    out.push("", "### コメントの指摘", "", "changes.md が足した・変えた行のコメントです (すでにファイルにあった行は対象外です)。", "");
-    for (const g of groups) {
-      const label = COMMENT_ISSUE_LABELS[g.first.kind];
-      out.push(`- ${g.first.path} ${lineRange(g)} (${label}${g.first.reason === label ? "" : `。${g.first.reason}`})`);
-      for (const l of g.lines.slice(0, 6)) out.push(`    ${clip(maskLine(l.text))}`);
-      if (g.lines.length > 6) out.push(`    … (ほか ${g.lines.length - 6} 行)`);
-    }
-    out.push("", "直し方:", "");
-    for (const kind of [...new Set(comments.map((i) => i.kind))]) out.push(`- ${COMMENT_ISSUE_LABELS[kind]}: ${COMMENT_FIXES[kind]}`);
-    if (input.usesIds === true) out.push("- 業務上の理由は「' R-3: 締めた月は直せない」のように、業務ルール・場面の ID を添えて 1 行で書けます");
-  }
-  if (docs.length > 0) {
-    out.push("", "### 文書の指摘", "", "changes.md が書いた文書の検査 (tazuna docs check) の指摘です。", "");
-    for (const line of docs) out.push(maskLine(line));
-  }
-  return `${out.join("\n")}\n`;
-}
-
 // ---- ID を指すコメント (tazuna docs check) ----
 
 export interface CommentIdRef {
   id: string;
   path: string;
   line: number;
-  /** コメントが「R-3: …」の形で始まる (理由のコメントの書き方) */
+  /** コメントが ID だけ (業務ルールのコメントの書き方) か、「R-3: …」の形で始まる (0.42.0 までの書き方) */
   leading: boolean;
   text: string;
 }
 
 const COMMENT_ID = /(?<![A-Za-z0-9_-])([RS])-(\d{1,4})(?![\d.]|-\d)/g;
 
-/** コメントの中の業務ルール・場面の ID (テストのファイルは flow-tests.ts で見る) */
+/** コメントの中の業務ルール・場面の ID (テストのファイルは id-refs.ts で見る) */
 export function findCommentIdRefs(path: string, lines: readonly string[]): CommentIdRef[] {
   const refs: CommentIdRef[] = [];
   if (!lines.some((l) => /[RS]-\d/.test(l))) return refs;
@@ -599,7 +603,8 @@ export function findCommentIdRefs(path: string, lines: readonly string[]): Comme
       const id = `${m[1]}-${Number.parseInt(m[2] ?? "0", 10)}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      refs.push({ id, path, line: i + 1, leading: (m.index ?? 0) === 0 && /^\s*[:：]/.test(comment.text.slice(m[0].length)), text: comment.text });
+      const leading = isIdOnlyComment(comment.text) || ((m.index ?? 0) === 0 && /^\s*[:：]/.test(comment.text.slice(m[0].length)));
+      refs.push({ id, path, line: i + 1, leading, text: comment.text });
     }
   });
   return refs;

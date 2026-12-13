@@ -1,7 +1,7 @@
 ---
 /**
  * 全体の流れのスイムレーン図。3 本のレーン (あなた・AI チャット・tazuna) に段ごとの作業を置き、
- * 承認をひし形、承認しないときの差し戻しを破線の矢印で描く。
+ * あなたが読んで判断する所をひし形、意図と違うときの差し戻しを破線の矢印で描く (0.43.0。承認の手続きは無い)。
  * 箱は HTML (文字が折り返す)、矢印は箱の位置から SVG に描く (幅が変わったら描き直す)。
  */
 
@@ -16,22 +16,25 @@ interface Step {
   aiSub: string;
   tz: string;
   tzSub: string;
-  /** 承認のひし形の下の行 */
+  /** 判断のひし形の中の語と、その下の行 */
+  gate: string;
   look: string;
 }
 
 const STEPS: Step[] = [
-  { stage: "前提", you: "作りたい|ものを頼む", youSub: "パックを貼って", ai: "設計書を書く", aiSub: "業務ルール・|例・場面", tz: "当てる", tzSub: "文書だけ", look: "前提を読む" },
-  { stage: "テスト", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "テストを書く", aiSub: "ID ごと。|実装はまだ", tz: "当てて判定", tzSub: "今のコードで|落ちるか", look: "対応表を見る" },
-  { stage: "実装", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "実装を書く", aiSub: "テストは|変えない", tz: "当てて判定", tzSub: "テストが|通るか", look: "結果を確かめる" },
-  { stage: "記録", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "仕様書へ移す", aiSub: "同じ ID の|まま", tz: "文書を検査", tzSub: "docs check", look: "検査を見る" },
+  { stage: "設計", you: "変えたいこと|を頼む", youSub: "パックを貼って", ai: "設計書を書く", aiSub: "今 → 変更後・|業務ルールと例", tz: "当てる", tzSub: "検証して|履歴を残す", gate: "読む", look: "§1-3 と例" },
+  { stage: "実装", you: "次のパックを|貼る", youSub: "p Enter\u00a0|で作る", ai: "コードを書く", aiSub: "相談しながら|バッチごと", tz: "当てる", tzSub: "コメントを|知らせる", gate: "確かめる", look: "ビルドと画面" },
+  { stage: "仕様書", you: "「動作確認|OK」と|伝える", youSub: "同じチャットで", ai: "仕様書を|書き直す", aiSub: "今のコード|から", tz: "文書を検査", tzSub: "docs check", gate: "読む", look: "仕様書の差分" },
 ];
+
+/** 最後の行 (完了) */
+const END_ROW = 2 + STEPS.length * 2;
 
 const parts = (text: string) => text.split("|");
 ---
 
 <figure class="tz-block not-content tz-fc-fig">
-  <div class="tz-fc" data-tz-fc>
+  <div class="tz-fc" data-tz-fc data-steps={STEPS.length} style={`grid-template-rows: auto repeat(${END_ROW - 1}, auto)`}>
     <svg class="lines" aria-hidden="true" data-lines></svg>
     <div class="lane h" style="grid-column: 2" aria-hidden="true"></div>
     <div class="lane ai" style="grid-column: 3" aria-hidden="true"></div>
@@ -63,39 +66,43 @@ const parts = (text: string) => text.split("|");
               <small class={s.tzSub === "docs check" ? "mono" : undefined}>{parts(s.tzSub).map((x) => <span>{x}</span>)}</small>
             </div>
             <div class="gate" style={`grid-column: 2; grid-row: ${gate}`} data-n={`g${i}`}>
-              <b>承認 {i + 1}</b>
+              <b>{s.gate}</b>
               <small>{s.look}</small>
             </div>
           </>
         );
       })
     }
-    <div class="sep" style="grid-row: 10" aria-hidden="true"></div>
-    <div class="stage last" style="grid-row: 10">
+    <div class="sep" style={`grid-row: ${END_ROW}`} aria-hidden="true"></div>
+    <div class="stage last" style={`grid-row: ${END_ROW}`}>
       <span class="sr-only">完了</span>
       <span aria-hidden="true"><i>完</i><i>了</i></span>
     </div>
-    <div class="node h end" style="grid-column: 2; grid-row: 10" data-n="end">
-      <b>完了</b>
-      <small>次の機能へ</small>
+    <div class="node h end" style={`grid-column: 2; grid-row: ${END_ROW}`} data-n="end">
+      <b>次のバッチへ</b>
+      <small><span>最後なら</span><span>設計書は done</span></small>
     </div>
   </div>
   <figcaption>
-    <span class="key"><i class="dia" aria-hidden="true"></i><span>あなたが <code>tazuna flow next</code> (watch の画面では <kbd>n</kbd> Enter) で承認する所</span></span>
-    <span class="key"><i class="ng" aria-hidden="true"></i><span>承認しないときは、同じチャットで直してもらう</span></span>
+    <span class="key"><i class="dia" aria-hidden="true"></i><span>あなたが読んで判断する所 (承認の手続きはありません。コードは読まなくて構いません)</span></span>
+    <span class="key"><i class="ng" aria-hidden="true"></i><span>意図と違えば、同じチャットで直してもらう</span></span>
   </figcaption>
 </figure>
 
 <script>
   const SVG = "http://www.w3.org/2000/svg";
   /** [から, へ, 形] h = 横、in = 判定からひし形へ、ok = ひし形から下へ、ng = 差し戻し */
-  const EDGES: [string, string, "h" | "in" | "ok" | "ng"][] = [];
-  for (let i = 0; i < 4; i++) {
-    EDGES.push([`h${i}`, `ai${i}`, "h"], [`ai${i}`, `t${i}`, "h"], [`t${i}`, `g${i}`, "in"], [`g${i}`, `ai${i}`, "ng"]);
-    EDGES.push([`g${i}`, i < 3 ? `h${i + 1}` : "end", "ok"]);
+  function edges(steps: number): [string, string, "h" | "in" | "ok" | "ng"][] {
+    const list: [string, string, "h" | "in" | "ok" | "ng"][] = [];
+    for (let i = 0; i < steps; i++) {
+      list.push([`h${i}`, `ai${i}`, "h"], [`ai${i}`, `t${i}`, "h"], [`t${i}`, `g${i}`, "in"], [`g${i}`, `ai${i}`, "ng"]);
+      list.push([`g${i}`, i < steps - 1 ? `h${i + 1}` : "end", "ok"]);
+    }
+    return list;
   }
 
   function draw(box: HTMLElement): void {
+    const EDGES = edges(Number(box.dataset.steps) || 0);
     const svg = box.querySelector<SVGSVGElement>("[data-lines]")!;
     const base = box.getBoundingClientRect();
     const rect = (n: string) => {

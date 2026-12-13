@@ -369,95 +369,71 @@ describe("tazuna pack: C# の .csproj (0.17.0)", () => {
   });
 });
 
-describe("tazuna pack と開発の流れ (前提の承認。v0.31.0)", () => {
-  afterEach(() => vi.restoreAllMocks());
+describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コードを正にする)", () => {
+  const design = (status: string): string =>
+    [
+      `<!-- slnmix design: status=${status} blocking=0 deferred=0 -->`,
+      "# 受注 設計書",
+      "",
+      "### 1-4. 業務ルール",
+      "",
+      "| ID | ルール(〜のとき、〜する) |",
+      "|---|---|",
+      "| R-1 | 数量が 0 以下のときは保存しない |",
+      "",
+    ].join("\n");
 
-  const designDoc = [
-    "<!-- slnmix design: status=ready blocking=0 deferred=0 -->",
-    "# 受注 設計書",
-    "",
-    "### 1-1. 目的",
-    "",
-    "1. 受注を登録する",
-    "",
-    "### 1-4. 業務ルール",
-    "",
-    "| ID | ルール(〜のとき、〜する) | 確かめ方 |",
-    "|---|---|---|",
-    "| R-1 | 数量が 0 以下のときは保存しない | 自動 |",
-    "",
-  ].join("\n");
-
-  const hasGit = spawnSync("git", ["--version"]).status === 0;
-
-  /** 開発の流れはテストのファイルを git の一覧から探すので、本物の git のリポジトリにする (git が無ければ .git だけ) */
-  function flowRepo(): string {
+  function docsRepo(designs: Record<string, string>): string {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "tazuna-pack-")));
-    if (hasGit) spawnSync("git", ["init", "-q", "."], { cwd: dir });
-    else mkdirSync(join(dir, ".git"));
+    mkdirSync(join(dir, ".git"));
     cpSync(BASIC, join(dir, "dotnet"), { recursive: true });
     writeFileSync(join(dir, "tazuna.config.json"), JSON.stringify({ docs: true }));
     mkdirSync(join(dir, "docs", "design"), { recursive: true });
-    writeFileSync(join(dir, "docs", "design", "受注.md"), designDoc);
+    for (const [name, content] of Object.entries(designs)) writeFileSync(join(dir, "docs", "design", name), content);
     return dir;
   }
-  const quiet = async <T>(f: () => Promise<T>): Promise<T> => {
-    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      return await f();
-    } finally {
-      vi.restoreAllMocks();
-    }
-  };
 
-  it("ID のある設計書は ready でも、前提を承認するまで design モード。承認すると tests モード、テストを承認すると full", async () => {
-    const dir = flowRepo();
-    const before = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
-    expect(before.code).toBe(0);
-    expect(before.stderr).toContain("受注.md [ready / 前提 未承認 / 前提の段]");
-    expect(before.stderr).toContain("前提: 受注.md の確認事項はそろっていますが、前提が未承認です。tazuna flow next で承認すると");
-    expect(before.stderr).toContain("モード: design(自動: docs/design/受注.md の前提が未承認)");
-    expect(before.stderr).toContain("開発の流れ: 前提の段 (受注.md)");
-    expect(before.stdout).toContain('premise="unapproved"');
-    expect(before.stdout).toContain("<flow>");
-    expect(before.stdout).toContain("今の段: 前提 (設計書 docs/design/受注.md)");
-
-    const { runFlowNext } = await import("../src/commands/flow.ts");
-    expect((await quiet(() => runFlowNext(dir, undefined, { confirm: async () => true }))).kind).toBe("approved");
-
-    const testing = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
-    expect(testing.stderr).toContain("受注.md [ready / 前提 承認済み / テストの段]");
-    expect(testing.stderr).toContain("モード: tests(自動: docs/design/受注.md がテストの段)");
-    expect(testing.stdout).toContain("(mode: tests)");
-    expect(testing.stdout).toContain('premise="approved"');
-    expect(testing.stdout).toContain('stage="tests"');
-    expect(testing.stdout).not.toContain("## 開発の流れ(実装の段)");
-    if (!hasGit) return;
-
-    mkdirSync(join(dir, "tests"));
-    writeFileSync(join(dir, "tests", "受注.test.ts"), 'it("R-1 数量が 0 以下のときは保存しない", () => {});\n');
-    expect((await quiet(() => runFlowNext(dir, undefined, { confirm: async () => true }))).kind).toBe("approved");
-    const after = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
-    expect(after.stderr).toContain("受注.md [ready / 前提 承認済み / 実装の段]");
-    expect(after.stderr).toContain("モード: full(自動: 設計書が ready(最初のバッチから))");
-    expect(after.stdout).toContain("## 開発の流れ(実装の段)");
-    expect(after.stdout).toContain("今の段: 実装");
-    expect(after.stdout).toContain("tests/受注.test.ts");
+  it("ID のある設計書でも ready なら承認なしで full。<flow> は出さない", () => {
+    const dir = docsRepo({ "受注.md": design("ready") });
+    const result = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("モード: full(自動: 設計書が ready(最初のバッチから))");
+    expect(result.stderr).not.toContain("前提");
+    expect(result.stdout).toContain("(mode: full)");
+    expect(result.stdout).not.toContain("<flow>");
+    expect(result.stdout).toContain("## 仕様書をコードから書く");
   });
 
-  it("--quick は段を分けない小さな変更 (--task が要る)。パックの段を状態ディレクトリに残し、適用の検査が使う", async () => {
-    const dir = flowRepo();
-    expect(run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick"], dir).code).toBe(1);
-    expect(run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--mode", "design", "--task", "x"], dir).code).toBe(1);
+  it("済んだ設計書 (status=done) はパックに入れない。すべて済めば新しい設計書から (design)", () => {
+    const dir = docsRepo({ "受注.md": design("done"), "出荷.md": design("ready") });
+    const mixed = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
+    expect(mixed.code).toBe(0);
+    expect(mixed.stdout).toContain("出荷.md");
+    expect(mixed.stdout).not.toContain("docs/design/受注.md");
+    expect(mixed.stderr).toContain("モード: full");
+
+    const allDone = docsRepo({ "受注.md": design("done") });
+    const result = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], allDone);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain("モード: design(自動: 設計書がすべて済んだ (done) ため新規作成(小さな修正は --mode full))");
+    expect(result.stdout).not.toContain("docs/design/受注.md");
+  });
+
+  it("前の版の打ち方: --quick は full と同じ (注記)、--adopt・--mode tests / record は無くなったと知らせる", () => {
+    const dir = docsRepo({ "受注.md": design("ready") });
     const quick = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--task", "ボタンの文言を直す"], dir);
     expect(quick.code).toBe(0);
-    expect(quick.stderr).toContain("quick: 段を分けない小さな変更");
-    expect(quick.stdout).toContain("## 開発の流れ(小さな変更)");
-    const { readFlowState } = await import("../src/infra/flow.ts");
-    expect(readFlowState(dir).state.session).toMatchObject({ stage: "quick", design: null });
-    // 次の普段のパックで段に戻る
-    run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
-    expect(readFlowState(dir).state.session).toMatchObject({ stage: "premise", design: "docs/design/受注.md" });
+    expect(quick.stderr).toContain("注記: --quick は 0.43.0 から --mode full と同じです");
+    expect(quick.stdout).toContain("(mode: full)");
+    expect(run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--mode", "design"], dir).code).toBe(1);
+    const adopt = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--adopt", "受注"], dir);
+    expect(adopt.code).toBe(1);
+    expect(adopt.stderr).toContain("--adopt は tazuna 0.43.0 で無くなりました");
+    for (const mode of ["tests", "record"]) {
+      const old = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--mode", mode], dir);
+      expect(old.code).toBe(1);
+      expect(old.stderr).toContain(`--mode ${mode} は tazuna 0.43.0 で無くなりました`);
+    }
+    expect(existsSync(join(dir, ".tazuna", "flow.json"))).toBe(false);
   });
 });

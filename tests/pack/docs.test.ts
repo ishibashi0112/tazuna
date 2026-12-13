@@ -12,6 +12,7 @@ import {
   describeDocs,
   type DocsDeps,
   missingDocNotes,
+  packDocs,
   parseDesignStatus,
   promptDocs,
   promptTemplateKinds,
@@ -42,6 +43,7 @@ function fakeDeps(files: Record<string, string>): DocsDeps {
 
 const DRAFT = "<!-- slnmix design: status=draft blocking=1 deferred=2 -->\n# 設計書\n";
 const READY = "<!-- slnmix design: status=ready blocking=0 deferred=1 -->\n# 設計書\n";
+const DONE = "<!-- slnmix design: status=done blocking=0 deferred=0 -->\n# 済んだ設計書\n";
 
 suite("docs: parseDesignStatus", () => {
   test("1 行目の状態行を読む(BOM・空白・大文字小文字のキーを許容)", () => {
@@ -61,9 +63,14 @@ suite("docs: parseDesignStatus", () => {
     assert.strictEqual(parseDesignStatus(`a\nb\nc\n${DRAFT}`), undefined);
   });
 
-  test("status が draft / ready 以外、数値でない件数は undefined(推測しない)", () => {
+  test("status が draft / ready / done 以外、数値でない件数は undefined(推測しない)", () => {
+    assert.deepStrictEqual(parseDesignStatus("<!-- slnmix design: status=done blocking=0 deferred=0 -->"), {
+      status: "done",
+      blocking: 0,
+      deferred: 0,
+    });
     assert.strictEqual(
-      parseDesignStatus("<!-- slnmix design: status=done blocking=0 -->"),
+      parseDesignStatus("<!-- slnmix design: status=closed blocking=0 -->"),
       undefined,
     );
     assert.strictEqual(
@@ -166,6 +173,19 @@ suite("docs: decideMode(自動選択)", () => {
     assert.ok(r.decision.defaultTask.includes("新しい設計書"));
   });
 
+  test("済んだ設計書 (status=done) は数えない。すべて済めば design(新規作成)、ready があれば full (0.43.0)", () => {
+    const allDone = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DONE });
+    assert.ok(allDone.kind === "decided" && allDone.decision.mode === "design");
+    assert.ok(allDone.kind === "decided" && allDone.decision.reason.includes("すべて済んだ"));
+    const mixed = decide({ "docs/design/a.md": DONE, "docs/design/b.md": READY });
+    assert.ok(mixed.kind === "decided" && mixed.decision.mode === "full");
+    const withDraft = decide({ "docs/design/a.md": DONE, "docs/design/b.md": DRAFT });
+    assert.ok(withDraft.kind === "decided" && withDraft.decision.currentDesign?.relativePath === "docs/design/b.md");
+    // --design で済んだ設計書を開き直すことはできる (状態行を draft に戻すのは AI)
+    const reopen = decide({ "docs/design/a.md": DONE }, { designArg: "a" });
+    assert.ok(reopen.kind === "decided" && reopen.decision.currentDesign?.relativePath === "docs/design/a.md");
+  });
+
   test("draft の設計書が 1 件 → design(継続)、既定タスクに未回答件数", () => {
     const r = decide({ "docs/design/a.md": DRAFT });
     assert.strictEqual(r.kind, "decided");
@@ -199,12 +219,10 @@ suite("docs: decideMode(自動選択)", () => {
     assert.ok(r.decision.defaultTask.includes("docs/HANDOFF.md"));
   });
 
-  test("仕様書がなければ実装モードの既定タスクの先頭に初版作成を足す(あれば足さない)", () => {
+  test("仕様書がなくても既定タスクの先頭で初版を作らせない(仕様書は動作確認が取れた回にコードから書く。0.43.0)", () => {
     const without = decide({ "docs/design/a.md": READY, "docs/HANDOFF.md": "h\n" });
-    assert.ok(without.kind === "decided" && without.decision.defaultTask.startsWith("仕様書がまだないため"));
+    assert.ok(without.kind === "decided" && !without.decision.defaultTask.includes("仕様書がまだない"));
     assert.ok(without.kind === "decided" && without.decision.defaultTask.includes("docs/HANDOFF.md"));
-    const withSpec = decide({ "docs/design/a.md": READY, "docs/spec/a.md": "s\n" });
-    assert.ok(withSpec.kind === "decided" && !withSpec.decision.defaultTask.includes("仕様書がまだない"));
   });
 
   test("状態行のない設計書は ready 扱い → full", () => {
@@ -263,22 +281,37 @@ suite("docs: 出力", () => {
     assert.ok(block.includes('<doc path="docs/HANDOFF.md" kind="handoff">\npw = "[MASKED]"\n</doc>'));
   });
 
+  test("packDocs: 済んだ設計書 (status=done) はパックに入れない。ほかの文書はそのまま", () => {
+    const docs = resolveDocs(
+      ROOT,
+      CONFIG,
+      fakeDeps({ "docs/design/a.md": DONE, "docs/design/b.md": READY, "docs/spec/a.md": "s\n", "docs/HANDOFF.md": "h\n" }),
+    );
+    assert.deepStrictEqual(
+      packDocs(docs).map((d) => d.relativePath),
+      ["docs/design/b.md", "docs/spec/a.md", "docs/HANDOFF.md"],
+    );
+    assert.strictEqual(allDocs(docs).length, 4);
+  });
+
   test("renderDocsBlock: 文書がなければ注記だけ。notes は先頭ヘッダに箇条書きで載る", () => {
     assert.ok(renderDocsBlock([]).includes("(文書はまだありません)"));
     const block = renderDocsBlock([], (t) => t, ["注記 A", "注記 B"]);
     assert.ok(block.includes("\n- 注記 A\n- 注記 B\n\n(文書はまだありません)"));
   });
 
-  test("missingDocNotes: 仕様書・引継ぎ書がないことを実装モードでだけ明示し、設計書名からファイル名を決める", () => {
+  test("missingDocNotes: ない仕様書・引継ぎ書・決まりを、いつ作るかと合わせて明示する", () => {
     const docs = resolveDocs(ROOT, CONFIG, fakeDeps({ "docs/design/機種号機登録.md": READY }));
     const notes = missingDocNotes(docs, "full");
-    assert.strictEqual(notes.length, 2);
-    assert.ok(notes[0]?.includes("docs/spec/機種号機登録.md の初版"));
+    // 仕様書は動作確認が取れた回に今のコードから。決まり (RULES.md) も同じ回に
+    assert.strictEqual(notes.length, 3);
+    assert.ok(notes[0]?.includes("バッチの動作確認が取れた回に、今のコードから docs/spec/<画面名または機能名>.md"));
     assert.ok(notes[1]?.includes("docs/HANDOFF.md を create"));
+    assert.ok(notes[2]?.includes("動作確認が取れた回の changes.md で docs/RULES.md"));
     const designNotes = missingDocNotes(docs, "design");
-    // 設計の始めには、プロジェクトの決まり (RULES.md) も作ってもらう (いつもの実装のモードでは頼まない)
+    // 設計の始めには、改修対象の今の仕様書と、プロジェクトの決まり (RULES.md) も作ってもらう
     assert.strictEqual(designNotes.length, 2);
-    assert.ok(designNotes[0]?.includes("現状の仕様書(as-is)"));
+    assert.ok(designNotes[0]?.includes("改修対象の画面・機能に限った今の仕様書"));
     assert.ok(designNotes[0]?.includes("docs/spec/<画面名>.md"));
     assert.ok(designNotes[1]?.includes("docs/RULES.md を <template kind=\"rules\">"));
     const complete = resolveDocs(
@@ -286,15 +319,16 @@ suite("docs: 出力", () => {
       CONFIG,
       fakeDeps({ "docs/design/a.md": READY, "docs/spec/a.md": "s\n", "docs/HANDOFF.md": "h\n" }),
     );
-    assert.deepStrictEqual(missingDocNotes(complete, "full"), []);
+    assert.strictEqual(missingDocNotes(complete, "full").length, 1);
     assert.strictEqual(missingDocNotes(complete, "design").length, 1);
+    assert.deepStrictEqual(missingDocNotes(complete, "plan"), []);
     const withRules = resolveDocs(
       ROOT,
       CONFIG,
       fakeDeps({ "docs/design/a.md": READY, "docs/spec/a.md": "s\n", "docs/HANDOFF.md": "h\n", "docs/RULES.md": "r\n" }),
     );
     assert.deepStrictEqual(missingDocNotes(withRules, "design"), []);
-    assert.deepStrictEqual(missingDocNotes(withRules, "record"), []);
+    assert.deepStrictEqual(missingDocNotes(withRules, "full"), []);
   });
 
   test("promptDocs: design モードは対象の設計書、それ以外は引継ぎ書だけ", () => {
