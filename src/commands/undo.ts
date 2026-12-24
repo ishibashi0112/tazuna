@@ -22,6 +22,11 @@ import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { err, out } from "../infra/term.ts";
 import { shortSha } from "./commit-apply.ts";
+import { noteSeenChanges } from "./spec-sync.ts";
+
+/** この適用で作ったファイルか (巻き戻しは削除)。仕様書とコードの対応の記録は、前の中身が無ければ作ったもの */
+const isCreated = (entry: ManifestFileEntry): boolean =>
+  entry.op === "create" || (entry.op === "spec-lock" && entry.beforeSha256 === null);
 
 interface UndoAction {
   entry: ManifestFileEntry;
@@ -29,6 +34,14 @@ interface UndoAction {
   restoreBytes: Uint8Array | null;
   /** 適用後に手修正されている (現状 ≠ after) */
   modified: boolean;
+}
+
+function readHistoryFile(path: string): Uint8Array | null {
+  try {
+    return new Uint8Array(readFileSync(path));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -114,7 +127,7 @@ export async function undoCommand(argv: string[]): Promise<number> {
       return 1;
     }
     let restoreBytes: Uint8Array | null = null;
-    if (entry.op !== "create") {
+    if (!isCreated(entry)) {
       const beforePath = join(hdir, "before", entry.path);
       if (!existsSync(beforePath)) {
         err(`${TOOL_NAME}: 履歴の before ファイルが欠損しています: ${beforePath}`);
@@ -146,7 +159,7 @@ export async function undoCommand(argv: string[]): Promise<number> {
 
   for (const a of actions) {
     const abs = join(root, a.entry.path);
-    if (a.entry.op === "create") {
+    if (isCreated(a.entry)) {
       if (existsSync(abs)) deleteFile(abs);
       out(`  削除: ${a.entry.path} (create の巻き戻し)`);
     } else {
@@ -155,6 +168,15 @@ export async function undoCommand(argv: string[]): Promise<number> {
     }
   }
   out(`巻き戻しました (履歴 ID: ${id})`);
+  // AI が見たコードの記録 (仕様書とのずれを求めるのに使う) も、適用の前へ戻す
+  noteSeenChanges(
+    root,
+    actions.map((a) => ({
+      path: a.entry.path,
+      before: readHistoryFile(join(hdir, "after", a.entry.path)),
+      after: a.restoreBytes,
+    })),
+  );
   // 巻き戻した changes.md は再適用できるよう、二重適用検出の対象から外す (§6.1)
   try {
     markUndone(root, id, new Date());

@@ -78,6 +78,7 @@ draft の設計書が 2 つ以上あると、どれを対象にするか決め�
 ```sh
 npx tazuna pack --task "依頼文"           # 依頼文を自分で指定する
 npx tazuna pack --mode design --design 受注入力  # 大きな変更: 設計書を新規作成・継続・済んだものを開き直す
+npx tazuna pack --sync                    # 仕様書を今のコードに合わせるだけのパック
 npx tazuna pack --no-clip                 # クリップボードに入れない
 ```
 

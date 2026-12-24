@@ -64,6 +64,7 @@ import {
 } from "../core/comment-check.ts";
 import { maskCredentials } from "../core/mask.ts";
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
+import { noteSeenChanges, planSpecLock, type SpecLockInput, type SpecLockPlan, type SpecLockWrite } from "./spec-sync.ts";
 import { formatVbprojPlan, planVbprojRegistrations, type VbprojPlan } from "./vbproj-register.ts";
 
 /** このファイルは書き込み対象か (適用済みのみのファイルは書き込み不要なので含めない) */
@@ -434,6 +435,16 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
       out("すべての変更は適用済みです。書き込みは行いませんでした。");
       if (previousNote !== null) out(`  (${previousNote})`);
       for (const o of plan.outcomes) out(`  ${opLabel(o)}`);
+      // 仕様書の中身が今のままでよいと AI が確かめた回 (同じ中身の書き直し)。取り違えの再適用では更新しない
+      if (previousNote === null && !values["dry-run"]) {
+        const planned = specLockOf(root, { header: changeSet.header, changes: [], unchanged: unchangedPaths(plan.outcomes) });
+        const lock = planned?.write ?? null;
+        for (const line of keptStaleLines(planned)) out(line);
+        if (lock !== null) {
+          writeBytes(join(root, lock.path), lock.after);
+          out(specLockLine(lock));
+        }
+      }
       return done("already-applied", 0);
     }
     err(`${TOOL_NAME}: 適用できる変更がありません。\n`);
@@ -557,6 +568,22 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     }
   }
 
+  // 仕様書とコードの対応の記録 (仕様書を書いた回・「docs: 変更なし」の回だけ。v0.45.0)。履歴・undo・コミットの対象
+  const codeChanges = applicable.map((o) => ({
+    path: o.change.path,
+    before: states.get(o.change.path)?.bytes ?? null,
+    after: o.change.op === "delete" ? null : (o.afterBytes as Uint8Array),
+  }));
+  // 一部だけ当てた (--partial) 仕様書は、コードとそろったとはみなさない
+  const partialPaths = new Set(plan.outcomes.filter((o) => o.failures.length > 0).map((o) => o.change.path));
+  const specLockPlan = specLockOf(root, {
+    header: partialPaths.size > 0 ? "" : changeSet.header,
+    changes: codeChanges,
+    unchanged: unchangedPaths(plan.outcomes),
+    partial: partialPaths,
+  });
+  const specLock = specLockPlan?.write ?? null;
+
   // 4. before 保存 → 書き換え → after 保存 (§4.1 手順 4, §5)
   const id = createHistoryId(root, new Date());
   const before = new Map<string, Uint8Array | null>();
@@ -567,6 +594,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   for (const [path, w] of vbprojPlan.writes) {
     if (!before.has(path)) before.set(path, w.before);
   }
+  if (specLock !== null && !before.has(specLock.path)) before.set(specLock.path, specLock.before);
   beginHistory(root, id, changesText, before);
 
   const after = new Map<string, Uint8Array | null>();
@@ -586,6 +614,11 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     if (after.has(path)) continue;
     writeBytes(join(root, path), w.after);
     after.set(path, w.after);
+  }
+  const writeLock = specLock !== null && !after.has(specLock.path);
+  if (writeLock) {
+    writeBytes(join(root, specLock.path), specLock.after);
+    after.set(specLock.path, specLock.after);
   }
 
   const entries: ManifestFileEntry[] = plan.outcomes.map((o) => {
@@ -626,6 +659,18 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
       afterSha256: sha256(w.after),
     });
   }
+  if (writeLock) {
+    entries.push({
+      path: specLock.path,
+      op: "spec-lock",
+      applied: true,
+      blocks: 0,
+      appliedBlocks: 0,
+      beforeSha256: specLock.before !== null ? sha256(specLock.before) : null,
+      afterSha256: sha256(specLock.after),
+    });
+  }
+  noteSeenChanges(root, codeChanges);
   // 適用したときの HEAD (次の適用の前の自動コミットで、その間に利用者がコミットしたかを見分ける)
   const gitHead = gitHeadCommit(root);
   const manifest: Manifest = {
@@ -652,6 +697,8 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     out(`  ${opLabel(o)}${lineChangeLabel(states.get(path)?.bytes, after.get(path))}`);
   }
   printExtras();
+  if (writeLock) out(specLockLine(specLock));
+  for (const line of keptStaleLines(specLockPlan)) out(line);
   printAlreadyApplied(plan.outcomes);
   const appliedNote = buildBlankInsensitiveNote(plan.outcomes);
   if (appliedNote !== null) out(appliedNote);
@@ -699,6 +746,31 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   }
   return done("applied", 0, applicable.length);
 }
+
+/** 中身が今のものと同じだったファイル (仕様書なら「変わる所がない」と確かめたもの) */
+const unchangedPaths = (outcomes: readonly FileOutcome[]): string[] =>
+  outcomes.filter((o) => o.alreadyApplied && o.change.op !== "delete").map((o) => o.change.path);
+
+/** 仕様書とコードの対応の記録 (求められなくても適用は続ける) */
+function specLockOf(root: string, input: SpecLockInput): SpecLockPlan | null {
+  try {
+    return planSpecLock(root, input);
+  } catch {
+    return null;
+  }
+}
+
+const specLockLine = (lock: SpecLockWrite): string =>
+  `  仕様書とコードの対応を記録: ${lock.path} (この後にコードだけが変わると、仕様書のずれとして知らせます)`;
+
+/** 前からずれていたファイルのうち、今回の仕様書に合わせたと書かれていないもの */
+const keptStaleLines = (plan: SpecLockPlan | null): string[] =>
+  plan === null || plan.kept.length === 0
+    ? []
+    : [
+        `  ! 仕様書のずれとして残しました: ${plan.kept.join("、")} (前からコードが変わっていましたが、仕様書と照らしたと概要に書かれていません。` +
+          "AI に「このファイルも仕様書と照らして」と頼むか、tazuna pack --sync)",
+      ];
 
 /** 読めないもの (バイナリ・UTF-16 など) は null */
 function decodeText(bytes: Uint8Array | null | undefined): string | null {

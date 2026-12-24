@@ -233,9 +233,10 @@ export function gitHeadCommit(rootDir: string): string | null | undefined {
 }
 
 /** 読み取りだけの git を同期で実行する (tazuna verify の差分の把握。フックは関係しないが、指定は読み取りと同じ) */
-function runGitRead(rootDir: string, args: readonly string[]): { ok: boolean; stdout: Buffer; error?: NodeJS.ErrnoException } {
+function runGitRead(rootDir: string, args: readonly string[], input?: string): { ok: boolean; stdout: Buffer; error?: NodeJS.ErrnoException } {
   const result = spawnSync("git", [...GIT_READ_ONLY_ARGS, ...args], {
     cwd: rootDir,
+    ...(input === undefined ? {} : { input }),
     env: { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" },
     maxBuffer: 256 * 1024 * 1024,
     windowsHide: true,
@@ -292,6 +293,52 @@ export function headBlob(rootDir: string, path: string): Buffer | null {
   if (path.includes("\0")) return null;
   const result = runGitRead(rootDir, ["cat-file", "blob", `HEAD:./${path}`]);
   return result.ok ? result.stdout : null;
+}
+
+/**
+ * ディレクトリの下のファイルごとの、最後に変えたコミット (ルートからの相対パス → sha)。git が無い・コミットが
+ * 無ければ空。仕様書とコードのずれを、記録の無い仕様書で求めるのに使う (commands/spec-sync.ts)
+ */
+export function lastCommitsUnder(rootDir: string, directory: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const result = runGitRead(rootDir, ["log", "--format=%x01%H", "--name-only", "--no-renames", "--relative", "-z", "--", directory]);
+  if (!result.ok) return found;
+  for (const part of result.stdout.toString("utf8").split("\u0001").slice(1)) {
+    const sha = part.slice(0, part.search(/[^0-9a-f]|$/));
+    for (const name of part.slice(sha.length).split("\0")) {
+      const path = name.replace(/^\n+/, "");
+      if (path !== "" && !found.has(path)) found.set(path, sha);
+    }
+  }
+  return found;
+}
+
+/**
+ * コミットのファイルの中身をまとめて読む (git を 1 回だけ動かす。`commit` は sha、`path` はルートからの相対)。
+ * 順は渡した順で、無い・読めないものは null
+ */
+export function blobsAt(rootDir: string, items: ReadonlyArray<{ commit: string; path: string }>): Array<Buffer | null> {
+  const empty = items.map(() => null);
+  if (items.length === 0 || items.some((i) => /[\n\r\0]/.test(i.path) || !/^[0-9a-f]+$/.test(i.commit))) return empty;
+  const result = runGitRead(rootDir, ["cat-file", "--batch"], items.map((i) => `${i.commit}:./${i.path}\n`).join(""));
+  if (!result.ok) return empty;
+  const out = result.stdout;
+  const blobs: Array<Buffer | null> = [];
+  let at = 0;
+  for (let i = 0; i < items.length; i++) {
+    const end = out.indexOf(0x0a, at);
+    if (end === -1) return empty;
+    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(out.subarray(at, end).toString("utf8"));
+    at = end + 1;
+    if (header === null) {
+      blobs.push(null);
+      continue;
+    }
+    const size = Number(header[2]);
+    blobs.push(header[1] === "blob" ? out.subarray(at, at + size) : null);
+    at += size + 1;
+  }
+  return blobs;
 }
 
 /** HEAD からの増減の行数 (追跡中のファイルだけ。バイナリは数えない)。数えられなければ null */

@@ -181,6 +181,26 @@ export function describeCopy(
       };
 }
 
+/** watch が案内する、仕様書のずれの様子 (仕様書が無い・docs/ 連携が無いなら null) */
+export interface SpecSyncStatus {
+  /** 書いた後にコードが変わった仕様書の名前 (.md を除く) */
+  stale: string[];
+}
+
+/** 仕様書を書いた後にコードが変わった仕様書を求める (tazuna pack --sync と同じ決め方) */
+export async function findSpecSyncStatus(root: string): Promise<SpecSyncStatus | null> {
+  try {
+    const config = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
+    if (config.conflict !== undefined || config.config.docs === undefined) return null;
+    const docs = resolveDocs(root, config.config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
+    if (docs.spec.length === 0) return null;
+    const { lookupStaleSpecs } = await import("./docs-check-run.ts");
+    return { stale: lookupStaleSpecs(root, docs).stale.map((s) => basename(s.path).replace(/\.md$/i, "")) };
+  } catch {
+    return null;
+  }
+}
+
 /** p の前に番号で選んでもらう設計書 (tazuna pack が「--design <名前> で対象を指定してください」で止まる候補) */
 export interface PackChoices {
   /** 何の候補か (「draft の設計書」) */

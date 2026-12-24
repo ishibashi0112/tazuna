@@ -356,7 +356,7 @@ export async function showCommand(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const applied = manifest.files.filter((f) => f.applied);
+  const applied = manifest.files.filter((f) => f.applied && f.op !== "spec-lock"); // 仕様書とコードの対応の記録は見せない
   if (applied.length === 0) {
     err(`${TOOL_NAME}: 履歴 ${id} に適用済みファイルがありません`);
     return 1;

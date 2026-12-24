@@ -123,7 +123,7 @@ function vbComment(line: string): LineComment | null {
 }
 
 /** SQL のコメントの範囲 (-- と /* *\/。文字列 '...' と識別子 "..." [...] の中は見ない) */
-function sqlCommentRegions(text: string): Array<[number, number]> {
+export function sqlCommentRegions(text: string): Array<[number, number]> {
   const regions: Array<[number, number]> = [];
   let i = 0;
   while (i < text.length) {
@@ -347,7 +347,7 @@ export function commentedCodeReason(text: string, language: CommentLanguage): st
 
 // ---- Designer ----
 
-const isDesignerPath = (path: string): boolean => /\.designer\.(?:vb|cs)$/i.test(path);
+export const isDesignerPath = (path: string): boolean => /\.designer\.(?:vb|cs)$/i.test(path);
 const DESIGNER_VB: ReadonlyArray<{ re: RegExp; reason: string }> = [
   { re: /^(?:If|ElseIf|For|While|Do|Try|Select\s+Case|Using)\b/i, reason: "条件分岐・繰り返し・例外処理" },
   { re: /\b(?:Function|Sub)\s*\(/i, reason: "ラムダ式" },

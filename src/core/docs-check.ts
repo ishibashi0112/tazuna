@@ -58,7 +58,15 @@ export type DocsIssueCode =
   | "unknown-ref"
   | "missing-target"
   | "comment-retired"
-  | "comment-unknown";
+  | "comment-unknown"
+  /** 仕様書の後にコードが変わった (spec-sync.ts。v0.45.0) */
+  | "stale"
+  /** 具体的な値の突き合わせ (spec-crosscheck.ts。v0.45.0) */
+  | "message-missing"
+  | "message-unknown"
+  | "name-unknown"
+  | "control-missing"
+  | "value-unknown";
 
 export interface DocsIssue {
   /** 今はどれも warning (知らせるだけ)。直すもの (error) は終了コード 1 にする */
@@ -371,6 +379,51 @@ const normalizeTarget = (cell: string): string =>
     .replace(/\\/g, "/")
     .replace(/^\.\//, "")
     .trim();
+
+/** 仕様書の表の 1 行 (見出しの行と区切りを除く) */
+export interface SpecTableRow {
+  /** そろえた章の名前 (normalizeTitle) */
+  chapter: string;
+  /** 表の見出しの列 */
+  header: string[];
+  cells: string[];
+  /** 1 から */
+  line: number;
+}
+
+/** 仕様書の表を行ごとに読む (コードブロックと HTML コメントの中は除く) */
+export function readSpecTables(content: string): SpecTableRow[] {
+  const lines = scanLines(content);
+  const rows: SpecTableRow[] = [];
+  let chapter = "";
+  let header: string[] | null = null;
+  lines.forEach((line, i) => {
+    if (line.code || !isTableLine(line.text)) {
+      header = null;
+      const h = line.code ? null : HEADING.exec(line.text);
+      if (h !== null && (h[1] as string).length <= 2) chapter = normalizeTitle(h[2] as string);
+      return;
+    }
+    if (isSeparatorRow(line.text)) return;
+    if (isSeparatorRow(lines[i + 1]?.text ?? "")) {
+      header = splitTableRow(line.text);
+      return;
+    }
+    if (header !== null) rows.push({ chapter, header, cells: splitTableRow(line.text), line: i + 1 });
+  });
+  return rows;
+}
+
+/** 仕様書の本文の行 (コードブロックと HTML コメントを除く。章ごと) */
+export function readSpecProse(content: string): Array<{ chapter: string; text: string; line: number }> {
+  let chapter = "";
+  return scanLines(content).flatMap((line, i) => {
+    if (line.code) return [];
+    const h = HEADING.exec(line.text);
+    if (h !== null && (h[1] as string).length <= 2) chapter = normalizeTitle(h[2] as string);
+    return line.text.trim() === "" ? [] : [{ chapter, text: line.text, line: i + 1 }];
+  });
+}
 
 /** 仕様書の表から ID・例・テストの行・対象ファイルを読む (章の名前で役割を見分ける) */
 export function readSpecIds(path: string, content: string): SpecIds {

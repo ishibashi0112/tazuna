@@ -57,7 +57,9 @@ import {
   promptTemplateKinds,
   renderDocsBlock,
   renderTemplatesBlock,
+  staleSpecNotes,
 } from "./docs.ts";
+import type { StaleSpec } from "../core/spec-sync.ts";
 import type { ProjectLanguage } from "./projectLanguage.ts";
 import { type DbSchemaEntry, renderDbSchemaBlock } from "./dbChecks.ts";
 import {
@@ -211,6 +213,16 @@ export interface DocsTail {
   decision: ModeDecision;
   /** 文書本文に通す変換(認証情報マスク)。省略時はそのまま */
   transform?: ((text: string) => string) | undefined;
+  /** 仕様書の後にコードが変わった仕様書(<docs> の先頭の注記に載せる。v0.45.0) */
+  stale?: readonly StaleSpec[] | undefined;
+}
+
+/** <docs> の先頭の注記 */
+function docNotes(tail: DocsTail): string[] {
+  return [
+    ...(tail.decision.syncSpecs === undefined ? staleSpecNotes(tail.stale ?? [], tail.decision.mode) : []),
+    ...missingDocNotes(tail.docs, tail.decision.mode, tail.decision),
+  ];
 }
 
 /** 出力末尾に付ける各ブロックの解決結果 */
@@ -382,7 +394,7 @@ export function buildPromptText(
   }
   if (tail.docs !== undefined) {
     const docs = promptDocs(tail.docs.docs, tail.docs.decision);
-    const kinds = promptTemplateKinds(tail.docs.decision.mode, tail.docs.docs);
+    const kinds = promptTemplateKinds(tail.docs.decision.mode, tail.docs.docs, tail.docs.decision);
     header.push(
       docs.length > 0
         ? `添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書${tail.docs.docs.rules === undefined ? "" : " / 決まり"})があります。このうち今回の作業で読む・更新する文書を以下の <docs> に再掲します(内容は添付と同じ)。`
@@ -394,7 +406,7 @@ export function buildPromptText(
       renderDocsBlock(
         docs,
         tail.docs.transform ?? ((t) => t),
-        missingDocNotes(tail.docs.docs, tail.docs.decision.mode),
+        docNotes(tail.docs),
       ),
     );
     if (kinds.length > 0) {
@@ -428,7 +440,7 @@ export function assembleOutput(body: string, tail: OutputTail): string {
       renderDocsBlock(
         packDocs(tail.docs.docs),
         tail.docs.transform ?? ((t) => t),
-        missingDocNotes(tail.docs.docs, tail.docs.decision.mode),
+        docNotes(tail.docs),
       ),
     );
   }

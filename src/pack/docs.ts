@@ -37,6 +37,7 @@ import {
   type DocKind,
 } from "./assets/docTemplates.ts";
 import type { ProcedureMode } from "./assets/procedure.ts";
+import { describeStaleFiles, type StaleFile, type StaleSpec } from "../core/spec-sync.ts";
 import type { DocsConfig } from "./slnmixConfig.ts";
 import type { ParseDiagnostic } from "./types.ts";
 import { LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
@@ -139,7 +140,7 @@ function toPosix(value: string): string {
   return value.replace(/\\/g, "/");
 }
 
-function isDocFileName(name: string): boolean {
+export function isDocFileName(name: string): boolean {
   return /\.md$/i.test(name) && !name.startsWith(".") && !name.startsWith("_");
 }
 
@@ -368,6 +369,8 @@ export interface ModeDecision {
    * 設計書を使っていないときの実装。0.44.0)
    */
   defaultTask?: string | undefined;
+  /** 仕様書をコードに合わせるだけのパック (--sync。v0.45.0) の、書き直す仕様書 */
+  syncSpecs?: readonly DocEntry[] | undefined;
 }
 
 export interface ModeDecisionInput {
@@ -565,6 +568,68 @@ export function decideMode(
   };
 }
 
+/** --sync で書き直す仕様書と、その材料 */
+export interface SyncTarget {
+  spec: DocEntry;
+  /** 仕様書の後に変わった対象ファイル (--spec で指定した、そろっている仕様書なら空) */
+  files: readonly StaleFile[];
+  /** 機械的な突き合わせで見つかった、確かめる所 (docs check の指摘) */
+  findings: readonly string[];
+}
+
+/** 指摘を <task> に載せる数の上限 (仕様書ごと) */
+const SYNC_FINDINGS_MAX = 20;
+
+/** 仕様書をコードに合わせるだけのパック (--sync) の作業モードと依頼。コードは変えさせない */
+export function syncDecision(targets: readonly SyncTarget[]): ModeDecision {
+  const lines = [
+    "仕様書を今のコードに合わせる。コードは変えない(文書だけの changes.md を出す)。",
+    "",
+    "書き直す仕様書:",
+    ...targets.flatMap(({ spec, files, findings }) => [
+      `- ${spec.relativePath}`,
+      ...(files.length === 0 ? [] : [`  - この仕様書を書いた後に変わったファイル: ${describeStaleFiles(files, 20)}`]),
+      ...(findings.length === 0
+        ? []
+        : [
+            "  - ツールの突き合わせで見つかった、確かめる所(文字の並びだけの比較なので、食い違いでないこともある):",
+            ...findings.slice(0, SYNC_FINDINGS_MAX).map((f) => `    - ${f}`),
+            ...(findings.length > SYNC_FINDINGS_MAX ? [`    - ほか ${findings.length - SYNC_FINDINGS_MAX} 件`] : []),
+          ]),
+    ]),
+    "",
+    "進め方:",
+    "- 仕様書ごとに、「対象ファイル」の章のファイルと、上の変わったファイルをパックのコードで読み、仕様書の記述を 1 つずつ照らす。上に挙がっていない食い違い(条件の式の向きと境目の値・計算・処理の順番・DB に入れる値)も直す",
+    "- 手順は「仕様書をコードから書く」に従う。今回は動作確認の結果を待たずに書いてよい。変わる章だけを replace で直し、更新履歴に 1 行足す",
+    "- コードが不具合に見えるときも仕様書はコードのとおりに書き、「未実装・既知の制限」に挙げて、回答の最初に確かめる",
+    "- 照らした結果、直す記述が無い仕様書は、先頭の「最終更新」の行だけを今日の日付に直す(ツールはこれを「確かめた」印として記録する)",
+    "- CHANGES の概要に「照らしたファイル: 」の行を書き、上の変わったファイルのうち仕様書と照らしたものの名前をすべて挙げる(書かれていないファイルは、ツールがずれのまま残す)",
+    "- 対象ファイルが増えた・名前が変わった・無くなったときは「対象ファイル」の章も直す",
+    "- 引継ぎ書の続きや設計書のバッチは、今回は進めない",
+    ...(targets.length > 1 ? ["- 長くて 1 回に収まらなければ、仕様書 1 つごとに changes.md を分け、残りを最後に知らせる"] : []),
+  ];
+  return {
+    mode: "full",
+    reason: "指定: 仕様書をコードに合わせる",
+    defaultTask: lines.join("\n"),
+    syncSpecs: targets.map((t) => t.spec),
+  };
+}
+
+/**
+ * 仕様書の後にコードが変わっていることを AI に伝える注記 (v0.45.0)。古い記述を今の振る舞いと取り違えさせず、
+ * 次に仕様書を書く回にまとめて追いつかせる
+ */
+export function staleSpecNotes(stale: readonly StaleSpec[], mode: ProcedureMode): string[] {
+  if (stale.length === 0) return [];
+  const list = stale.map((s) => `${s.path}(変わったファイル: ${describeStaleFiles(s.files, 5)})`).join("、");
+  const catchUp =
+    mode === "full" || mode === "implement"
+      ? "次に動作確認が取れた回に、変えた画面の仕様書と一緒に、これらの仕様書も今のコードから書き直してください。変わったファイルを 1 つずつ開いて仕様書の記述と照らし(計算・条件・文言)、CHANGES の概要に「照らしたファイル: 」に続けてその名前をすべて書いてください(書かれていないファイルは、ツールがずれのまま残します)。"
+      : "";
+  return [`次の仕様書は、書いた後にコードが変わっています。記述が古いことがあるので、コードの方を読んでください: ${list}。${catchUp}`];
+}
+
 /** tazuna (旧 slnmix) の init が書く docs/README.md の 1 行目 (どの版も同じ) */
 export const DOCS_README_TITLE = "# docs/ — AI チャットと共有するプロジェクト文書";
 
@@ -611,8 +676,10 @@ export function legacyDocNotes(docs: DocsResolution): string[] {
  * (ひな型を渡すだけでは作られない)。design モードでは設計書自体が対象なので出さない。
  * 仕様書は今のコードから書くので、新しい画面・機能の仕様書は実装の後 (動作確認が取れた回) に作る
  */
-export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode): string[] {
+export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode, decision?: Pick<ModeDecision, "syncSpecs">): string[] {
   if (mode === "plan") return [];
+  // 仕様書を合わせるだけの回 (--sync) では、無い文書 (引継ぎ書・決まり) を作らせない
+  if (decision?.syncSpecs !== undefined) return legacyDocNotes(docs);
   return [...missingDocNotesFor(docs, mode), ...legacyDocNotes(docs)];
 }
 
@@ -681,21 +748,30 @@ export function packDocs(docs: DocsResolution): DocEntry[] {
 
 /**
  * 本文用テキストに入れる文書。プロジェクトの決まり(あれば。どのモードでも)の後に、
- * design モードは対象の設計書(新規なら空)、それ以外は引継ぎ書(なければ空)。
+ * design モードは対象の設計書(新規なら空)、--sync は書き直す仕様書、それ以外は引継ぎ書(なければ空)。
  */
 export function promptDocs(docs: DocsResolution, decision: ModeDecision): DocEntry[] {
   const rules = docs.rules === undefined ? [] : [docs.rules];
   if (decision.mode === "design") {
     return [...rules, ...(decision.currentDesign === undefined ? [] : [decision.currentDesign])];
   }
+  if (decision.syncSpecs !== undefined) {
+    // 書き直す仕様書を本文にも入れる (添付では空行が落ちるため)。貼付上限に収まる分だけ (残りは添付の <docs> にある)
+    let total = 0;
+    return [...rules, ...decision.syncSpecs.filter((s) => (total += s.content.length) <= SYNC_PROMPT_CHARS)];
+  }
   return [...rules, ...(docs.handoff === undefined ? [] : [docs.handoff])];
 }
+
+/** --sync で本文用テキストに入れる仕様書の合計の上限 (貼付上限の目安 約 120K 文字の半分) */
+const SYNC_PROMPT_CHARS = 60_000;
 
 /**
  * 本文用テキストに入れるひな型の種別。design モードは design + spec、ほかは handoff + spec。
  * 決まり(RULES.md)が無ければ rules も(plan は changes.md を出さないので除く)
  */
-export function promptTemplateKinds(mode: ProcedureMode, docs?: DocsResolution): DocKind[] {
+export function promptTemplateKinds(mode: ProcedureMode, docs?: DocsResolution, decision?: Pick<ModeDecision, "syncSpecs">): DocKind[] {
+  if (decision?.syncSpecs !== undefined) return ["spec"];
   const rules: DocKind[] = docs !== undefined && docs.rules === undefined && mode !== "plan" ? ["rules"] : [];
   if (mode === "design") return ["design", "spec", ...rules];
   return ["handoff", "spec", ...rules];
