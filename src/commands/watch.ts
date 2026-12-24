@@ -39,7 +39,7 @@ import {
 } from "../infra/watch-lock.ts";
 import { PASTE_LIMIT_CHARS, planHandoff } from "../pack/handoff.ts";
 import { runApply, type ApplyOutcomeKind, type ApplyResult, type DetectedChanges } from "./apply.ts";
-import { describeCopy, findPackChoices, readLastPack, type PackChoices } from "./watch-pack.ts";
+import { describeCopy, findPackChoices, findSpecSyncStatus, readLastPack, type PackChoices, type SpecSyncStatus } from "./watch-pack.ts";
 
 export interface WatchOptions {
   /** 監視を止める合図 (テスト用。指定がなくても Ctrl+C で止まる) */
@@ -51,7 +51,7 @@ export interface WatchOptions {
   /** watch の印を置くフォルダ (既定は一時フォルダ)。テスト用 */
   lockDir?: string;
   /**
-   * 画面で打つコマンド (p / c / b / h + Enter) を読むストリーム。cli から process.stdin を渡す。
+   * 画面で打つコマンド (p / s / c / b / v / h + Enter) を読むストリーム。cli から process.stdin を渡す。
    * 指定がなければコマンドを受け付けない (テストで実行機の標準入力を読まないように)
    */
   input?: NodeJS.ReadableStream;
@@ -62,6 +62,8 @@ export interface WatchOptions {
    * 止まるなら候補を番号で選んでもらう。テスト用
    */
   packChoices?: () => PackChoices | null | Promise<PackChoices | null>;
+  /** 仕様書を書いた後にコードが変わった仕様書 (s を案内するか・s で何をするか。既定は findSpecSyncStatus)。テスト用 */
+  specSync?: () => SpecSyncStatus | null | Promise<SpecSyncStatus | null>;
   /** b で行うビルド (既定は tazuna build と同じ buildCommand)。テスト用 */
   build?: (argv: string[]) => number | Promise<number>;
   /**
@@ -290,10 +292,13 @@ export function describeVerifyTitle(result: { kind: string; pendingReview?: numb
 }
 
 /** 画面で打てるコマンドの一覧 (開始時と h のとき)。build: b (ビルド)、verify: v (検証) を案内するか。純粋関数 */
-export function describeWatchKeys(options: { build: boolean; verify?: boolean }): string[] {
+export function describeWatchKeys(options: { build: boolean; verify?: boolean; sync?: boolean }): string[] {
   return [
     "画面で 1 文字打って Enter:",
     `  p  パックを作る (この端末で ${PACK_COMMAND} と打つのと同じ。貼るものをクリップボードへ。設計書が決まらなければ番号で選ぶ)`,
+    ...(options.sync === true
+      ? [`  s  仕様書をコードに合わせるパックを作る (${PACK_COMMAND} --sync と同じ。書いた後にコードが変わったものと、前の版の章立てのもの)`]
+      : []),
     "  c  前回のパックで貼るものを、もう一度クリップボードへ (別のものをコピーした後や、新しいチャットに貼り直すとき)",
     ...(options.build
       ? [`  b  ビルドする (${BUILD_COMMAND} と同じ。失敗したらエラーと周辺のコードをクリップボードへ)`]
@@ -306,10 +311,12 @@ export function describeWatchKeys(options: { build: boolean; verify?: boolean })
 }
 
 /** 結果の後の 1 行の案内 (待っていることと、打てるコマンド)。keys: コマンドを受け付けるか。純粋関数 */
-export function describeWatchGuide(options: { keys: boolean; build: boolean; verify?: boolean }): string {
+export function describeWatchGuide(options: { keys: boolean; build: boolean; verify?: boolean; sync?: boolean }): string {
   if (!options.keys) return "引き続き待っています (Ctrl+C で終了)";
   return (
-    "引き続き待っています ― 打って Enter: p パックを作る / c 貼るものをもう一度コピー / " +
+    "引き続き待っています ― 打って Enter: p パックを作る / " +
+    (options.sync === true ? "s 仕様書を合わせる / " : "") +
+    "c 貼るものをもう一度コピー / " +
     (options.build ? "b ビルド / " : "") +
     (options.verify === true ? "v 検証 / " : "") +
     "h 一覧 (Ctrl+C で終了)"
@@ -422,7 +429,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
   };
 
-  // 画面で打ったコマンド (p / c / b / h + Enter)。観測の間に行い、適用の最中に打ったものはその後に順に行う
+  // 画面で打ったコマンド (p / s / c / b / v / h + Enter)。観測の間に行い、適用の最中に打ったものはその後に順に行う
   // (同じコマンドが待っていれば 1 回にまとめる)。コマンドでない入力は、行を 1 つ出すだけ
   type QueuedCommand = { kind: "command"; command: WatchCommand } | { kind: "note"; line: string; withKeys: boolean };
   const commands: QueuedCommand[] = [];
@@ -467,8 +474,22 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
   };
   const verifyAvailable = options.verifyAvailable ?? (keysEnabled && (await findVerifySteps()));
-  const keyOptions = { build: buildAvailable, verify: verifyAvailable };
-  const waitingLine = describeWatchGuide({ keys: keysEnabled, ...keyOptions });
+  // s を案内するのは仕様書があるとき。適用で仕様書ができることがあるので、案内のたびに求め直す
+  const specSync = options.specSync ?? (() => findSpecSyncStatus(root));
+  const syncStatus = async (): Promise<SpecSyncStatus | null> => {
+    if (!keysEnabled) return null;
+    try {
+      return await specSync();
+    } catch {
+      return null;
+    }
+  };
+  const keyOptions = async (): Promise<{ build: boolean; verify: boolean; sync: boolean }> => ({
+    build: buildAvailable,
+    verify: verifyAvailable,
+    sync: (await syncStatus()) !== null,
+  });
+  const waitingLine = async (): Promise<string> => describeWatchGuide({ keys: keysEnabled, ...(await keyOptions()) });
   const hhmm = (): string => clock(new Date()).slice(0, 5);
 
   // p / b: この端末で tazuna pack / tazuna build と打つのと同じ (--root 付きで始めた watch は、そのルートのもの)
@@ -516,6 +537,32 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     if (code === 0) {
       outEmphasis("✓ パックを作りました (Copilot Chat への渡し方は上に出ています)");
       title(`✓ パック作成 (${hhmm()})`);
+    } else {
+      outEmphasis("✗ パックを作れませんでした (理由は上)");
+      title(`✗ パック失敗 (${hhmm()})`);
+    }
+  };
+
+  // s: 仕様書をコードに合わせるパック (tazuna pack --sync)。合わせるものが無ければ作らない
+  const syncNow = async (): Promise<void> => {
+    out("");
+    const status = await syncStatus();
+    const targets = [...new Set([...(status?.stale ?? []), ...(status?.oldLayout ?? [])])];
+    if (status === null || targets.length === 0) {
+      outEmphasis(
+        status === null
+          ? "– 仕様書がまだありません (動作確認が取れた回に AI が書きます)"
+          : "✓ 仕様書を書いた後にコードが変わったものはありません (パックは作っていません)",
+      );
+      return;
+    }
+    out(`━━ ${clock(new Date())} 仕様書をコードに合わせるパックを作ります (${commandLabel(PACK_COMMAND)} --sync): ${targets.join("、")}`);
+    title("パック作成中");
+    const code = await runTool(runPack, ["--sync"]);
+    out("");
+    if (code === 0) {
+      outEmphasis("✓ 仕様書を合わせるパックを作りました。新しいチャットに渡すと、AI が仕様書だけの changes.md を出します");
+      title(`✓ 仕様書のパック (${hhmm()})`);
     } else {
       outEmphasis("✗ パックを作れませんでした (理由は上)");
       title(`✗ パック失敗 (${hhmm()})`);
@@ -639,17 +686,20 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
   const runCommand = async (queued: QueuedCommand): Promise<void> => {
     if (queued.kind === "note") {
       out(`(${clock(new Date())}) ${queued.line}`);
-      if (queued.withKeys) for (const line of describeWatchKeys(keyOptions)) out(`  ${line}`);
+      if (queued.withKeys) for (const line of describeWatchKeys(await keyOptions())) out(`  ${line}`);
       return;
     }
     switch (queued.command) {
       case "help":
         out("");
-        for (const line of describeWatchKeys(keyOptions)) out(line);
+        for (const line of describeWatchKeys(await keyOptions())) out(line);
         out("  Ctrl+C  終了");
         return;
       case "pack":
         await packNow();
+        break;
+      case "sync":
+        await syncNow();
         break;
       case "copy":
         copyNow();
@@ -662,7 +712,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
         break;
     }
     out("");
-    out(waitingLine);
+    out(await waitingLine());
   };
 
   // 同じダウンロードフォルダを見る watch は 1 つだけにする。印を置き換え、前の watch には自分で終了してもらう
@@ -710,7 +760,16 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
     if (options.input !== undefined) {
       out("");
-      for (const line of describeWatchKeys(keyOptions)) out(line);
+      for (const line of describeWatchKeys(await keyOptions())) out(line);
+      const { stale, oldLayout } = (await syncStatus()) ?? { stale: [], oldLayout: [] };
+      if (stale.length > 0) {
+        out("");
+        out(`仕様書を書いた後にコードが変わったもの: ${stale.join("、")} (次の動作確認 OK の回に AI が書き直します。すぐ合わせるなら s Enter)`);
+      }
+      if (oldLayout.length > 0) {
+        out("");
+        out(`前の版の章立ての仕様書: ${oldLayout.join("、")} (次に書き直す回に今の章立てになります。まとめてそろえるなら s Enter)`);
+      }
       listener = listenWatchInput(options.input, onInput);
     }
     title("待機中");
@@ -786,7 +845,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
         if (values.bell) ringBell();
         tidyDue();
         out("");
-        out(waitingLine);
+        out(await waitingLine());
       }
     }
     if (takenBy !== null) {

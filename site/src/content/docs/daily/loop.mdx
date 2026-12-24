@@ -30,6 +30,7 @@ tazuna watch  受注システム
 | `c` Enter | 前回のパックで貼るものを、もう一度クリップボードに入れる (失敗レポートなど別のものをコピーした後や、新しいチャットに貼り直すとき) |
 | `b` Enter | ビルドする (`npx tazuna build` と同じ。.sln / .vbproj / .csproj のプロジェクトだけ) |
 | `v` Enter | 検証する (`npx tazuna verify` と同じ。[確かめて残す](/daily/verify/)) |
+| `s` Enter | 仕様書を今のコードに合わせるだけのパックを作る (`npx tazuna pack --sync` と同じ。[コードとのずれ](/flow/spec/#コードとのずれ)) |
 | `h` Enter | 一覧を出す |
 
 ビルドと検証は、キーを打ったときだけです。適用の後に自動では走らせません (差分を確かめてから動かすため)。

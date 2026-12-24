@@ -10,7 +10,7 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PACK_COMMAND } from "../brand.ts";
 import type { WatchChoice } from "../core/watch-keys.ts";
-import { decideMode, describeDesignState, resolveDocs } from "../pack/docs.ts";
+import { decideMode, describeDesignState, oldLayoutSpecs, resolveDocs } from "../pack/docs.ts";
 import { loadSlnmixConfig } from "../pack/slnmixConfig.ts";
 import { FS_DEPS, readSourceTextFile } from "./pack-io.ts";
 import { GENERATED_OUTPUTS } from "../pack/initProject.ts";
@@ -179,6 +179,32 @@ export function describeCopy(
         headline: `✓ 本文用テキスト (約 ${kiloChars(plan.text)}K 文字) をクリップボードにコピーしました → ${last.packName} を添付し、本文に貼って送信してください`,
         details: [made, ...stale],
       };
+}
+
+/** watch が案内する、仕様書のずれの様子 (仕様書が無い・docs/ 連携が無いなら null) */
+export interface SpecSyncStatus {
+  /** 書いた後にコードが変わった仕様書の名前 (.md を除く) */
+  stale: string[];
+  /** 前の版 (0.42.0 まで) の章立てのままの仕様書の名前 */
+  oldLayout: string[];
+}
+
+/** 仕様書を書いた後にコードが変わった仕様書と、前の版の章立ての仕様書を求める (tazuna pack --sync と同じ決め方) */
+export async function findSpecSyncStatus(root: string): Promise<SpecSyncStatus | null> {
+  try {
+    const config = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
+    if (config.conflict !== undefined || config.config.docs === undefined) return null;
+    const docs = resolveDocs(root, config.config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
+    if (docs.spec.length === 0) return null;
+    const { lookupStaleSpecs } = await import("./docs-check-run.ts");
+    const nameOf = (path: string): string => basename(path).replace(/\.md$/i, "");
+    return {
+      stale: lookupStaleSpecs(root, docs).stale.map((s) => nameOf(s.path)),
+      oldLayout: oldLayoutSpecs(docs).map((s) => nameOf(s.relativePath)),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** p の前に番号で選んでもらう設計書 (tazuna pack が「--design <名前> で対象を指定してください」で止まる候補) */

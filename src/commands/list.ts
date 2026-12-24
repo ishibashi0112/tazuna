@@ -60,7 +60,7 @@ export async function listCommand(argv: string[]): Promise<number> {
       out(`${id}  (manifest なし)`);
       continue;
     }
-    const appliedCount = m.files.filter((f) => f.applied).length;
+    const appliedCount = m.files.filter((f) => f.applied && f.op !== "spec-lock").length;
     const status =
       (m.success ? "成功" : m.partial ? "部分適用" : "失敗") +
       (m.undoneAt !== undefined ? " (巻き戻し済み)" : "") +

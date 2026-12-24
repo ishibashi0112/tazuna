@@ -7,8 +7,11 @@ import { stateDirectoryName } from "../brand.ts";
 import type { Operation } from "../types.ts";
 import { sha256, writeBytes } from "./files.ts";
 
-/** manifest 上の操作種別。"vbproj" は tazuna が自動で行った .vbproj / .csproj への Compile 登録 (設計書 §11.1) */
-export type ManifestOp = Operation | "vbproj";
+/**
+ * manifest 上の操作種別。"vbproj" は tazuna が自動で行った .vbproj / .csproj への Compile 登録 (設計書 §11.1)、
+ * "spec-lock" は仕様書とコードの対応の記録 (仕様書のフォルダの .tazuna-spec.json。v0.45.0。before が無ければ作った)
+ */
+export type ManifestOp = Operation | "vbproj" | "spec-lock";
 
 export interface ManifestFileEntry {
   path: string;

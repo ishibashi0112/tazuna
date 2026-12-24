@@ -217,6 +217,21 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   変更の前に推奨つきで聞き (v23 は前提を置いて実装した)、明確な依頼・極小の文言の変更は 4 回ともそのまま出し、大きな依頼 (複数明細) は 2 回とも
   設計書を勧めた。「推奨どおり」で決定の行つきの変更、「動作確認 OK」で仕様書をコードから作り引継ぎ書は作らなかった (2 回とも docs check 0 件)。
   Haiku は 1 回、仕様書の CONTENT の END を書き落として RULES.md のセクションが仕様書の中に入った (本文は加工しない方針のため当たる)
+- 手順文 v25 (v0.45.0、2026-12-24): 「対象ファイル」に動きを決める共通のファイルも書かせる・ずれた仕様書を次に仕様書を書く回に一緒に
+  書き直させる・動作確認に触れずに次の依頼が来たら末尾に 1 行だけ伝えさせる・足す ID は最大の番号の次から。確かめは
+  /mnt/project-files/spec-sync-eval/ (設計書 §17 の 2026-12-24)
+- 仕様書とコードのずれ (v0.45.0、2026-12-24。利用者の「docs の追従は意識しなくとも回せるか」から): ①**指紋** core/spec-sync.ts (純粋) と
+  commands/spec-sync.ts (I/O)。codeFingerprint はコメント・空行・字下げ (Python / YAML を除く)・Designer の配置と並び順を無視する。
+  **この決め方を変えると全部の仕様書がずれて見える**ので、変えるときは記録の format を上げる。仕様書を書いた適用 (planSpecLock) が
+  `<仕様書のフォルダ>/.tazuna-spec.json` に書く (履歴・undo・commit の対象。manifest は op "spec-lock"。パックには入れない)。記録の無い仕様書は
+  gitBaselines (仕様書を最後に変えたコミットの blob) と比べ、どちらも無ければ unknown。`docs: 変更なし` の回は、前からそろっていた
+  ファイルだけを進める ②**AI が見たもの** `.tazuna/pack-seen.json` (recordSeen): パックの後に手で直したファイルは、AI の見た中身の指紋を
+  記録してずれとして残す。パックの前からずれていたファイル (stale。そのときの記録の指紋つき) は、CHANGES の概要に名前があるとき
+  (mentionsFile。「影響ファイル」の一覧は数えない) だけそろったとみなし、無ければ kept として知らせる ③**突き合わせ** core/spec-crosscheck.ts
+  (純粋): メッセージ・コントロール名・テーブルと列。文字の比較だけで、誤検知を避けるため分からない書き方は黙って見送る ④`pack --sync`
+  (docs.ts の syncDecision)・watch の `s`。0.42.0 までの章立ての仕様書 (docs.ts の oldLayoutSpecs。使っているひな型の章が足りるものは除く) は、
+  ずれていなくても対象にして今の章立てへ rewrite させる (利用者の「再開時に一発で合わせてくれるのか」から)。すべて知らせるだけ。意味のずれと「対象ファイル」に無いファイルは見つけられない (文書に明記)。
+  形式検証は組み込まない (verify の手順としてのプロパティテストを案内)。テストは tests/spec-sync.test.ts・spec-crosscheck.test.ts
 - 前の版のプロジェクトの再開 (v0.44.0、2026-12-13。利用者の「現状のバージョンで進めていたものを今回の更新したバージョンで完全にそのまま再開
   できるようにしてほしい」から): 0.42.0 の 9 つの状態を 0.42.0 のコマンドで作って新旧のパックを比べた (設計書 §17 の 2026-12-13)。0.42.0 では
   完了した設計書も状態行は ready のままで、完了・記録の段は `.tazuna/flow.json` にだけあった。①docs.ts の readLegacyFlowStages / parseLegacyFlowStages
@@ -608,8 +623,7 @@ npm の tazuna は 2026-11-01 時点で空き。
   ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
   記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
   既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した。ID だけのコメントは
-  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2 (0.45.0) 仕様書とコードのずれの検出と `pack --sync`、3 (0.46.0) docs check の
-  突き合わせ (メッセージ・コントロール名・テーブルと列)、4 (0.47.0) `tazuna docs show` (HTML) と Designer.vb の配置 (0.44.0 に手順文 v23 が入ったので 1 つずつ後ろへ)
+  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2・3 (ずれの検出と突き合わせ) は 0.45.0 で実装、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置 (0.44.0 に手順文 v23 が入ったので 1 つずつ後ろへ)
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -915,6 +929,7 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   手順文 v24 (設計書なしで、パックを貼ってやりたいことを伝えるだけ。曖昧な振る舞いは先に推奨つきで聞き、決まっている変更はそのまま出す。
   大きな変更は設計書を勧める。設計書が無い・すべて済んだときのパックは full) + 0.42.0 までの流れで進めていたプロジェクトをそのまま再開できる
   (完了・記録の段の設計書を flow.json から見分ける、`tazuna migrate` が状態行をそろえる、`--mode tests|record` は full)。
+  v0.45.0: 2026-12-24 仕様書とコードのずれの検出 (指紋の記録・docs check の突き合わせ・パックの注記・`pack --sync`・watch の s。手順文 v25)。
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
 - **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、

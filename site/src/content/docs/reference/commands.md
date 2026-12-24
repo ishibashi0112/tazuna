@@ -21,13 +21,14 @@ description: tazuna と tazuna-db のコマンドの一覧。
 | `npx tazuna pack --task "依頼文"` | 依頼文を自分で指定する |
 | `npx tazuna pack --mode design --design 画面名` | 大きな変更を設計書で進める design モード (新規作成・継続。済んだ (done) 設計書も開き直す) |
 | `npx tazuna pack --mode plan` | 方針だけを先に出させる |
+| `npx tazuna pack --sync` | 仕様書を今のコードに合わせるだけのパックを作る (`--spec 画面名` で指定) |
 | `npx tazuna pack --no-clip` | クリップボードに入れない |
 
 ## 当てる・戻す・見る
 
 | コマンド | すること |
 |---|---|
-| `npx tazuna watch` | 起動したままにすると、届いた changes.md を確認なしで当て続ける。画面で `p` `c` `b` `v` `h` + Enter |
+| `npx tazuna watch` | 起動したままにすると、届いた changes.md を確認なしで当て続ける。画面で `p` `c` `b` `v` `s` `h` + Enter |
 | `npx tazuna` | ダウンロードフォルダ (またはリポジトリ直下) の changes.md を当てる |
 | `npx tazuna --clip` | クリップボードの changes.md を当てる |
 | `npx tazuna --dry-run` | 当てずに、当てたらどうなるかだけを見る |
@@ -48,7 +49,7 @@ description: tazuna と tazuna-db のコマンドの一覧。
 
 | コマンド | すること |
 |---|---|
-| `npx tazuna docs check` | `docs/` の文書を検査して知らせる (ひな型の章・記入指示の残り・仕様書の ID とテスト・対象ファイル・ID のコメント)。止めない |
+| `npx tazuna docs check` | `docs/` の文書を検査して知らせる (ひな型の章・記入指示の残り・仕様書の ID とテスト・対象ファイル・ID のコメント・コードとの食い違い)。止めない |
 
 0.42.0 までの `npx tazuna flow` (`flow next` / `flow back` / `flow adopt`) は 0.43.0 で無くなりました。打つと、無くなったと
 1 行出すだけです ([今あるプロジェクトで使う](/flow/adopt/))。

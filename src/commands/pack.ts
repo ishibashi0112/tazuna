@@ -22,7 +22,10 @@ import {
 import { describeAutoTests, detectAutoTests } from "../pack/autoTests.ts";
 import { describeDbSchema, resolveDbSchema } from "../pack/dbChecks.ts";
 import { buildDesignerFileMatcher } from "../pack/designerFileFilter.ts";
-import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, resolveDocs, type DocsResolution } from "../pack/docs.ts";
+import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, oldLayoutSpecs, resolveDocs, syncDecision, type DocsResolution, type SyncTarget } from "../pack/docs.ts";
+import { crosscheckDocs, lookupStaleSpecs } from "./docs-check-run.ts";
+import { recordSeen, type SpecSyncState } from "./spec-sync.ts";
+import { describeStaleFiles } from "../core/spec-sync.ts";
 import { PASTE_LIMIT_CHARS, planHandoff } from "../pack/handoff.ts";
 import { initConfig } from "../pack/initConfig.ts";
 import { describeCreatedGenericConfig, findRepositoryRoot, GENERATED_OUTPUTS } from "../pack/initProject.ts";
@@ -108,6 +111,11 @@ export const PACK_USAGE = `使い方:
       --init-config     .sln の無いプロジェクト向けの ${CONFIG_FILE_NAME}
                         (kind: "generic"。拡張子を見て include / exclude を書く)
                         だけを作る(${INIT_COMMAND} に含まれる)
+      --sync            仕様書をコードに合わせるだけのパックを作る(仕様書を書いた後にコードが
+                        変わった仕様書と、0.42.0 までの章立ての仕様書を選び、書き直しの依頼を
+                        <task> に入れる。コードは変えない)
+      --spec <名前|file>
+                        --sync で書き直す仕様書を指定する(複数指定可。変わっていなくても対象にする)
       --plan <file>     implement モードで承認済みの方針を <plan> として同梱する
       --procedure-file <path>
                         作業手順文を明示指定(既定: ルートの procedure.md。なければ内蔵既定文)
@@ -190,6 +198,55 @@ function collectSources(targetPath: string): RepomixSource[] {
   return [{ label, parseResult }];
 }
 
+type SyncChoice = { kind: "targets"; targets: SyncTarget[] } | { kind: "nothing" | "error"; lines: string[] };
+
+/** --sync で書き直す仕様書を選ぶ (--spec があればそれ、無ければ書いた後にコードが変わったものと、前の版の章立てのものすべて) */
+function chooseSyncTargets(rootDir: string, docs: DocsResolution, state: SpecSyncState, names: readonly string[] | undefined): SyncChoice {
+  if (docs.spec.length === 0) {
+    return {
+      kind: "error",
+      lines: [`仕様書がまだありません(${docs.config.spec}/)。${PACK_COMMAND} で作ったパックを渡し、AI に画面・機能の名前を伝えて仕様書を書くよう頼んでください。`],
+    };
+  }
+  const oldLayout = new Set(oldLayoutSpecs(docs).map((s) => s.relativePath));
+  let specs = docs.spec.filter((s) => oldLayout.has(s.relativePath) || state.stale.some((stale) => stale.path === s.relativePath));
+  if (names !== undefined) {
+    const stem = (p: string): string => path.posix.basename(p.replace(/\\/g, "/")).replace(/\.md$/i, "").normalize("NFC").toLowerCase();
+    const missing = names.filter((name) => !docs.spec.some((s) => stem(s.relativePath) === stem(name)));
+    if (missing.length > 0) {
+      return {
+        kind: "error",
+        lines: [`--spec に一致する仕様書がありません: ${missing.join(", ")}(ある仕様書: ${docs.spec.map((s) => stem(s.relativePath)).join(", ")})`],
+      };
+    }
+    specs = docs.spec.filter((s) => names.some((name) => stem(s.relativePath) === stem(name)));
+  }
+  if (specs.length === 0) {
+    return {
+      kind: "nothing",
+      lines: [
+        docs.spec.length > state.unknown.length
+          ? `仕様書 ${docs.spec.length - state.unknown.length} 件は、書いた後にコードが変わっていません(パックは作っていません)。`
+          : "コードと比べられる仕様書がありません(パックは作っていません)。",
+        ...(state.unknown.length > 0
+          ? [`比べる元の無い仕様書: ${state.unknown.join("、")}(記録が無く、コミットもしていないため)`]
+          : []),
+        `それでも照らし直すときは ${PACK_COMMAND} --sync --spec <名前> を使ってください。`,
+      ],
+    };
+  }
+  const issues = crosscheckDocs(rootDir, docs, new Set(specs.map((s) => s.relativePath)));
+  return {
+    kind: "targets",
+    targets: specs.map((spec) => ({
+      spec,
+      files: state.stale.find((s) => s.path === spec.relativePath)?.files ?? [],
+      findings: issues.filter((i) => i.path === spec.relativePath).map((i) => (i.line === null ? i.message : `${i.line} 行目: ${i.message}`)),
+      oldLayout: oldLayout.has(spec.relativePath),
+    })),
+  };
+}
+
 export function packCommand(argv: string[]): number {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -222,6 +279,8 @@ export function packCommand(argv: string[]): number {
       "no-clip": { type: "boolean", default: false },
       quick: { type: "boolean", default: false },
       adopt: { type: "string" },
+      sync: { type: "boolean", default: false },
+      spec: { type: "string", multiple: true },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: true,
@@ -284,6 +343,21 @@ export function packCommand(argv: string[]): number {
       return 1;
     }
     err("注記: --quick は 0.43.0 から --mode full と同じです(開発の流れの段を無くしたため。次からは付けなくて構いません)");
+  }
+
+  const sync = values.sync;
+  if (values.spec !== undefined && !sync) {
+    err("--spec は --sync と一緒に使います(例: --sync --spec 受注入力)。");
+    return 1;
+  }
+  if (sync) {
+    const others = (["mode", "design", "plan", "task"] as const).filter((name) => values[name] !== undefined);
+    if (others.length > 0 || values.quick) {
+      err(
+        `--sync は仕様書をコードに合わせるだけのパックを作るため、${[...others.map((name) => `--${name}`), ...(values.quick ? ["--quick"] : [])].join(" / ")} と一緒に使えません。`,
+      );
+      return 1;
+    }
   }
 
   // .sln の無いプロジェクト向けの設定ファイルを作る(入力の解決より前。.sln は無い前提)
@@ -450,6 +524,21 @@ export function packCommand(argv: string[]): number {
     config.docs === undefined
       ? undefined
       : resolveDocs(rootDir, config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
+  // 仕様書を書いた後にコードが変わった仕様書 (v0.45.0)
+  const specSync = docsRead === undefined ? undefined : lookupStaleSpecs(rootDir, docsRead);
+  let syncTargets: SyncTarget[] | undefined;
+  if (sync) {
+    if (docsRead === undefined || specSync === undefined) {
+      err(`--sync には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
+      return 1;
+    }
+    const chosen = chooseSyncTargets(rootDir, docsRead, specSync, values.spec);
+    if (chosen.kind !== "targets") {
+      for (const line of chosen.lines) err(line);
+      return chosen.kind === "nothing" ? 0 : 1;
+    }
+    syncTargets = chosen.targets;
+  }
   const dbSchema = resolveDbSchema(rootDir, { readTextFile: readSourceTextFile });
   const shownElsewhere = new Map<string, string>();
   for (const entry of docsRead === undefined ? [] : allDocs(docsRead)) {
@@ -545,7 +634,7 @@ export function packCommand(argv: string[]): number {
     });
     printDiagnostics("docs", docs.diagnostics);
     err(`文書: ${describeDocs(docs)}`);
-    const decided = decideMode(docs, {
+    const decided = syncTargets !== undefined ? { kind: "decided" as const, decision: syncDecision(syncTargets) } : decideMode(docs, {
       ...(explicitMode === undefined ? (values.quick ? { explicitMode: "full" as const } : {}) : { explicitMode }),
       ...(values.design === undefined ? {} : { designArg: values.design }),
     });
@@ -557,9 +646,20 @@ export function packCommand(argv: string[]): number {
     modeReason = decided.decision.reason;
     defaultTask = decided.decision.defaultTask;
     const strict = !values["no-strict-mask"];
+    const stale = specSync?.stale ?? [];
+    if (syncTargets === undefined && stale.length > 0) {
+      err(`仕様書: 書いた後にコードが変わったもの ${stale.length} 件(${stale.map((s) => `${path.posix.basename(s.path)}: ${describeStaleFiles(s.files, 2)}`).join(" / ")})`);
+      err(`  動作確認が取れた回に AI が書き直します。すぐ合わせるときは ${PACK_COMMAND} --sync`);
+    }
+    const oldLayout = syncTargets === undefined ? oldLayoutSpecs(docs) : [];
+    if (oldLayout.length > 0) {
+      err(`仕様書: 前の版の章立てのもの ${oldLayout.length} 件(${oldLayout.map((s) => path.posix.basename(s.relativePath)).join("、")})`);
+      err(`  次に書き直す回に今の章立てになります。まとめてそろえるときは ${PACK_COMMAND} --sync`);
+    }
     docsTail = {
       docs,
       decision: decided.decision,
+      stale,
       ...(values["no-mask"]
         ? {}
         : {
@@ -674,7 +774,7 @@ export function packCommand(argv: string[]): number {
   } else if (task.kind === "text") {
     err(`タスク: 引数の文字列(${task.content.length} 文字)`);
   } else if (task.kind === "default") {
-    err(`タスク: 既定(${task.content})`);
+    err(syncTargets === undefined ? `タスク: 既定(${task.content})` : `タスク: 仕様書をコードに合わせる(${syncTargets.map((t) => t.spec.relativePath).join("、")})`);
   } else if (docs !== undefined && mode === "full") {
     // 設計書を使っていない実装 (0.44.0): 依頼は本文用テキストを貼った後にチャットで書く
     err("タスク: なし(やりたいことはチャットに書く)");
@@ -703,6 +803,11 @@ export function packCommand(argv: string[]): number {
     promptPath = path.resolve(values["prompt-output"] ?? defaultPromptPath(outputPath));
     fs.writeFileSync(promptPath, "﻿" + promptText, "utf8");
     err(`本文用: ${promptPath}`);
+  }
+
+  // AI に渡したコードの指紋を残す (パックの後に手で直したファイルを、仕様書を書いた回にずれとして残すため)
+  if (docs !== undefined && !values["legacy-paths"]) {
+    recordSeen(rootDir, output.filePaths, specSync?.bases ?? new Map());
   }
 
   const maskNote = values["no-mask"] ? "(マスク無効)" : ` / 認証情報マスク ${output.maskedCount} 件`;

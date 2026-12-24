@@ -66,6 +66,13 @@ describe("案内の文面", () => {
     expect(describeWatchGuide({ keys: true, build: false })).not.toContain("ビルド");
   });
 
+  it("s (仕様書を合わせる) は仕様書があるときだけ案内する", () => {
+    expect(describeWatchKeys({ build: false, sync: true }).join("\n")).toContain("s  仕様書をコードに合わせるパックを作る (tazuna pack --sync と同じ");
+    expect(describeWatchKeys({ build: false }).join("\n")).not.toContain("--sync");
+    expect(describeWatchGuide({ keys: true, build: false, sync: true })).toContain("p パックを作る / s 仕様書を合わせる / c 貼るもの");
+    expect(describeWatchGuide({ keys: true, build: false })).not.toContain("仕様書");
+  });
+
   it("貼り付けと打ち間違いは、何もしていないことを書く", () => {
     expect(describeWatchInput({ kind: "pasted", lines: 4 })).toContain("4 行がまとめて入力されたため、貼り付けとみなして何もしていません");
     expect(describeWatchInput({ kind: "unknown", text: "x".repeat(30) })).toBe(`「${"x".repeat(20)}…」はコマンドではありません`);
@@ -190,7 +197,7 @@ describe("watchCommand の画面のコマンド", () => {
 
   async function start(
     dir: string,
-    seams: { pack?: (argv: string[]) => number; build?: (argv: string[]) => number; buildAvailable?: boolean },
+    seams: { pack?: (argv: string[]) => number; build?: (argv: string[]) => number; buildAvailable?: boolean; specSync?: () => { stale: string[]; oldLayout: string[] } | null },
   ): Promise<{ input: PassThrough; clipboard: string[]; stop: () => Promise<number> }> {
     const ac = new AbortController();
     const input = new PassThrough();
@@ -268,6 +275,33 @@ describe("watchCommand の画面のコマンド", () => {
     await waitFor(() => text().includes("✗ ビルドできませんでした"), "build failed");
     expect(builds).toBe(1);
     expect(text()).toContain("b ビルド / h 一覧");
+    expect(await w.stop()).toBe(0);
+  });
+
+  it("s は、仕様書を書いた後にコードが変わったものがあるときだけ pack --sync を行う", async () => {
+    const { dir } = setup();
+    const calls: string[][] = [];
+    let stale = ["受注入力"];
+    let oldLayout = ["在庫"];
+    const w = await start(dir, {
+      buildAvailable: false,
+      specSync: () => ({ stale, oldLayout }),
+      pack: (argv) => {
+        calls.push(argv);
+        return 0;
+      },
+    });
+    await waitFor(() => text().includes("仕様書を書いた後にコードが変わったもの: 受注入力"), "notice at start");
+    w.input.write("s\n");
+    await waitFor(() => text().includes("✓ 仕様書を合わせるパックを作りました"), "synced");
+    expect(calls).toEqual([[dir, "--root", dir, "--sync"]]);
+    expect(text()).toContain("前の版の章立ての仕様書: 在庫");
+    expect(text()).toContain("--sync): 受注入力、在庫");
+    stale = [];
+    oldLayout = [];
+    w.input.write("s\n");
+    await waitFor(() => text().includes("変わったものはありません (パックは作っていません)"), "nothing");
+    expect(calls).toHaveLength(1);
     expect(await w.stop()).toBe(0);
   });
 

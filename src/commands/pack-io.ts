@@ -4,6 +4,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { SPEC_LOCK_NAME } from "../core/spec-sync.ts";
 import { DB_STATE_DIRECTORIES, LEGACY_STATE_DIRECTORY, STATE_DIRECTORY } from "../brand.ts";
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
 import { collectGitFiles } from "../pack/services/extraRootsCollector.ts";
@@ -79,7 +80,8 @@ export { listGitFiles };
  * git の一覧から、パック自身の出力(ownOutputs。絶対パス)と、適用の履歴・PC ごとの設定(.tazuna/・
  * 旧版の .petari/)を除く(.gitignore に書いていなくても。履歴は書き換え前後のファイルの写しと
  * changes.md なので、入れると同じコードが重複する)。@tazuna/db(旧 ashiato)の .tazuna-db/・.ashiato/ も
- * どの階層でも除く(記録は DB の行の値、保存したログインは cookie を含む。コマンドを実行したフォルダに作られる)
+ * どの階層でも除く(記録は DB の行の値、保存したログインは cookie を含む。コマンドを実行したフォルダに作られる)。
+ * 仕様書とコードの対応の記録(.tazuna-spec.json)も除く(指紋だけで、AI の読むものではない)
  */
 export function withoutOwnFiles(rootDir: string, files: readonly string[], ownOutputs: readonly string[]): string[] {
   const own = new Set(ownOutputs.map((p) => path.relative(rootDir, p).split(path.sep).join("/").toLowerCase()));
@@ -88,6 +90,7 @@ export function withoutOwnFiles(rootDir: string, files: readonly string[], ownOu
   return files.filter((file) => {
     const lower = file.toLowerCase();
     if (own.has(lower) || stateDirectories.some((d) => lower.startsWith(d))) return false;
+    if (lower.split("/").pop() === SPEC_LOCK_NAME) return false;
     return !lower.split("/").slice(0, -1).some((segment) => dbDirectories.includes(segment));
   });
 }

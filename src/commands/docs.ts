@@ -46,6 +46,9 @@ export async function docsCommand(argv: string[]): Promise<number> {
   for (const line of describeDocsIssues(issues)) out(line);
   out("");
   out(describeDocsCounts(issues));
+  if (run.unlisted.length > 0) {
+    out(`どの仕様書の「対象ファイル」にも無いコード ${run.unlisted.length} 件 (変わっても仕様書のずれとして知らせられません): ${run.unlisted.slice(0, 5).join("、")}${run.unlisted.length > 5 ? " ほか" : ""}`);
+  }
   return issues.some((i) => i.severity === "error") ? 1 : 0;
 }
 
@@ -72,7 +75,8 @@ export function noteAppliedDocs(root: string, written: readonly string[]): strin
   if (lookup.kind !== "found") return [];
   const writtenDocs = new Set(written.filter((p) => isDocsPath(p, lookup.docs.config)).map((p) => p.toLowerCase()));
   if (writtenDocs.size === 0 && !writesComments) return [];
-  const run = runDocsCheck(root, lookup, { commentPaths: written });
+  const specPaths = new Set(lookup.docs.spec.map((s) => s.relativePath).filter((p) => writtenDocs.has(p.toLowerCase())));
+  const run = runDocsCheck(root, lookup, { commentPaths: written, specPaths });
   const writtenLower = new Set(written.map((p) => p.toLowerCase()));
   const issues = run.result.issues.filter(
     (i) => writtenDocs.has(i.path.toLowerCase()) || (COMMENT_CODES.has(i.code) && writtenLower.has(i.path.toLowerCase())),

@@ -52,7 +52,8 @@ npx tazuna               # Downloads の changes.md を自動検出して適用
 git diff                 # VS Code で差分レビュー・手修正
 npx tazuna build         # (VB.NET / C#) ビルドし、失敗ならエラーと周辺のコードをクリップボードへ → チャットに貼る
 npx tazuna verify        # (設定したとき) ビルドとテストを順に走らせ、結果をレポートに残す
-npx tazuna docs check    # (docs/ 連携のとき) 文書の章の抜け・仕様書の ID とテストの対応などを知らせる
+npx tazuna docs check    # (docs/ 連携のとき) 文書の章の抜け・仕様書とコードの食い違いなどを知らせる
+npx tazuna pack --sync   # (docs/ 連携のとき) 仕様書を今のコードに合わせるだけのパックを作る
 npx tazuna undo          # 直近の適用を巻き戻す
 ```
 
@@ -62,7 +63,7 @@ npx tazuna undo          # 直近の適用を巻き戻す
 
 往復が続くときは、`tazuna watch` を起動しておくと、ダウンロードした
 changes.md が届くたびに確認なしで適用されます (毎回 `tazuna` を打たなくてよくなります)。
-watch の画面で `p` を打って Enter でパック、`c` Enter で前回のパックで貼るものをもう一度コピー、`b` Enter でビルド、`v` Enter で検証もできるので、
+watch の画面で `p` を打って Enter でパック、`c` Enter で前回のパックで貼るものをもう一度コピー、`b` Enter でビルド、`v` Enter で検証、`s` Enter で仕様書をコードに合わせるパックもできるので、
 端末は 1 つで足ります。
 失敗したときはレポートがクリップボードに入るので、そのまま AI に貼り返します。
 結果はターミナルのタイトルでも知らせ、当てなかった changes.md は Downloads から
@@ -152,10 +153,10 @@ repomix の出力) が実ファイルとずれている**可能性が高いで�
 | `tazuna pack [入力]` | パックと本文用テキストを作り、貼るものをクリップボードへ (旧 slnmix。オプションは `tazuna pack --help`、説明は [docs/PACK.md](docs/PACK.md)) |
 | `tazuna build [入力]` | MSBuild でビルドし、失敗ならエラーと周辺のコードをクリップボードへ (旧 slnmix build) |
 | `tazuna verify` | PC ごとの設定 (`%APPDATA%\tazuna\config.json` の `verify`) のビルド・テストを順に走らせ、`.tazuna/reports/` に記録する。ビルド・テストの定義の変更と外へ出る / 消す操作は走らせる前に、テストを弱める変更・DB への書き込み・`review` の重要箇所は通った後に見せて承認を聞く。失敗の文面 (伏せたもの) をクリップボードへ。`--dry-run` / `--no-clip` / `--root` |
-| `tazuna docs check` | docs/ の文書を検査して知らせる (ひな型の章の抜け・空の章・記入指示と記入例の残り・大きすぎる文書・仕様書の業務ルール・場面の ID とテストの対応・対象ファイルの有無・理由のコメントが指す ID)。`--root` |
+| `tazuna docs check` | docs/ の文書を検査して知らせる (ひな型の章の抜け・空の章・記入指示と記入例の残り・大きすぎる文書・仕様書の業務ルール・場面の ID とテストの対応・対象ファイルの有無・理由のコメントが指す ID・仕様書の後に変わったコード・コードに無いメッセージや列の名前)。`--root` |
 | `tazuna flow` | 0.43.0 で無くなった (開発の流れの段と承認)。打つと、無くなったことと代わりの使い方を出す |
 | `tazuna [path]` | changes.md を適用。省略時は Downloads とプロジェクト直下から自動検出 (直近 30 分)。`--clip` でクリップボードから |
-| `tazuna watch` | Downloads とプロジェクト直下を見張り、起動後に届いた changes*.md を確認なしで適用し続ける (Ctrl+C で終了)。結果はタイトルでも知らせる (`--bell` で音も)。当てなかった Downloads の changes.md は `.tazuna/unapplied/` へ移す。別のリポジトリ向けらしいものは当てない。同じダウンロードフォルダを見る watch は 1 つだけ (別の場所で始めると前の watch は終了する)。画面で `p` Enter: パック / `c` Enter: 前回のパックで貼るものをもう一度コピー / `b` Enter: ビルド / `v` Enter: 検証 / `h` Enter: 一覧。`--dry-run` で検証とプレビューだけ |
+| `tazuna watch` | Downloads とプロジェクト直下を見張り、起動後に届いた changes*.md を確認なしで適用し続ける (Ctrl+C で終了)。結果はタイトルでも知らせる (`--bell` で音も)。当てなかった Downloads の changes.md は `.tazuna/unapplied/` へ移す。別のリポジトリ向けらしいものは当てない。同じダウンロードフォルダを見る watch は 1 つだけ (別の場所で始めると前の watch は終了する)。画面で `p` Enter: パック / `c` Enter: 前回のパックで貼るものをもう一度コピー / `b` Enter: ビルド / `v` Enter: 検証 / `s` Enter: 仕様書をコードに合わせるパック / `h` Enter: 一覧。`--dry-run` で検証とプレビューだけ |
 | `tazuna undo [ID]` | 履歴を巻き戻す (手修正がある場合は警告)。ID 省略で続けて実行すると 1 つずつ前の適用へ戻る |
 | `tazuna show [ID]` | 履歴の差分を表示 (VS Code、なければブラウザの閲覧レポートにフォールバック)。`--edit` で現在のファイルを差分を見ながら手修正 (VS Code のみ)、`--mine` で適用後の手修正分、`--changes` で変更概要、`--browser` でブラウザ強制 |
 | `tazuna list` | 履歴の一覧と合計サイズ |
