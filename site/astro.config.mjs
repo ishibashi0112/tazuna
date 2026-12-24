@@ -15,6 +15,8 @@ const tazunaVersion = (() => {
 const repo = "https://github.com/ishibashi0112/tazuna";
 
 export default defineConfig({
+  // 公開先 (Vercel)。サイトマップと正規の URL に使う
+  site: "https://tazuna-khaki.vercel.app",
   // 外へ出る通信 (解析・外部フォント) は入れない。出力は静的な HTML だけ
   telemetry: false,
   vite: {
