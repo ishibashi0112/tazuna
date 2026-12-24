@@ -10,7 +10,7 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { PACK_COMMAND } from "../brand.ts";
 import type { WatchChoice } from "../core/watch-keys.ts";
-import { decideMode, describeDesignState, resolveDocs } from "../pack/docs.ts";
+import { decideMode, describeDesignState, oldLayoutSpecs, resolveDocs } from "../pack/docs.ts";
 import { loadSlnmixConfig } from "../pack/slnmixConfig.ts";
 import { FS_DEPS, readSourceTextFile } from "./pack-io.ts";
 import { GENERATED_OUTPUTS } from "../pack/initProject.ts";
@@ -185,9 +185,11 @@ export function describeCopy(
 export interface SpecSyncStatus {
   /** 書いた後にコードが変わった仕様書の名前 (.md を除く) */
   stale: string[];
+  /** 前の版 (0.42.0 まで) の章立てのままの仕様書の名前 */
+  oldLayout: string[];
 }
 
-/** 仕様書を書いた後にコードが変わった仕様書を求める (tazuna pack --sync と同じ決め方) */
+/** 仕様書を書いた後にコードが変わった仕様書と、前の版の章立ての仕様書を求める (tazuna pack --sync と同じ決め方) */
 export async function findSpecSyncStatus(root: string): Promise<SpecSyncStatus | null> {
   try {
     const config = loadSlnmixConfig(root, { readTextFile: readSourceTextFile });
@@ -195,7 +197,11 @@ export async function findSpecSyncStatus(root: string): Promise<SpecSyncStatus |
     const docs = resolveDocs(root, config.config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
     if (docs.spec.length === 0) return null;
     const { lookupStaleSpecs } = await import("./docs-check-run.ts");
-    return { stale: lookupStaleSpecs(root, docs).stale.map((s) => basename(s.path).replace(/\.md$/i, "")) };
+    const nameOf = (path: string): string => basename(path).replace(/\.md$/i, "");
+    return {
+      stale: lookupStaleSpecs(root, docs).stale.map((s) => nameOf(s.path)),
+      oldLayout: oldLayoutSpecs(docs).map((s) => nameOf(s.relativePath)),
+    };
   } catch {
     return null;
   }

@@ -14,6 +14,7 @@
 import { commentLanguageOf, lineComments } from "./comment-check.ts";
 import { readSpecProse, readSpecTables, type DocsIssue, type DocsIssueCode, type SpecTableRow } from "./docs-check.ts";
 import { commentRegions, literalRegions } from "./source-lexer.ts";
+import { isRetiredRow } from "./id-table.ts";
 
 export interface CodeText {
   /** ルート相対 (`/` 区切り) */
@@ -182,7 +183,6 @@ export function controlNames(file: CodeText): string[] {
 /** 仕様書にあればよい章 (過去・やめたこと・これからのことを書く章は、コードに無くて当たり前) */
 const isHistoryChapter = (chapter: string): boolean => /判断の記録|更新履歴|既知の制限|未実装/.test(chapter);
 
-const isRetired = (cells: readonly string[]): boolean => cells.some((c) => c.replace(/\*/g, "").startsWith("廃止"));
 
 const column = (row: SpecTableRow, name: RegExp): string | undefined => {
   const index = row.header.findIndex((h) => name.test(h.normalize("NFKC")));
@@ -270,7 +270,7 @@ export function crosscheckSpecs(input: CrosscheckInput): DocsIssue[] {
       if (!words.has(name.toLowerCase()) && !unknownNames.has(name)) unknownNames.set(name, line);
     };
     for (const row of tables) {
-      if (isHistoryChapter(row.chapter) || isRetired(row.cells)) continue;
+      if (isHistoryChapter(row.chapter) || isRetiredRow(row.cells)) continue;
       if (row.chapter.includes("メッセージ")) {
         const cell = column(row, /文言|メッセージ/);
         const message = cell === undefined ? "" : messageText(cell);

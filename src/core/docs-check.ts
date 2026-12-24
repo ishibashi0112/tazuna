@@ -18,7 +18,7 @@
  * ファイル I/O はしない (読むのは commands/docs-check-run.ts)
  */
 import type { CommentIdRef } from "./comment-check.ts";
-import { isSeparatorRow, isTableLine, readIdCell, splitTableRow } from "./id-table.ts";
+import { isRetiredRow, isSeparatorRow, isTableLine, readIdCell, splitTableRow } from "./id-table.ts";
 import type { IdReference } from "./id-refs.ts";
 
 export type CheckedDocKind = "design" | "spec" | "handoff" | "rules";
@@ -270,9 +270,20 @@ export function isLegacySpecLayout(content: string): boolean {
   return LEGACY_SPEC_CHAPTERS.filter((t) => titles.has(t)).length >= 2;
 }
 
+/**
+ * 前の版の章立てで、使っているひな型の章が足りない仕様書か。前の版の章立てのひな型をプロジェクトで使っている
+ * (docs/templates/) ときは、ひな型どおりの仕様書を古いとはみなさない (0.45.0)
+ */
+export function needsNewSpecLayout(content: string, template: string): boolean {
+  if (!isLegacySpecLayout(content)) return false;
+  const titles = (text: string): string[] => chapters(scanLines(text)).map((c) => normalizeTitle(c.title));
+  const own = titles(content);
+  return titles(template).some((key) => !own.some((title) => titlesMatch(title, key)));
+}
+
 /** 前の版のひな型の章立ての仕様書の知らせ (章が足りない・空の指摘の代わりに 1 つだけ) */
 export const LEGACY_SPEC_MESSAGE =
-  "前の版 (0.42.0 まで) のひな型の章立てです。中身はこのまま使え、次に動作確認が取れた回に AI が今の章立て (ひな型の 13 章) で書き直します";
+  "前の版 (0.42.0 まで) のひな型の章立てです。中身はこのまま使え、次に動作確認が取れた回に AI が今の章立て (ひな型の 13 章) で書き直します (すぐ直すなら tazuna pack --sync)";
 
 /** 必須の章・ひな型の残り */
 function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
@@ -286,13 +297,7 @@ function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
   const own = chapters(lines);
   // 前の版のひな型で書いた仕様書は、今のひな型の章が足りないのが当たり前なので、章の指摘を 1 つにまとめる
   // (ひな型の上書きが前の章立てなら、足りない章が無いのでここに来ない)
-  const templateTitles = chapters(scanLines(template)).map((t) => normalizeTitle(t.title));
-  const ownKeys = own.map((c) => normalizeTitle(c.title));
-  if (
-    doc.kind === "spec" &&
-    isLegacySpecLayout(doc.content) &&
-    templateTitles.some((key) => !ownKeys.some((c) => titlesMatch(c, key)))
-  ) {
+  if (doc.kind === "spec" && needsNewSpecLayout(doc.content, template)) {
     warn("legacy-layout", null, LEGACY_SPEC_MESSAGE);
     return issues;
   }
@@ -452,7 +457,7 @@ export function readSpecIds(path: string, content: string): SpecIds {
     const id = readIdCell(first);
     if (id === null) continue;
     const rest = cells.slice(1);
-    const row: SpecRow = { id: id.id, line: i + 1, retired: rest.some((c) => c.startsWith("廃止")), cells: rest };
+    const row: SpecRow = { id: id.id, line: i + 1, retired: isRetiredRow(rest), cells: rest };
     // 「テスト」の章の行は、例の番号の行でもテストの行 (例の表には数えない)
     if (chapter.includes("テスト")) {
       result.tests.push({ ...row, filled: rest.some((c) => c !== "" && c !== "-"), example: id.kind === "example" });

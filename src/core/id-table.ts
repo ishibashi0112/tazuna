@@ -54,3 +54,8 @@ export function readIdCell(cell: string): { kind: "item"; id: string } | { kind:
   const m = ID_CELL.exec(text);
   return m === null ? null : { kind: "item", id: `${m[1]}-${Number.parseInt(m[2] as string, 10)}` };
 }
+
+/** 廃止にした ID の行か (「廃止」「(廃止) 〜」「【廃止】〜」「**廃止**」で始まる欄がある) */
+export function isRetiredRow(cells: readonly string[]): boolean {
+  return cells.some((cell) => /^[\s*~(（[［【]*廃止/.test(cell));
+}

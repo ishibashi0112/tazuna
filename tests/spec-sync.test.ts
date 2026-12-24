@@ -294,6 +294,37 @@ describe("適用・パック・docs check での動き", () => {
       expect(promptOf(root)).toContain("- docs/spec/在庫.md");
     });
 
+    it("--sync は、コードが変わっていなくても前の版 (0.42.0 まで) の章立ての仕様書を今の章立てに書き直す依頼にする", async () => {
+      const { root, drop } = setup();
+      const old = SPEC.replace("## 13. 対象ファイル", "## 3. 画面と操作\n\n保存ボタン\n\n## 4. 機能一覧\n\n保存\n\n## 13. 対象ファイル");
+      await apply(root, drop, "仕様書", create(SPEC_PATH, old), create("docs/spec/在庫.md", SPEC));
+      git(root, "add", ".");
+      git(root, "commit", "-q", "-m", "spec");
+      expect(await findSpecSyncStatus(root)).toEqual({ stale: [], oldLayout: ["受注入力"] });
+      printed();
+      expect(pack(root)).toBe(0);
+      expect(printed()).toContain("仕様書: 前の版の章立てのもの 1 件(受注入力.md)");
+
+      expect(pack(root, "--sync")).toBe(0);
+      expect(printed()).toContain("タスク: 仕様書をコードに合わせる(docs/spec/受注入力.md)");
+      const prompt = promptOf(root);
+      expect(prompt).toContain("  - 前の版のひな型の章立て。今回、今の章立てに書き直す");
+      expect(prompt).toContain('<template kind="spec"> の章立てで全体を rewrite する');
+      expect(prompt).not.toContain("この仕様書を書き直す回(動作確認が取れた回)に");
+      expect(prompt).toContain('<template kind="spec">\n');
+
+      // 今の章立ての仕様書だけなら、章立ての依頼は入らない
+      expect(pack(root, "--sync", "--spec", "在庫")).toBe(0);
+      expect(promptOf(root)).not.toContain("今回、今の章立てに書き直す");
+
+      // プロジェクトのひな型が前の章立てなら、古いとはみなさない
+      mkdirSync(join(root, "docs/templates"), { recursive: true });
+      writeFileSync(join(root, "docs/templates/spec.md"), old);
+      printed();
+      expect(pack(root, "--sync")).toBe(0);
+      expect(printed()).toContain("パックは作っていません");
+    });
+
     it("--sync の打ち間違い", () => {
       const { root } = setup({ spec: true });
       expect(pack(root, "--sync", "--spec", "無い")).toBe(1);

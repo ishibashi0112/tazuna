@@ -41,7 +41,7 @@ import { describeStaleFiles, type StaleFile, type StaleSpec } from "../core/spec
 import type { DocsConfig } from "./slnmixConfig.ts";
 import type { ParseDiagnostic } from "./types.ts";
 import { LEGACY_STATE_DIRECTORY, STATE_DIRECTORY, TOOL_NAME } from "../brand.ts";
-import { isLegacySpecLayout } from "../core/docs-check.ts";
+import { needsNewSpecLayout } from "../core/docs-check.ts";
 
 const MIGRATE_COMMAND = `${TOOL_NAME} migrate`;
 
@@ -575,6 +575,13 @@ export interface SyncTarget {
   files: readonly StaleFile[];
   /** 機械的な突き合わせで見つかった、確かめる所 (docs check の指摘) */
   findings: readonly string[];
+  /** 前の版のひな型の章立てで、今の章立てに書き直すか */
+  oldLayout: boolean;
+}
+
+/** 前の版 (0.42.0 まで) のひな型の章立てのままの仕様書 */
+export function oldLayoutSpecs(docs: DocsResolution): DocEntry[] {
+  return docs.spec.filter((s) => needsNewSpecLayout(s.content, docs.templates.spec.content));
 }
 
 /** 指摘を <task> に載せる数の上限 (仕様書ごと) */
@@ -586,8 +593,9 @@ export function syncDecision(targets: readonly SyncTarget[]): ModeDecision {
     "仕様書を今のコードに合わせる。コードは変えない(文書だけの changes.md を出す)。",
     "",
     "書き直す仕様書:",
-    ...targets.flatMap(({ spec, files, findings }) => [
+    ...targets.flatMap(({ spec, files, findings, oldLayout }) => [
       `- ${spec.relativePath}`,
+      ...(oldLayout ? ["  - 前の版のひな型の章立て。今回、今の章立てに書き直す"] : []),
       ...(files.length === 0 ? [] : [`  - この仕様書を書いた後に変わったファイル: ${describeStaleFiles(files, 20)}`]),
       ...(findings.length === 0
         ? []
@@ -602,7 +610,12 @@ export function syncDecision(targets: readonly SyncTarget[]): ModeDecision {
     "- 仕様書ごとに、「対象ファイル」の章のファイルと、上の変わったファイルをパックのコードで読み、仕様書の記述を 1 つずつ照らす。上に挙がっていない食い違い(条件の式の向きと境目の値・計算・処理の順番・DB に入れる値)も直す",
     "- 手順は「仕様書をコードから書く」に従う。今回は動作確認の結果を待たずに書いてよい。変わる章だけを replace で直し、更新履歴に 1 行足す",
     "- コードが不具合に見えるときも仕様書はコードのとおりに書き、「未実装・既知の制限」に挙げて、回答の最初に確かめる",
-    "- 照らした結果、直す記述が無い仕様書は、先頭の「最終更新」の行だけを今日の日付に直す(ツールはこれを「確かめた」印として記録する)",
+    ...(targets.some((t) => t.oldLayout)
+      ? [
+          '- 「前の版のひな型の章立て」とある仕様書は、replace ではなく <template kind="spec"> の章立てで全体を rewrite する。前の章の中身は、コードと合うものを今の章へ移し(合わないものはコードのとおりに直す)、業務ルール・場面の ID と例の番号は変えない。判断の理由・既知の制限・更新履歴は落とさずに引き継ぐ。コードから分からない章は「未確認」、当てはまらない章は「該当なし」と書く',
+        ]
+      : []),
+    "- 照らした結果、直す記述が無い仕様書(章立てを書き直すものを除く)は、先頭の「最終更新」の行だけを今日の日付に直す(ツールはこれを「確かめた」印として記録する)",
     "- CHANGES の概要に「照らしたファイル: 」の行を書き、上の変わったファイルのうち仕様書と照らしたものの名前をすべて挙げる(書かれていないファイルは、ツールがずれのまま残す)",
     "- 対象ファイルが増えた・名前が変わった・無くなったときは「対象ファイル」の章も直す",
     "- 引継ぎ書の続きや設計書のバッチは、今回は進めない",
@@ -657,12 +670,16 @@ const LEGACY_RULE_COMMENT = /(?:^|[^A-Za-z0-9])[RS]-\d+\s*[:：]\s*\S/m;
  */
 export function legacyDocNotes(docs: DocsResolution): string[] {
   const notes: string[] = [];
-  for (const spec of docs.spec) {
-    if (!isLegacySpecLayout(spec.content)) continue;
+  for (const spec of oldLayoutSpecs(docs)) {
     notes.push(
       `仕様書 ${spec.relativePath} は前の版 (0.42.0 まで) のひな型の章立てです。中身はそのまま今の振る舞いの説明として使ってください。この仕様書を書き直す回(動作確認が取れた回)に、<template kind="spec"> の章立てで rewrite してください(前の章の中身を今の章へ移し、業務ルール・場面の ID と例の番号は変えず、更新履歴は引き継ぐ)。`,
     );
   }
+  return [...notes, ...legacyRulesNotes(docs)];
+}
+
+function legacyRulesNotes(docs: DocsResolution): string[] {
+  const notes: string[] = [];
   if (docs.rules !== undefined && LEGACY_RULE_COMMENT.test(docs.rules.content)) {
     notes.push(
       `プロジェクトの決まり ${docs.rules.relativePath} に、前の版 (0.42.0 まで) の業務ルールのコメントの書き方(「' R-3: 理由」のように ID の後に中身)が残っているかもしれません。業務ルールを実装した所のコメントは今は ID だけ(' R-3)です(「仕様書をコードから書く」)。コメントはこちらに従い、決まりにその書き方があれば、次に文書を変える changes.md でその行を ID だけの書き方に直してください(CHANGES の概要に「決まりの変更: 」)。`,
@@ -679,7 +696,8 @@ export function legacyDocNotes(docs: DocsResolution): string[] {
 export function missingDocNotes(docs: DocsResolution, mode: ProcedureMode, decision?: Pick<ModeDecision, "syncSpecs">): string[] {
   if (mode === "plan") return [];
   // 仕様書を合わせるだけの回 (--sync) では、無い文書 (引継ぎ書・決まり) を作らせない
-  if (decision?.syncSpecs !== undefined) return legacyDocNotes(docs);
+  // 章立ての書き直しは <task> に書いてあるので、決まりの注記だけ
+  if (decision?.syncSpecs !== undefined) return legacyRulesNotes(docs);
   return [...missingDocNotesFor(docs, mode), ...legacyDocNotes(docs)];
 }
 

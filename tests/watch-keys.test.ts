@@ -197,7 +197,7 @@ describe("watchCommand の画面のコマンド", () => {
 
   async function start(
     dir: string,
-    seams: { pack?: (argv: string[]) => number; build?: (argv: string[]) => number; buildAvailable?: boolean; specSync?: () => { stale: string[] } | null },
+    seams: { pack?: (argv: string[]) => number; build?: (argv: string[]) => number; buildAvailable?: boolean; specSync?: () => { stale: string[]; oldLayout: string[] } | null },
   ): Promise<{ input: PassThrough; clipboard: string[]; stop: () => Promise<number> }> {
     const ac = new AbortController();
     const input = new PassThrough();
@@ -282,9 +282,10 @@ describe("watchCommand の画面のコマンド", () => {
     const { dir } = setup();
     const calls: string[][] = [];
     let stale = ["受注入力"];
+    let oldLayout = ["在庫"];
     const w = await start(dir, {
       buildAvailable: false,
-      specSync: () => ({ stale }),
+      specSync: () => ({ stale, oldLayout }),
       pack: (argv) => {
         calls.push(argv);
         return 0;
@@ -294,7 +295,10 @@ describe("watchCommand の画面のコマンド", () => {
     w.input.write("s\n");
     await waitFor(() => text().includes("✓ 仕様書を合わせるパックを作りました"), "synced");
     expect(calls).toEqual([[dir, "--root", dir, "--sync"]]);
+    expect(text()).toContain("前の版の章立ての仕様書: 在庫");
+    expect(text()).toContain("--sync): 受注入力、在庫");
     stale = [];
+    oldLayout = [];
     w.input.write("s\n");
     await waitFor(() => text().includes("変わったものはありません (パックは作っていません)"), "nothing");
     expect(calls).toHaveLength(1);

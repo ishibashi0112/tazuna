@@ -22,7 +22,7 @@ import {
 import { describeAutoTests, detectAutoTests } from "../pack/autoTests.ts";
 import { describeDbSchema, resolveDbSchema } from "../pack/dbChecks.ts";
 import { buildDesignerFileMatcher } from "../pack/designerFileFilter.ts";
-import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, resolveDocs, syncDecision, type DocsResolution, type SyncTarget } from "../pack/docs.ts";
+import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, oldLayoutSpecs, resolveDocs, syncDecision, type DocsResolution, type SyncTarget } from "../pack/docs.ts";
 import { crosscheckDocs, lookupStaleSpecs } from "./docs-check-run.ts";
 import { recordSeen, type SpecSyncState } from "./spec-sync.ts";
 import { describeStaleFiles } from "../core/spec-sync.ts";
@@ -112,7 +112,8 @@ export const PACK_USAGE = `使い方:
                         (kind: "generic"。拡張子を見て include / exclude を書く)
                         だけを作る(${INIT_COMMAND} に含まれる)
       --sync            仕様書をコードに合わせるだけのパックを作る(仕様書を書いた後にコードが
-                        変わった仕様書を選び、書き直しの依頼を <task> に入れる。コードは変えない)
+                        変わった仕様書と、0.42.0 までの章立ての仕様書を選び、書き直しの依頼を
+                        <task> に入れる。コードは変えない)
       --spec <名前|file>
                         --sync で書き直す仕様書を指定する(複数指定可。変わっていなくても対象にする)
       --plan <file>     implement モードで承認済みの方針を <plan> として同梱する
@@ -199,7 +200,7 @@ function collectSources(targetPath: string): RepomixSource[] {
 
 type SyncChoice = { kind: "targets"; targets: SyncTarget[] } | { kind: "nothing" | "error"; lines: string[] };
 
-/** --sync で書き直す仕様書を選ぶ (--spec があればそれ、無ければ書いた後にコードが変わったものすべて) */
+/** --sync で書き直す仕様書を選ぶ (--spec があればそれ、無ければ書いた後にコードが変わったものと、前の版の章立てのものすべて) */
 function chooseSyncTargets(rootDir: string, docs: DocsResolution, state: SpecSyncState, names: readonly string[] | undefined): SyncChoice {
   if (docs.spec.length === 0) {
     return {
@@ -207,7 +208,8 @@ function chooseSyncTargets(rootDir: string, docs: DocsResolution, state: SpecSyn
       lines: [`仕様書がまだありません(${docs.config.spec}/)。${PACK_COMMAND} で作ったパックを渡し、AI に画面・機能の名前を伝えて仕様書を書くよう頼んでください。`],
     };
   }
-  let specs = docs.spec.filter((s) => state.stale.some((stale) => stale.path === s.relativePath));
+  const oldLayout = new Set(oldLayoutSpecs(docs).map((s) => s.relativePath));
+  let specs = docs.spec.filter((s) => oldLayout.has(s.relativePath) || state.stale.some((stale) => stale.path === s.relativePath));
   if (names !== undefined) {
     const stem = (p: string): string => path.posix.basename(p.replace(/\\/g, "/")).replace(/\.md$/i, "").normalize("NFC").toLowerCase();
     const missing = names.filter((name) => !docs.spec.some((s) => stem(s.relativePath) === stem(name)));
@@ -240,6 +242,7 @@ function chooseSyncTargets(rootDir: string, docs: DocsResolution, state: SpecSyn
       spec,
       files: state.stale.find((s) => s.path === spec.relativePath)?.files ?? [],
       findings: issues.filter((i) => i.path === spec.relativePath).map((i) => (i.line === null ? i.message : `${i.line} 行目: ${i.message}`)),
+      oldLayout: oldLayout.has(spec.relativePath),
     })),
   };
 }
@@ -647,6 +650,11 @@ export function packCommand(argv: string[]): number {
     if (syncTargets === undefined && stale.length > 0) {
       err(`仕様書: 書いた後にコードが変わったもの ${stale.length} 件(${stale.map((s) => `${path.posix.basename(s.path)}: ${describeStaleFiles(s.files, 2)}`).join(" / ")})`);
       err(`  動作確認が取れた回に AI が書き直します。すぐ合わせるときは ${PACK_COMMAND} --sync`);
+    }
+    const oldLayout = syncTargets === undefined ? oldLayoutSpecs(docs) : [];
+    if (oldLayout.length > 0) {
+      err(`仕様書: 前の版の章立てのもの ${oldLayout.length} 件(${oldLayout.map((s) => path.posix.basename(s.relativePath)).join("、")})`);
+      err(`  次に書き直す回に今の章立てになります。まとめてそろえるときは ${PACK_COMMAND} --sync`);
     }
     docsTail = {
       docs,

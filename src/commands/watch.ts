@@ -297,7 +297,7 @@ export function describeWatchKeys(options: { build: boolean; verify?: boolean; s
     "画面で 1 文字打って Enter:",
     `  p  パックを作る (この端末で ${PACK_COMMAND} と打つのと同じ。貼るものをクリップボードへ。設計書が決まらなければ番号で選ぶ)`,
     ...(options.sync === true
-      ? [`  s  仕様書をコードに合わせるパックを作る (${PACK_COMMAND} --sync と同じ。仕様書を書いた後にコードが変わったものだけ)`]
+      ? [`  s  仕様書をコードに合わせるパックを作る (${PACK_COMMAND} --sync と同じ。書いた後にコードが変わったものと、前の版の章立てのもの)`]
       : []),
     "  c  前回のパックで貼るものを、もう一度クリップボードへ (別のものをコピーした後や、新しいチャットに貼り直すとき)",
     ...(options.build
@@ -543,11 +543,12 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     }
   };
 
-  // s: 仕様書をコードに合わせるパック (tazuna pack --sync)。変わったものが無ければ作らない
+  // s: 仕様書をコードに合わせるパック (tazuna pack --sync)。合わせるものが無ければ作らない
   const syncNow = async (): Promise<void> => {
     out("");
     const status = await syncStatus();
-    if (status === null || status.stale.length === 0) {
+    const targets = [...new Set([...(status?.stale ?? []), ...(status?.oldLayout ?? [])])];
+    if (status === null || targets.length === 0) {
       outEmphasis(
         status === null
           ? "– 仕様書がまだありません (動作確認が取れた回に AI が書きます)"
@@ -555,7 +556,7 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
       );
       return;
     }
-    out(`━━ ${clock(new Date())} 仕様書をコードに合わせるパックを作ります (${commandLabel(PACK_COMMAND)} --sync): ${status.stale.join("、")}`);
+    out(`━━ ${clock(new Date())} 仕様書をコードに合わせるパックを作ります (${commandLabel(PACK_COMMAND)} --sync): ${targets.join("、")}`);
     title("パック作成中");
     const code = await runTool(runPack, ["--sync"]);
     out("");
@@ -760,10 +761,14 @@ export async function watchCommand(argv: string[], options: WatchOptions = {}): 
     if (options.input !== undefined) {
       out("");
       for (const line of describeWatchKeys(await keyOptions())) out(line);
-      const stale = (await syncStatus())?.stale ?? [];
+      const { stale, oldLayout } = (await syncStatus()) ?? { stale: [], oldLayout: [] };
       if (stale.length > 0) {
         out("");
         out(`仕様書を書いた後にコードが変わったもの: ${stale.join("、")} (次の動作確認 OK の回に AI が書き直します。すぐ合わせるなら s Enter)`);
+      }
+      if (oldLayout.length > 0) {
+        out("");
+        out(`前の版の章立ての仕様書: ${oldLayout.join("、")} (次に書き直す回に今の章立てになります。まとめてそろえるなら s Enter)`);
       }
       listener = listenWatchInput(options.input, onInput);
     }
