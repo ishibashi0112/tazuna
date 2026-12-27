@@ -1,41 +1,39 @@
 /**
- * 文書の検査 (tazuna docs check) の純粋ロジック。
+ * 文書の検査の純粋ロジック。changes.md を当てた後に、その changes.md が書いた文書とコードを見て知らせる。
  *
- * docs/ の文書 (仕様書・引継ぎ書・プロジェクトの決まり・設計書) が、決めた中身を保ち、コードとテストにつながって
- * いるかを機械で確かめる。見るもの:
+ * docs/ の文書 (仕様書・作業メモ・プロジェクトの決まり) が、決めた中身を保ち、コードとテストにつながっているかを
+ * 機械で確かめる。見るもの:
  * - 必須の章: ひな型 (内蔵か docs/templates/<種類>.md) の `## ` の章があり、空でないか (「該当なし」は空でない)。
- *   仕様書・引継ぎ書・決まりだけ (設計書は議論の途中のメモなので見ない)
+ *   仕様書と決まりだけ (作業メモは途中のメモなので見ない)
  * - ひな型の残り: ひな型の記入指示 (HTML コメント)・記入例 (<画面名…>)・YYYY/MM/DD
- * - 大きさ: 本文用テキストに貼れる大きさ (約 12 万文字) の 4 分の 1 を超える文書 (済んだ設計書は見ない)
+ * - 大きさ: 本文用テキストに貼れる大きさ (約 12 万文字) の 4 分の 1 を超える文書
  * - 仕様書の ID: 業務ルール・場面 (R-n / S-n) ごとに、確かめるテストか「テスト」の章の確認の項目があるか
  *   (自動テストを使っているときだけ: 「テスト」の章のテストの列に書いてあるか、ID を指すテストのファイルがあるとき。verify.md と手動確認だけでは求めない)。
  *   テストが指す ID・「テスト」の章の ID が業務ルール・場面の表にあるか
  * - 対象ファイル (仕様書の §13): 書いたファイルがあるか
  * - コードのコメントが指す ID (業務ルールの ID のコメント「' R-3」。0.42.0 以前の「' R-3: …」も): 廃止の ID・どこにも無い ID
  *
- * 0.35〜0.42 の記録の段の検査 (設計書の ID が仕様書へ移ったか) は、開発の流れと一緒に 0.43.0 で外した
- * (仕様書はコードから書くため、設計書と仕様書を突き合わせない)。どれも知らせるだけ (warning)。
- * ファイル I/O はしない (読むのは commands/docs-check-run.ts)
+ * どれも知らせるだけ (warning)。ファイル I/O はしない (読むのは commands/docs-check-run.ts)
  */
 import type { CommentIdRef } from "./comment-check.ts";
 import { isRetiredRow, isSeparatorRow, isTableLine, readIdCell, splitTableRow } from "./id-table.ts";
 import type { IdReference } from "./id-refs.ts";
 
-export type CheckedDocKind = "design" | "spec" | "handoff" | "rules";
+export type CheckedDocKind = "spec" | "memo" | "rules";
 
 export interface CheckedDoc {
   kind: CheckedDocKind;
   /** ルート相対 (`/` 区切り) */
   path: string;
   content: string;
-  /** 済んだ設計書 (status=done。パックに入れないので大きさは見ない。ID は今もあるものとして読む) */
+  /** 済んだ設計書 (前の版の status=done。パックに入れないので大きさは見ない。ID は今もあるものとして読む) */
   closed?: boolean;
 }
 
 export interface DocsCheckInput {
   docs: readonly CheckedDoc[];
-  /** 種類ごとのひな型 (無い種類は章とひな型の残りを見ない。設計書は見ない) */
-  templates: Partial<Record<Exclude<CheckedDocKind, "design">, string>>;
+  /** 種類ごとのひな型 (無い種類は章とひな型の残りを見ない。作業メモは見ない) */
+  templates: Partial<Record<Exclude<CheckedDocKind, "memo">, string>>;
   /** テストのファイル・verify.md が指す ID */
   refs: readonly IdReference[];
   /** 対象ファイルに書いたパスがあるか (ルート相対) */
@@ -69,10 +67,8 @@ export type DocsIssueCode =
   | "value-unknown";
 
 export interface DocsIssue {
-  /** 今はどれも warning (知らせるだけ)。直すもの (error) は終了コード 1 にする */
-  severity: "error" | "warning";
   code: DocsIssueCode;
-  /** 直す文書 (無いときは設計書) */
+  /** 直す文書 (コメントの ID ならコードのファイル) */
   path: string;
   /** 1 から (分からなければ null) */
   line: number | null;
@@ -246,13 +242,6 @@ function templatePlaceholders(template: string): Set<string> {
 
 const lineList = (lines: readonly number[]): string => `${lines.slice(0, 3).join("・")} 行目${lines.length > 3 ? ` ほか ${lines.length - 3} か所` : ""}`;
 
-const DOC_LABELS: Readonly<Record<CheckedDocKind, string>> = {
-  design: "設計書",
-  spec: "仕様書",
-  handoff: "引継ぎ書",
-  rules: "プロジェクトの決まり",
-};
-
 /**
  * 0.42.0 までの仕様書のひな型 (v8 まで) にだけある章。0.43.0 のひな型 v9 で章立てを変えた
  * (画面構成・操作と処理の流れ・業務ルールと例・DB の読み書き・メッセージ一覧・判断の記録)
@@ -263,7 +252,7 @@ const LEGACY_SPEC_CHAPTERS = ["画面と操作", "機能一覧", "処理フロ�
 
 /**
  * 前の版 (0.42.0 まで) のひな型の章立ての仕様書か。前のひな型にだけある章が 2 つ以上あるもの。
- * 中身はそのまま使え、次に AI が仕様書を書き直す回に今の章立てへ移す (0.44.0)
+ * 中身はそのまま使え、次に AI が仕様書を直す回に今の章立てへ移す (0.44.0)
  */
 export function isLegacySpecLayout(content: string): boolean {
   const titles = new Set(chapters(scanLines(content)).map((c) => normalizeTitle(c.title)));
@@ -283,7 +272,7 @@ export function needsNewSpecLayout(content: string, template: string): boolean {
 
 /** 前の版のひな型の章立ての仕様書の知らせ (章が足りない・空の指摘の代わりに 1 つだけ) */
 export const LEGACY_SPEC_MESSAGE =
-  "前の版 (0.42.0 まで) のひな型の章立てです。中身はこのまま使え、次に動作確認が取れた回に AI が今の章立て (ひな型の 13 章) で書き直します (すぐ直すなら tazuna pack --sync)";
+  "前の版 (0.42.0 まで) のひな型の章立てです。中身はこのまま使え、次にこの仕様書を直す回に AI が今の章立て (ひな型の 13 章) で書き直します";
 
 /** 必須の章・ひな型の残り */
 function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
@@ -292,7 +281,7 @@ function structureIssues(doc: CheckedDoc, template: string): DocsIssue[] {
   const placeholders = templatePlaceholders(template);
   const shape: TemplateShape = { placeholders, lines: templateLines(template) };
   const warn = (code: DocsIssueCode, line: number | null, message: string): void => {
-    issues.push({ severity: "warning", code, path: doc.path, line, message });
+    issues.push({ code, path: doc.path, line, message });
   };
   const own = chapters(lines);
   // 前の版のひな型で書いた仕様書は、今のひな型の章が足りないのが当たり前なので、章の指摘を 1 つにまとめる
@@ -480,7 +469,7 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
   const issues: DocsIssue[] = [];
   const limit = input.sizeLimit ?? DOC_SIZE_LIMIT;
   const warn = (code: DocsIssueCode, path: string, line: number | null, message: string): void => {
-    issues.push({ severity: "warning", code, path, line, message });
+    issues.push({ code, path, line, message });
   };
 
   for (const doc of input.docs) {
@@ -492,7 +481,7 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
         `${doc.content.length.toLocaleString("en-US")} 文字あります (目安 ${limit.toLocaleString("en-US")} 文字。AI チャットの本文に貼れる大きさの 4 分の 1)。終わった話は消し (git に残ります)、仕様書は画面・機能ごとに分けてください`,
       );
     }
-    if (doc.kind === "design") continue;
+    if (doc.kind === "memo") continue;
     const template = input.templates[doc.kind];
     if (template === undefined) continue;
     issues.push(...structureIssues(doc, template));
@@ -500,15 +489,16 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
 
   // 仕様書の ID とテスト
   const specs = input.docs.filter((d) => d.kind === "spec").map((d) => readSpecIds(d.path, d.content));
-  const designs = input.docs.filter((d) => d.kind === "design").map((d) => readSpecIds(d.path, d.content));
+  // 作業メモ (前の版の設計書も) に書いた番号は、まだ仕様書に無くても「ある」とみなす
+  const memos = input.docs.filter((d) => d.kind === "memo").map((d) => readSpecIds(d.path, d.content));
   const specItems = new Map<string, { path: string; row: SpecRow }>();
   const specExamples = new Map<string, { path: string; row: SpecRow }>();
   for (const spec of specs) {
     for (const row of spec.items) if (!specItems.has(row.id)) specItems.set(row.id, { path: spec.path, row });
     for (const row of spec.examples) if (!specExamples.has(row.id)) specExamples.set(row.id, { path: spec.path, row });
   }
-  const designIds = new Set(designs.flatMap((d) => d.items.map((i) => i.id)));
-  const designExampleIds = new Set(designs.flatMap((d) => d.examples.map((e) => e.id)));
+  const memoIds = new Set(memos.flatMap((d) => d.items.map((i) => i.id)));
+  const memoExampleIds = new Set(memos.flatMap((d) => d.examples.map((e) => e.id)));
   const referenced = new Set(input.refs.map((r) => r.id));
   const testReferenced = new Set(input.refs.filter((r) => r.kind === "test").map((r) => r.id));
   for (const spec of specs) {
@@ -528,26 +518,26 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
       );
     }
     for (const t of spec.tests) {
-      if (t.example ? specExamples.has(t.id) || designExampleIds.has(t.id) : specItems.has(t.id) || designIds.has(t.id)) continue;
+      if (t.example ? specExamples.has(t.id) || memoExampleIds.has(t.id) : specItems.has(t.id) || memoIds.has(t.id)) continue;
       warn("spec-test-unknown", spec.path, t.line, `「テスト」の章の ${t.id} は、${t.example ? "例の表" : "業務ルール・場面の表"}にありません`);
     }
   }
   const unknownRefs = new Map<string, IdReference>();
   for (const ref of input.refs) {
-    if (specItems.has(ref.id) || designIds.has(ref.id)) continue;
+    if (specItems.has(ref.id) || memoIds.has(ref.id)) continue;
     const key = `${ref.path}\u0000${ref.id}`;
     if (!unknownRefs.has(key)) unknownRefs.set(key, ref);
   }
   for (const ref of unknownRefs.values()) {
-    warn("unknown-ref", ref.path, ref.line, `${ref.label} が指す ${ref.id} は、設計書にも仕様書にもありません`);
+    warn("unknown-ref", ref.path, ref.line, `${ref.label} が指す ${ref.id} は、仕様書にも作業メモにもありません`);
   }
 
   // コードのコメントが指す ID: 廃止の ID (どこかで廃止なら廃止) と、どこにも無い ID (ID だけのコメントか「R-3: 」で始まるコメントだけ。
   // 文の中の「S-1」は別の意味のことがあるため)
   const retiredIn = new Map<string, string>();
-  for (const doc of [...specs, ...designs]) for (const row of doc.items) if (row.retired && !retiredIn.has(row.id)) retiredIn.set(row.id, doc.path);
-  // ID を使っていないリポジトリ (設計書にも仕様書にも ID が無い) では見ない (別の決まりの「R-1」かもしれないため)
-  const usesIds = designIds.size > 0 || specItems.size > 0;
+  for (const doc of [...specs, ...memos]) for (const row of doc.items) if (row.retired && !retiredIn.has(row.id)) retiredIn.set(row.id, doc.path);
+  // ID を使っていないリポジトリ (仕様書にも作業メモにも ID が無い) では見ない (別の決まりの「R-1」かもしれないため)
+  const usesIds = memoIds.size > 0 || specItems.size > 0;
   for (const ref of usesIds ? (input.comments ?? []) : []) {
     const retired = retiredIn.get(ref.id);
     if (retired !== undefined) {
@@ -557,12 +547,12 @@ export function checkDocs(input: DocsCheckInput): DocsCheckResult {
         ref.line,
         `コメントが指す ${ref.id} は廃止です (${retired})。理由が今も当てはまるなら今の業務ルール・場面の ID に、当てはまらないならコメントとコードを直します`,
       );
-    } else if (ref.leading && !specItems.has(ref.id) && !designIds.has(ref.id)) {
+    } else if (ref.leading && !specItems.has(ref.id) && !memoIds.has(ref.id)) {
       warn(
         "comment-unknown",
         ref.path,
         ref.line,
-        `コメントが指す ${ref.id} は、設計書にも仕様書にもありません (番号の書き違いか、まだ書いていない業務ルール・場面)`,
+        `コメントが指す ${ref.id} は、仕様書にも作業メモにもありません (番号の書き違いか、まだ書いていない業務ルール・場面)`,
       );
     }
   }
@@ -585,19 +575,9 @@ export function describeDocsIssues(issues: readonly DocsIssue[]): string[] {
   const lines: string[] = [];
   for (const [path, list] of byPath) {
     lines.push(path);
-    for (const issue of [...list].sort((a, b) => (a.severity === b.severity ? (a.line ?? 0) - (b.line ?? 0) : a.severity === "error" ? -1 : 1))) {
-      lines.push(`  ${issue.severity === "error" ? "✗" : "!"} ${issue.line === null ? "" : `${issue.line} 行目: `}${issue.message}`);
+    for (const issue of [...list].sort((a, b) => (a.line ?? 0) - (b.line ?? 0))) {
+      lines.push(`  ! ${issue.line === null ? "" : `${issue.line} 行目: `}${issue.message}`);
     }
   }
   return lines;
 }
-
-/** 件数の 1 行 */
-export function describeDocsCounts(issues: readonly DocsIssue[]): string {
-  const errors = issues.filter((i) => i.severity === "error").length;
-  const warnings = issues.length - errors;
-  if (issues.length === 0) return "指摘はありません";
-  return [errors > 0 ? `直すもの ${errors} 件` : "", warnings > 0 ? `確かめるもの ${warnings} 件` : ""].filter((s) => s !== "").join("、");
-}
-
-export { DOC_LABELS as CHECKED_DOC_LABELS };

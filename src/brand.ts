@@ -16,22 +16,10 @@ export const FORMER_TOOL_NAME = "petari";
 
 /** パックを作るコマンド (利用者への案内に使う) */
 export const PACK_COMMAND = `${TOOL_NAME} pack`;
-/** ビルドしてエラーを渡すコマンド */
-export const BUILD_COMMAND = `${TOOL_NAME} build`;
 /** 初回セットアップのコマンド */
 export const INIT_COMMAND = `${TOOL_NAME} init`;
-/** 0.42.0 までの開発の流れ (段と承認) のコマンド。0.43.0 で無くした (打つと案内だけ出す。cli.ts) */
-export const FLOW_COMMAND = `${TOOL_NAME} flow`;
-/** 文書の検査のコマンド */
-export const DOCS_COMMAND = `${TOOL_NAME} docs`;
-
-/**
- * 組んで使う DB の記録・照合の道具 (npm の @tazuna/db。旧名 ashiato、0.4.0 で改名)。手順文がチャットに示すコマンドと、
- * パックの git の一覧から黙って除く状態ディレクトリに使う
- */
+/** テーブル定義 (docs/db/schema.md) を書き出す DB の道具 (npm の @tazuna/db。旧名 ashiato、0.4.0 で改名) */
 export const DB_COMMAND = `${TOOL_NAME}-db`;
-/** DB の道具のパッケージ名 */
-export const DB_PACKAGE = `@${TOOL_NAME}/db`;
 /** DB の道具の旧名 (ashiato 0.3.0 まで) */
 export const FORMER_DB_TOOL_NAME = "ashiato";
 /**

@@ -49,6 +49,7 @@ function makeResult(items: ProjectItem[]): VbprojParseResult {
     projectDir: "/tmp/proj",
     projectStyle: "legacy",
     defaultCompileGlobExpanded: false,
+    projectReferences: [],
     items,
     diagnostics: [],
   };

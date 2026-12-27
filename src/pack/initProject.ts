@@ -2,9 +2,10 @@
  * tazuna init: 初回セットアップを 1 コマンドにまとめる(旧 slnmix init + petari init。設計書 §20・§25)。
  *
  * 1. 構成: 設定ファイル(tazuna.config.json。旧名 slnmix.config.json も)があればそのまま使う。なければ
- *    - 直下に .sln / .vbproj / .csproj があれば設定を作らない(従来どおり自動検出)
- *    - 直下に無く、1 段下のフォルダに .sln が 1 つだけあれば target で指す設定を作る
- *    - どちらも無ければ --init-config と同じ generic 構成を作る
+ *    - 直下に .sln / .slnx / .vbproj / .csproj があれば設定を作らない(自動検出)
+ *    - 直下に無く、下のフォルダにソリューションが 1 つだけあれば target で指す設定を作る
+ *    - ソリューションが無く、下のフォルダに .vbproj / .csproj があれば設定を作らない(パックのたびに見つけたものすべて)
+ *    - どれも無ければ --init-config と同じ generic 構成を作る
  * 2. docs/ 連携(--init-docs と同じ)
  * 3. .gitignore に生成物(repomix-output.xml / repomix-output.prompt.md)と .tazuna/ を追記
  * 4. .tazuna/config.json(PC ごとの設定。雛形。旧版の .petari/ だけがあれば .petari/ のものを使う)
@@ -15,8 +16,8 @@
  * ルートはパック・適用と同じ決め方(rootResolver.ts)で呼び出し側が決める。--root でリポジトリの
  * 途中を指したときは、設定ファイルがある場所に限る(無いとパックと適用のルートがずれるため)。
  *
- * 1 段下の .sln を探すのは init だけの例外(パックの対象は決めず、見つけた .sln を
- * 設定に書いて利用者に見える形にする)。
+ * 下のフォルダのソリューションはパックも自動で見つけるが、init は target に書いて利用者に見える形にする
+ * (あとでソリューションが増えても、対象が変わったり決まらなくなったりしない)。
  *
  * ファイルシステムは deps 注入(単体テスト可能)。
  */
@@ -33,7 +34,7 @@ import {
 } from "./initConfig.ts";
 import { PACK_OVERHEAD_CHARS, PASTE_LIMIT_CHARS } from "./handoff.ts";
 import { initDocs, type InitDocsDeps } from "./initDocs.ts";
-import { BUILD_COMMAND, PACK_COMMAND, TOOL_NAME, stateDirectoryName } from "../brand.ts";
+import { PACK_COMMAND, TOOL_NAME, stateDirectoryName } from "../brand.ts";
 import { CONFIG_TEMPLATE } from "../infra/config.ts";
 import { describeInstruction, resolveInstructionFile } from "./instructionFile.ts";
 import {
@@ -44,11 +45,14 @@ import {
   loadSlnmixConfig,
   readConfigFile,
 } from "./slnmixConfig.ts";
+import { SOLUTION_FILE, TARGET_FILE, TARGET_FILES_LABEL } from "./projectLanguage.ts";
 import { resolveTarget } from "./targetResolver.ts";
 
 export interface InitProjectDeps extends InitDocsDeps, InitConfigDeps {
   /** ディレクトリ直下のサブディレクトリ名一覧(取得できなければ undefined) */
   listDirectoryNames(absolutePath: string): string[] | undefined;
+  /** 下のフォルダも含めたソリューション・プロジェクトファイル(相対パス。`/` 区切り) */
+  findTargetFiles?(directory: string): string[];
   /** 既存ファイルの末尾に追記する(.gitignore の既存部分のバイト列を変えないため) */
   appendTextFile(absolutePath: string, content: string): void;
   log(line: string): void;
@@ -65,11 +69,6 @@ export const GENERATED_OUTPUTS: readonly string[] = [
   "repomix-output.xml",
   "repomix-output.prompt.md",
 ];
-
-/** 1 段下の .sln を探すときに見ないフォルダ(ドットで始まるものも見ない) */
-const SKIPPED_SUBDIRECTORIES = new Set(["node_modules", "bin", "obj", "packages"]);
-
-const TARGET_EXTENSION = /\.(sln|vbproj|csproj)$/i;
 
 /** .git のある最も近い祖先(自身を含む)。無ければ undefined */
 export function findRepositoryRoot(
@@ -108,18 +107,16 @@ export function planGitignoreAppend(
   return { append: lead + added.map((line) => line + eol).join(""), added };
 }
 
-function findSolutionsOneLevelDown(rootDir: string, deps: InitProjectDeps): string[] {
-  const found: string[] = [];
-  const subdirectories = (deps.listDirectoryNames(rootDir) ?? [])
-    .filter((name) => !name.startsWith(".") && !SKIPPED_SUBDIRECTORIES.has(name.toLowerCase()))
-    .sort((a, b) => a.localeCompare(b));
-  for (const name of subdirectories) {
-    const files = deps.listFileNames(path.join(rootDir, name)) ?? [];
-    for (const file of files.filter((f) => /\.sln$/i.test(f)).sort((a, b) => a.localeCompare(b))) {
-      found.push(`${name}/${file}`);
-    }
-  }
-  return found;
+/** 直下と下のフォルダのソリューション・プロジェクトファイル */
+function findAllTargets(rootDir: string, deps: InitProjectDeps): string[] {
+  const direct = (deps.listFileNames(rootDir) ?? []).filter((name) => TARGET_FILE.test(name));
+  return direct.length > 0 ? direct : (deps.findTargetFiles?.(rootDir) ?? []);
+}
+
+/** 「プロジェクト 3 件(server/Api/Api.csproj・… )」 */
+function describeProjects(rootDir: string, paths: readonly string[]): string {
+  const shown = paths.slice(0, 3).map((p) => toRelative(rootDir, p));
+  return `プロジェクト ${paths.length} 件(${shown.join("・")}${paths.length > 3 ? " ほか" : ""})`;
 }
 
 type LayoutStep =
@@ -167,58 +164,54 @@ function setUpLayout(rootDir: string, deps: InitProjectDeps): LayoutStep {
         ],
       };
     }
-    const hasDirectTarget = (deps.listFileNames(rootDir) ?? []).some((name) => TARGET_EXTENSION.test(name));
-    if (config.target === undefined && !hasDirectTarget) {
+    if (resolution.kind === "projects") {
+      return {
+        kind: "ok",
+        layout: "solution",
+        lines: [`1. 構成: ${describeProjects(rootDir, resolution.paths)}(既存の ${configName}。変更なし)`],
+      };
+    }
+    if (config.target === undefined && findAllTargets(rootDir, deps).length === 0) {
       return {
         kind: "error",
         message: [
-          `${configName} はありますが、対象が決まりません(直下に .sln / .vbproj / .csproj が無く、target も kind: "generic" もありません)。`,
-          `.sln がサブフォルダにあれば "target": "<フォルダ>/<名前>.sln" を、.sln の無いプロジェクトなら "kind": "generic" と extraRoots を書いてから、もう一度実行してください。`,
+          `${configName} はありますが、対象が決まりません(${TARGET_FILES_LABEL} が見つからず、target も kind: "generic" もありません)。`,
+          `VB.NET / C# のプロジェクトなら "target": "<フォルダ>/<名前>.sln" を、それ以外なら "kind": "generic" を書いてから、もう一度実行してください。`,
         ].join("\n"),
       };
     }
     return { kind: "error", message: resolution.message };
   }
 
-  const names = deps.listFileNames(rootDir) ?? [];
-  if (names.some((name) => TARGET_EXTENSION.test(name))) {
+  if (findAllTargets(rootDir, deps).length > 0) {
     const resolution = resolveTarget(undefined, rootDir, deps);
-    if (resolution.kind === "file") {
+    if (resolution.kind === "projects") {
       return {
         kind: "ok",
         layout: "solution",
-        lines: [`1. 構成: ${path.basename(resolution.path)}(直下を自動検出。設定は不要)`],
+        lines: [`1. 構成: ${describeProjects(rootDir, resolution.paths)}(ソリューションが無いため、見つけたものすべて。設定は不要)`],
+      };
+    }
+    if (resolution.kind === "file") {
+      const target = toRelative(rootDir, resolution.path);
+      // 直下のものと、下のフォルダに 1 つだけあるプロジェクトファイルは、パックのたびに自動で見つかる
+      if (!target.includes("/") || !SOLUTION_FILE.test(target)) {
+        return { kind: "ok", layout: "solution", lines: [`1. 構成: ${target}(自動検出。設定は不要)`] };
+      }
+      // ソリューションが下のフォルダにある構成(例: dotnet/App.sln)。target で指せばルートはここ(= tazuna のルート)のまま
+      deps.writeTextFile(configPath, `${JSON.stringify({ target }, null, 2)}\n`);
+      return {
+        kind: "ok",
+        layout: "solution",
+        lines: [`1. 構成: ${target}(下のフォルダで見つけたソリューションを ${configName} の target に書きました)`],
       };
     }
     return {
       kind: "error",
       message:
         resolution.kind === "error"
-          ? `${resolution.message}\n${configName} に "target": "<対象>.sln" を書いてから、もう一度実行してください。`
+          ? `${resolution.message}\n対象を決めて ${configName} に { "target": "<フォルダ>/<名前>.sln" } の形で書いてから、もう一度実行してください。`
           : "対象を決められません。",
-    };
-  }
-
-  // .sln がサブフォルダにある構成(例: dotnet/App.sln)。target で指せばルートは
-  // ここ(= tazuna のルート)のまま
-  const solutions = findSolutionsOneLevelDown(rootDir, deps);
-  if (solutions.length === 1) {
-    const target = solutions[0];
-    deps.writeTextFile(configPath, `${JSON.stringify({ target }, null, 2)}\n`);
-    return {
-      kind: "ok",
-      layout: "solution",
-      lines: [`1. 構成: ${target}(1 段下で見つけた .sln を ${configName} の target に書きました)`],
-    };
-  }
-  if (solutions.length > 1) {
-    return {
-      kind: "error",
-      message: [
-        `1 段下のフォルダに .sln が複数あります。対象を決めて、次のような ${configName} を作ってから、もう一度実行してください:`,
-        ...solutions.map((solution) => `  - ${solution}`),
-        JSON.stringify({ target: solutions[0] }, null, 2),
-      ].join("\n"),
     };
   }
 
@@ -228,8 +221,8 @@ function setUpLayout(rootDir: string, deps: InitProjectDeps): LayoutStep {
     return {
       kind: "error",
       message: [
-        `.sln / .vbproj / .csproj が直下にも 1 段下のフォルダにもありません。VB.NET / C# のプロジェクトなら ${configName} に "target": "<フォルダ>/<名前>.sln" を書いてから、もう一度実行してください。`,
-        `.sln の無いプロジェクトの場合: ${result.message}`,
+        `${TARGET_FILES_LABEL} が見つかりません。VB.NET / C# のプロジェクトなら ${configName} に "target": "<フォルダ>/<名前>.sln" を書いてから、もう一度実行してください。`,
+        `それ以外のプロジェクトの場合: ${result.message}`,
       ].join("\n"),
     };
   }
@@ -238,19 +231,16 @@ function setUpLayout(rootDir: string, deps: InitProjectDeps): LayoutStep {
   }
   const heading =
     result.roots.length > 0
-      ? `1. 構成: generic(.sln / .vbproj / .csproj が無いため ${configName} を作りました)`
+      ? `1. 構成: generic(${TARGET_FILES_LABEL} が無いため ${configName} を作りました)`
       : result.plan === undefined
-        ? `1. 構成: generic(.sln / .vbproj / .csproj が無いため、git が管理しているファイルを対象にする ${configName} を作りました)`
-        : `1. 構成: generic(.sln / .vbproj / .csproj が無いため、git が管理しているファイルの拡張子を見て ${configName} を作りました)`;
+        ? `1. 構成: generic(${TARGET_FILES_LABEL} が無いため、git が管理しているファイルを対象にする ${configName} を作りました)`
+        : `1. 構成: generic(${TARGET_FILES_LABEL} が無いため、git が管理しているファイルの拡張子を見て ${configName} を作りました)`;
   return {
     kind: "ok",
     layout: "generic",
     lines: [
       heading,
       ...describeCreatedGenericConfig(result, configName).map((line) => `   ${line}`),
-      `   VB.NET / C# のプロジェクトで .sln が 2 段以上深い場合は見つけられません。kind${
-        result.roots.length === 0 ? "" : " と extraRoots"
-      }${result.plan === undefined ? "" : "・include・exclude"} の代わりに "target": "<パス>/<名前>.sln" を書いてください`,
     ],
   };
 }
@@ -316,7 +306,7 @@ export function initProject(rootDir: string, deps: InitProjectDeps): InitProject
       [
         `ここはリポジトリの直下ではありません(リポジトリ: ${repositoryRoot})。`,
         `${TOOL_NAME} はリポジトリ直下(または設定ファイルの場所)を基準にパックを作り、変更を当てます。リポジトリ直下で npx ${TOOL_NAME} init を実行してください`,
-        `(.sln がサブフォルダにあれば、init が ${CONFIG_FILE_NAME} の target に書きます)。`,
+        `(.sln がサブフォルダにあっても、init が見つけます)。`,
       ].join("\n"),
     );
   }
@@ -379,13 +369,11 @@ export function initProject(rootDir: string, deps: InitProjectDeps): InitProject
 
   const command = (text: string): string => `  ${`npx ${text}`.padEnd(19)}`;
   deps.log("");
-  deps.log("セットアップ完了。以後は次の 2 つだけです:");
-  deps.log(`${command(PACK_COMMAND)}Copilot Chat に貼るものをクリップボードに入れる(本文に貼って送信)`);
-  deps.log(`${command(`${TOOL_NAME} watch`)}別の端末で起動したままにすると、ダウンロードした changes.md を自動で適用`);
-  deps.log(`${" ".repeat(21)}(起動しないときは、ダウンロードのたびに npx ${TOOL_NAME})`);
-  if (layout.layout === "solution") {
-    deps.log(`  ビルドは npx ${BUILD_COMMAND} で。失敗するとエラーと周辺のコードがクリップボードに入ります`);
-  }
+  deps.log("セットアップ完了。以後は次の 1 つを起動しておくだけです:");
+  deps.log(`${command(`${TOOL_NAME} watch`)}p を打って Enter でパックを作り、貼るものをクリップボードに入れる`);
+  deps.log(`${" ".repeat(21)}→ Copilot Chat に貼り、やりたいことを書いて送信`);
+  deps.log(`${" ".repeat(21)}→ 返ってきた changes.md をダウンロードすると自動で適用(仕様書も一緒に直ります)`);
+  deps.log(`  起動しないときは、npx ${PACK_COMMAND} でパックを作り、ダウンロードのたびに npx ${TOOL_NAME} で適用します。`);
   deps.log(
     `${configFileNameIn(rootDir, deps.isFile)}・docs/ は git にコミットしてください(${stateDirectory}/ は PC ごとの設定と適用の履歴なのでコミットしません)。`,
   );

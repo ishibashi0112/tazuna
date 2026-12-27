@@ -6,7 +6,7 @@
 
 import { suite, test } from "vitest";
 import * as assert from "node:assert";
-import { maskCredentials, maskLinesForDisplay, maskedValuesForDisplay } from "../../src/core/mask.ts";
+import { maskCredentials, maskLinesForDisplay } from "../../src/core/mask.ts";
 
 const VB = { vbSource: true };
 const GENERIC = { vbSource: false };
@@ -1352,14 +1352,6 @@ suite("credentialMasker: maskLinesForDisplay(行の位置を保つ抜粋用)", (
     const shown = maskLinesForDisplay(lines, { path: "a.txt", strict: false });
     assert.strictEqual(shown.length, lines.length);
     assert.strictEqual(shown[149999], "password=[MASKED]");
-  });
-
-  test("maskedValuesForDisplay は抜粋で伏せる元の値を返す", () => {
-    const lines = ['Dim pwd As String = "s3cret"', "x = 1", "pwd = Hunter2Secret"];
-    const values = maskedValuesForDisplay(lines, { path: "a.vb" });
-    assert.ok(values !== null);
-    assert.ok(values.includes("s3cret"), JSON.stringify(values));
-    assert.ok(values.includes("Hunter2Secret"), JSON.stringify(values));
   });
 
   test("strict のときは厳格でない伏せ方の範囲も伏せる", () => {

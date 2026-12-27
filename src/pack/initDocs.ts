@@ -1,15 +1,12 @@
 /**
- * slnmix --init-docs: docs/ 連携の一回きりのセットアップ(フェーズ 6)。
+ * docs/ 連携の一回きりのセットアップ(tazuna init に含まれる。pack --init-docs で単独でも)。
  *
- * - docs/design/ と docs/spec/ を作る(空)
+ * - 仕様書のディレクトリ(docs/spec/)を作る(空)
  * - docs/README.md(文書の役割と日常の流れ)を書く
- * - slnmix.config.json に "docs" 設定を追記する(既存キーは保持。docs が既に
+ * - 設定ファイルに "docs" を追記する(既存キーは保持。docs が既に
  *   あれば変えない。壊れた JSON は上書きせずエラー)
  *
- * 引継ぎ書・設計書・仕様書のファイル自体は作らない(AI が changes.md の create で
- * 出し、tazuna が親ディレクトリごと作る。空の引継ぎ書を置くと「続きから」と
- * 誤判定するため)。設計書 §17 の「slnmix init は作らない」は必須セットアップを
- * tazuna init 一回に保つための決定で、任意機能の本コマンドはそれと矛盾しない。
+ * 仕様書・作業メモ・決まりのファイル自体は作らない(AI が changes.md の create で出し、適用が親ディレクトリごと作る)。
  *
  * ファイルシステムは deps 注入(単体テスト可能)。
  */
@@ -78,30 +75,23 @@ export function initDocs(rootDir: string, deps: InitDocsDeps): InitDocsResult {
     );
   }
 
-  // 2. ディレクトリ(既存の設定があればその配置に従う)
-  const docsConfig = isRecord(parsed["docs"])
-    ? {
-        design: typeof parsed["docs"]["design"] === "string" ? parsed["docs"]["design"] : DEFAULT_DOCS_CONFIG.design,
-        spec: typeof parsed["docs"]["spec"] === "string" ? parsed["docs"]["spec"] : DEFAULT_DOCS_CONFIG.spec,
-      }
-    : { design: DEFAULT_DOCS_CONFIG.design, spec: DEFAULT_DOCS_CONFIG.spec };
-  for (const dir of [docsConfig.design, docsConfig.spec]) {
-    const normalized = dir.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (deps.exists(abs(normalized))) {
-      result.kept.push(`${normalized}/`);
-    } else {
-      deps.makeDirectory(abs(normalized));
-      result.created.push(`${normalized}/`);
-    }
+  // 2. 仕様書のディレクトリ(既存の設定があればその配置に従う)
+  const configured = isRecord(parsed["docs"]) ? parsed["docs"]["spec"] : undefined;
+  const specDir = (typeof configured === "string" ? configured : DEFAULT_DOCS_CONFIG.spec).replace(/\\/g, "/").replace(/\/+$/, "");
+  if (deps.exists(abs(specDir))) {
+    result.kept.push(`${specDir}/`);
+  } else {
+    deps.makeDirectory(abs(specDir));
+    result.created.push(`${specDir}/`);
   }
 
-  // 3. docs/README.md(設計書ディレクトリの親に置く)
-  const docsRoot = path.posix.dirname(docsConfig.design.replace(/\\/g, "/"));
+  // 3. docs/README.md(仕様書のディレクトリの親に置く)
+  const docsRoot = path.posix.dirname(specDir);
   const readmeRelative = docsRoot === "." ? "README.md" : `${docsRoot}/README.md`;
   if (deps.exists(abs(readmeRelative))) {
     result.kept.push(readmeRelative);
   } else {
-    // 親ディレクトリは設計書ディレクトリの作成(再帰)で存在している
+    // 親ディレクトリは仕様書のディレクトリの作成(再帰)で存在している
     deps.writeTextFile(abs(readmeRelative), DOCS_README);
     result.created.push(readmeRelative);
   }

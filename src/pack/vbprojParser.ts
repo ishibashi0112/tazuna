@@ -478,6 +478,56 @@ function describeReference(tag: string, entry: unknown): string | undefined {
   return `${include}(COM)`;
 }
 
+/** Directory.Build.props / Directory.Packages.props から読む値(1 ファイル分) */
+export interface SharedProps {
+  environment: ProjectEnvironment;
+  /** NuGet の版の一元管理(<PackageVersion>)。キーは小文字のパッケージ名 */
+  packageVersions: Map<string, string>;
+  /** 上のフォルダの同じ名前のファイルを <Import> しているか */
+  importsParent: boolean;
+}
+
+/** Directory.Build.props などの共通の設定を読む。XML・<Project> として読めなければ undefined */
+export function parseSharedProps(xmlContent: string, fileName: string, language: ProjectLanguage): SharedProps | undefined {
+  const read = parseXml(xmlContent.replace(/^\uFEFF/, ""));
+  const project = read.ok ? read.document["Project"] : undefined;
+  if (!isRecord(project)) {
+    return undefined;
+  }
+  const packageVersions = new Map<string, string>();
+  for (const group of toArray(project["ItemGroup"])) {
+    for (const entry of isRecord(group) ? toArray(group["PackageVersion"]) : []) {
+      const name = isRecord(entry) ? asString(entry["@_Include"])?.trim() : undefined;
+      const version = isRecord(entry) ? childOrAttribute(entry, "Version") : undefined;
+      if (name !== undefined && name !== "" && version !== undefined) {
+        packageVersions.set(name.toLowerCase(), version);
+      }
+    }
+  }
+  return {
+    environment: readEnvironment(project, language),
+    packageVersions,
+    importsParent: toArray(project["Import"]).some(
+      (entry) => isRecord(entry) && asString(entry["@_Project"])?.toLowerCase().includes(fileName.toLowerCase()) === true,
+    ),
+  };
+}
+
+/** ProjectReference の参照先(MSBuild 式・ワイルドカードを含むもの、VB / C# 以外は除く)の絶対パス */
+function readProjectReferences(project: Record<string, unknown>, projectDir: string): string[] {
+  const found: string[] = [];
+  for (const group of toArray(project["ItemGroup"])) {
+    for (const entry of isRecord(group) ? toArray(group["ProjectReference"]) : []) {
+      const include = isRecord(entry) ? asString(entry["@_Include"])?.trim() : undefined;
+      if (include === undefined || MSBUILD_EXPRESSION.test(include) || WILDCARD.test(include) || projectLanguageOf(include) === undefined) {
+        continue;
+      }
+      found.push(resolveWindowsPath(include, projectDir));
+    }
+  }
+  return found;
+}
+
 /**
  * ビルド環境を読む(手順文 v10 の <environment>)。言語の版・Option・参照など、AI が使える構文と API を
  * 決めるのに要る値だけ。Condition は評価せず、値が分かれていれば出現順にすべて残す
@@ -719,6 +769,7 @@ export function parseVbproj(
     projectStyle: "legacy",
     defaultCompileGlobExpanded: false,
     items,
+    projectReferences: [],
     diagnostics,
   };
 
@@ -749,6 +800,7 @@ export function parseVbproj(
   }
 
   result.environment = readEnvironment(project, language);
+  result.projectReferences = readProjectReferences(project, projectDir);
 
   const toolsVersion = asString(project["@_ToolsVersion"]);
   if (toolsVersion !== undefined) {

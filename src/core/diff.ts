@@ -1,5 +1,5 @@
 /**
- * 行単位の diff (§4.3 閲覧用の差分レポート用)。
+ * 行単位の diff (適用の結果の増減の行数と、足した・変えた行の検査に使う)。
  *
  * 不変条件: どんな入力でも「ops を a に適用すると b が完全再現される」。
  * Myers の探索を maxD で打ち切った場合は中間部を全削除+全挿入として返す
@@ -133,85 +133,4 @@ function diffMiddle(a: readonly string[], b: readonly string[], maxD: number): D
     y--;
   }
   return rev.reverse();
-}
-
-/** 文字単位の変更範囲 (コードポイント index、[start, end)) */
-export interface CharRange {
-  start: number;
-  end: number;
-}
-
-/**
- * change ペア行の文字単位ハイライト範囲を両側分返す (表示専用)。
- * 長い行や乖離が大きい行は行全体の範囲にフォールバックする (品質のみ低下)。
- */
-export function intralineRanges(a: string, b: string): { left: CharRange[]; right: CharRange[] } {
-  const A = Array.from(a);
-  const B = Array.from(b);
-  if (A.length > 1000 || B.length > 1000) {
-    return {
-      left: A.length > 0 ? [{ start: 0, end: A.length }] : [],
-      right: B.length > 0 ? [{ start: 0, end: B.length }] : [],
-    };
-  }
-  const push = (arr: CharRange[], i: number): void => {
-    const last = arr[arr.length - 1];
-    if (last !== undefined && last.end === i) last.end = i + 1;
-    else arr.push({ start: i, end: i + 1 });
-  };
-  const left: CharRange[] = [];
-  const right: CharRange[] = [];
-  for (const op of diffLines(A, B, 500)) {
-    if (op.kind === "del") push(left, op.a);
-    else if (op.kind === "ins") push(right, op.b);
-  }
-  return { left, right };
-}
-
-/** side-by-side 表示の 1 行。no は 1-based 行番号 */
-export interface DiffRow {
-  kind: "same" | "del" | "ins" | "change";
-  left: { no: number; text: string } | null;
-  right: { no: number; text: string } | null;
-}
-
-/** ops を side-by-side 表示用の行に変換する (連続する del/ins は左右にペアで並べる) */
-export function toSideBySideRows(
-  a: readonly string[],
-  b: readonly string[],
-  ops: readonly DiffOp[],
-): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let i = 0;
-  while (i < ops.length) {
-    const op = ops[i] as DiffOp;
-    if (op.kind === "same") {
-      rows.push({
-        kind: "same",
-        left: { no: op.a + 1, text: a[op.a] as string },
-        right: { no: op.b + 1, text: b[op.b] as string },
-      });
-      i++;
-      continue;
-    }
-    const dels: number[] = [];
-    const inss: number[] = [];
-    while (i < ops.length && (ops[i] as DiffOp).kind !== "same") {
-      const o = ops[i] as DiffOp;
-      if (o.kind === "del") dels.push(o.a);
-      else if (o.kind === "ins") inss.push(o.b);
-      i++;
-    }
-    const len = Math.max(dels.length, inss.length);
-    for (let r = 0; r < len; r++) {
-      const ai = dels[r];
-      const bi = inss[r];
-      rows.push({
-        kind: ai !== undefined && bi !== undefined ? "change" : ai !== undefined ? "del" : "ins",
-        left: ai !== undefined ? { no: ai + 1, text: a[ai] as string } : null,
-        right: bi !== undefined ? { no: bi + 1, text: b[bi] as string } : null,
-      });
-    }
-  }
-  return rows;
 }

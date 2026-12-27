@@ -224,6 +224,7 @@ const CONFIG_EXTENSIONS: ReadonlySet<string> = new Set([
   "mk",
   "mak",
   "sln",
+  "slnx",
   "csproj",
   "vbproj",
   "fsproj",

@@ -1,5 +1,5 @@
 /**
- * pack / build / init が共有するファイル I/O と、入力(.sln / .vbproj / .csproj / generic 構成)とルートの決め方。
+ * pack / init が共有するファイル I/O と、入力(.sln / .slnx / .vbproj / .csproj / generic 構成)とルートの決め方。
  * src/pack/ の解析コアは deps 注入で I/O を持たないため、実際のファイルシステムをここでつなぐ。
  */
 import * as fs from "node:fs";
@@ -12,7 +12,9 @@ import type { PlannerFile } from "../pack/includePlanner.ts";
 import { GitignoreEvaluator } from "../pack/services/gitignoreService.ts";
 import { configFileNameIn, loadSlnmixConfig, readConfigFile, describeConfigConflict } from "../pack/slnmixConfig.ts";
 import { describeRootReason, resolveRoot } from "../pack/rootResolver.ts";
-import { resolveTarget } from "../pack/targetResolver.ts";
+import { resolveTarget, type TargetResolution } from "../pack/targetResolver.ts";
+import { PROJECT_FILE, TARGET_FILE, TARGET_FILES_LABEL } from "../pack/projectLanguage.ts";
+import { isNugetPackagesPath } from "../pack/outerFiles.ts";
 import type { ParseDiagnostic } from "../pack/types.ts";
 import { listGitFiles } from "../infra/git.ts";
 import { err } from "../infra/term.ts";
@@ -114,6 +116,47 @@ export function listPackableGitFiles(rootDir: string, ownOutputs: readonly strin
     relativePath: file.relativePath,
     size: fileSizeOf(file.absolutePath) ?? 0,
   }));
+}
+
+/** この名前のフォルダにあるソリューション・プロジェクトは、見本・テスト用のデータ・取り込んだコードとみなして探さない */
+const SAMPLE_DIRECTORY = /^(?:fixtures?|__fixtures__|test-?fixtures?|test-?data|samples?|examples?|vendor|third[_-]?party|node_modules|bin|obj)$/i;
+
+/** git の外で下のフォルダを探す深さ(大きなフォルダで長く走らないように) */
+const TARGET_SEARCH_DEPTH = 4;
+
+/**
+ * directory の下のソリューションとプロジェクトファイル(相対パス。`/` 区切り)。git のリポジトリなら git が管理している
+ * ファイルから、そうでなければ TARGET_SEARCH_DEPTH 段までのフォルダから探す
+ */
+export function findTargetFiles(directory: string): string[] {
+  const listed = listGitFiles(directory);
+  const files = listed.ok ? listed.files.filter((file) => isFilePath(path.join(directory, file))) : walkForTargets(directory);
+  return files.filter(
+    (file) =>
+      TARGET_FILE.test(file) && !isNugetPackagesPath(file) && !file.split("/").slice(0, -1).some((segment) => SAMPLE_DIRECTORY.test(segment)),
+  );
+}
+
+function walkForTargets(directory: string): string[] {
+  const found: string[] = [];
+  const walk = (relative: string, depth: number): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(directory, relative), { withFileTypes: true });
+    } catch {
+      return; // 読めないフォルダは飛ばす
+    }
+    for (const entry of entries) {
+      const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isFile() && TARGET_FILE.test(entry.name)) {
+        found.push(child);
+      } else if (entry.isDirectory() && depth < TARGET_SEARCH_DEPTH && !entry.name.startsWith(".") && !SAMPLE_DIRECTORY.test(entry.name)) {
+        walk(child, depth + 1);
+      }
+    }
+  };
+  walk("", 0);
+  return found;
 }
 
 /** init の走査で中に入らないディレクトリ(パックの既定の除外にあるもの) */
@@ -264,14 +307,15 @@ export function printDiagnostics(label: string, diagnostics: ParseDiagnostic[]):
 export type TargetAndRoot =
   /** usageHint: 入力の指定の誤り(使い方の案内を添える) */
   | { kind: "error"; message: string; usageHint: boolean }
-  /** targetPath が undefined なら generic 構成(.sln / .vbproj / .csproj を使わない) */
-  | { kind: "ok"; targetPath: string | undefined; rootDir: string };
+  | {
+      kind: "ok";
+      /** ソリューションかプロジェクトファイル。undefined なら generic 構成(どちらも使わない) */
+      targetPaths: string[] | undefined;
+      /** コマンドの引数でプロジェクトファイルを直接指定した(そのプロジェクトだけを見たいときの形) */
+      projectOnly: boolean;
+      rootDir: string;
+    };
 
-/**
- * 入力(.sln / .vbproj / .csproj / ディレクトリ / 省略)とルートを決める(パックとビルドで同じ)。
- * solution: --root > 上位の設定ファイルの場所 > 上位の .git の場所 > 入力と同じ場所(rootResolver.ts)
- * generic: 設定ファイルの場所に固定(--root は使えない。基準が設定と食い違うため)
- */
 /** ルートに設定ファイルが新旧の名前で両方あれば止める(どちらを使うか決められない) */
 function withConfigCheck(result: TargetAndRoot & { kind: "ok" }): TargetAndRoot {
   if (readConfigFile(result.rootDir, { readTextFile: readSourceTextFile }).kind === "conflict") {
@@ -280,39 +324,31 @@ function withConfigCheck(result: TargetAndRoot & { kind: "ok" }): TargetAndRoot 
   return result;
 }
 
-/**
- * 入力(省略時は自動検出)の .sln / .vbproj / .csproj を、何も出力せずに求める(--print-procedure で
- * プロジェクトの言語を知るため)。見つからない・generic 構成なら undefined
- */
-export function findTargetQuietly(inputArg: string | undefined): string | undefined {
-  const resolution = resolveTarget(inputArg, process.cwd(), {
+/** 入力(省略時は自動検出)の対象を決める。何も出力しない */
+export function resolvePackTarget(inputArg: string | undefined): TargetResolution {
+  const configOf = (directory: string) => loadSlnmixConfig(directory, { readTextFile: readSourceTextFile }).config;
+  return resolveTarget(inputArg, process.cwd(), {
     isDirectory: isDirectoryPath,
     isFile: isFilePath,
     listFileNames: FS_DEPS.listFileNames,
-    readConfigTarget: (directory) =>
-      loadSlnmixConfig(directory, { readTextFile: readSourceTextFile }).config.target,
-    isGenericConfig: (directory) =>
-      loadSlnmixConfig(directory, { readTextFile: readSourceTextFile }).config.kind === "generic",
+    findTargetFiles,
+    // 引数なし(またはディレクトリ指定)のとき、その場所の設定ファイルの target と kind を見る
+    readConfigTarget: (directory) => configOf(directory).target,
+    isGenericConfig: (directory) => configOf(directory).kind === "generic",
   });
-  return resolution.kind === "file" ? resolution.path : undefined;
 }
 
+/**
+ * 入力(.sln / .slnx / .vbproj / .csproj / ディレクトリ / 省略)とルートを決める。
+ * solution: --root > 上位の設定ファイルの場所 > 上位の .git の場所 > 入力と同じ場所(rootResolver.ts)
+ * generic: 設定ファイルの場所に固定(--root は使えない。基準が設定と食い違うため)
+ */
 export function resolveTargetAndRoot(
   inputArg: string | undefined,
   rootArg: string | undefined,
   options: { legacyPaths: boolean },
 ): TargetAndRoot {
-  const resolution = resolveTarget(inputArg, process.cwd(), {
-    isDirectory: isDirectoryPath,
-    isFile: isFilePath,
-    listFileNames: FS_DEPS.listFileNames,
-    // 引数なし(またはディレクトリ指定)のとき、その場所の設定ファイルの target を使う
-    readConfigTarget: (directory) =>
-      loadSlnmixConfig(directory, { readTextFile: readSourceTextFile }).config.target,
-    // 同じ場所の設定が kind: "generic" なら .sln / .vbproj / .csproj を探さない
-    isGenericConfig: (directory) =>
-      loadSlnmixConfig(directory, { readTextFile: readSourceTextFile }).config.kind === "generic",
-  });
+  const resolution = resolvePackTarget(inputArg);
   if (resolution.kind === "error") {
     return { kind: "error", message: resolution.message, usageHint: true };
   }
@@ -332,15 +368,19 @@ export function resolveTargetAndRoot(
         usageHint: false,
       };
     }
-    err(`対象: generic 構成(${configName} の kind。.sln / .vbproj / .csproj は使いません)`);
+    err(`対象: generic 構成(${configName} の kind。${TARGET_FILES_LABEL} は使いません)`);
     err(`ルート: ${resolution.rootDir}`);
-    return withConfigCheck({ kind: "ok", targetPath: undefined, rootDir: resolution.rootDir });
+    return withConfigCheck({ kind: "ok", targetPaths: undefined, projectOnly: false, rootDir: resolution.rootDir });
   }
-  const targetPath = resolution.path;
-  if (resolution.autoDetected) {
-    err(`対象: ${targetPath}(${resolution.source === "config" ? "設定ファイルの target" : "自動検出"})`);
+  const targetPaths = resolution.kind === "file" ? [resolution.path] : resolution.paths;
+  if (resolution.kind === "projects") {
+    err(`対象: プロジェクト ${targetPaths.length} 件(ソリューションが無いため、見つけたプロジェクトすべて)`);
+  } else if (resolution.autoDetected) {
+    err(`対象: ${resolution.path}(${resolution.source === "config" ? "設定ファイルの target" : "自動検出"})`);
   }
-  const root = resolveRoot(targetPath, rootArg, process.cwd(), {
+  // ルートは対象のある場所から上に向かって探す。プロジェクトが複数なら、探し始めた場所から
+  const startPath = resolution.kind === "file" ? resolution.path : path.join(resolution.directory, "x");
+  const root = resolveRoot(startPath, rootArg, process.cwd(), {
     isDirectory: isDirectoryPath,
     isFile: isFilePath,
     exists: (p) => fs.existsSync(p),
@@ -348,8 +388,13 @@ export function resolveTargetAndRoot(
   if (root.kind === "error") {
     return { kind: "error", message: root.message, usageHint: false };
   }
-  if (root.rootDir !== path.dirname(targetPath)) {
+  if (root.rootDir !== path.dirname(startPath)) {
     err(`ルート: ${root.rootDir}(${describeRootReason(root.reason)})`);
   }
-  return withConfigCheck({ kind: "ok", targetPath, rootDir: root.rootDir });
+  return withConfigCheck({
+    kind: "ok",
+    targetPaths,
+    projectOnly: resolution.kind === "file" && !resolution.autoDetected && PROJECT_FILE.test(resolution.path),
+    rootDir: root.rootDir,
+  });
 }

@@ -171,7 +171,7 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     expect(run(["--stdout", "--no-clip"], dir).stdout).toContain('<file path="docs/README.md">');
   });
 
-  it.skipIf(!hasGit)("データの姿つきの schema.md (改名の前の ashiato schema --data の出力。CRLF・未コミット・.gitignore に書いても) は手順文 v12 の節にする", () => {
+  it.skipIf(!hasGit)("データの姿つきの schema.md (改名の前の ashiato schema --data の出力。CRLF・未コミット・.gitignore に書いても) は、データの姿つきと説明する", () => {
     const dir = gitRepo();
     mkdirSync(join(dir, "docs", "db"), { recursive: true });
     writeFileSync(join(dir, ".gitignore"), "docs/db/\n");
@@ -196,12 +196,10 @@ describe("tazuna pack: generic 構成で extraRoots が無ければ git が管�
     writeFileSync(join(dir, "docs", "db", "schema.md"), schema);
     const result = run(["--stdout", "--no-clip"], dir);
     expect(result.code).toBe(0);
-    expect(result.stderr).toContain("DB の確認・動作検証: あり(docs/db/schema.md、");
+    expect(result.stderr).toContain("DB のテーブル定義: あり(docs/db/schema.md、");
     expect(result.stderr).toContain("文字、データの姿つき)");
     expect(result.stdout).toContain("テスト用 DB のテーブル定義と、書き出した日のデータの姿(tazuna-db schema --data の出力。");
     expect(result.stdout).toContain("| STATUS | char(2) | NOT NULL | 10 (2), 90 (1) |");
-    expect(result.stdout).toContain("- <db_schema> には、書き出した日のデータの姿もあります");
-    expect(result.stdout).toContain("npx tazuna-db schema --data --tables");
   });
 
   it.skipIf(!hasGit)("前回のパック (.gitignore に書いていない repomix-output.*) を入れない", () => {
@@ -373,31 +371,29 @@ describe("tazuna pack: C# の .csproj (0.17.0)", () => {
     expect(out).toContain(".vbproj / .csproj から読み取ったビルド環境");
     expect(out).toContain("  - C#: 5 まで(");
     expect(out).toContain("  - C#: 12 まで(");
-    expect(out).toContain("(mode: full, language: VB / C#)");
+    expect(out).toContain("(language: VB / C#)");
   });
 
   it("C# だけのプロジェクトは手順文が C# の語句になる。--print-procedure も同じ", () => {
     const dir = mixedRepo();
     const result = run(["--stdout", "--no-clip"], join(dir, "csharp-sdk"));
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("(mode: full, language: C#)");
+    expect(result.stdout).toContain("(language: C#)");
     expect(result.stdout).toContain("<ui_summary> は Designer.cs からの要約です");
     expect(result.stdout).not.toContain("Designer.vb");
     const printed = run(["--print-procedure"], join(dir, "csharp-legacy"));
-    expect(printed.stdout).toMatch(/^<!-- tazuna procedure v\d+ \(mode: full, language: C#\) -->/);
+    expect(printed.stdout).toMatch(/^<!-- tazuna procedure v\d+ \(language: C#\) -->/);
     // 入力が見つからないところでは従来どおり Visual Basic の文面
-    const none = run(["--print-procedure"], dir);
-    expect(none.stdout).toMatch(/^<!-- tazuna procedure v\d+ \(mode: full\) -->/);
+    const none = run(["--print-procedure"], join(dir, "csharp-sdk", "Services"));
+    expect(none.stdout).toMatch(/^<!-- tazuna procedure v\d+ -->/);
   });
 });
 
-describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コードを正にする)", () => {
+describe("tazuna pack と文書 (0.46.0: モードを無くし、設計書・引継ぎ書を作業メモ 1 枚に)", () => {
   const design = (status: string): string =>
     [
       `<!-- slnmix design: status=${status} blocking=0 deferred=0 -->`,
       "# 受注 設計書",
-      "",
-      "### 1-4. 業務ルール",
       "",
       "| ID | ルール(〜のとき、〜する) |",
       "|---|---|",
@@ -405,72 +401,57 @@ describe("tazuna pack と設計書 (0.43.0: 承認の段を無くし、コード
       "",
     ].join("\n");
 
-  function docsRepo(designs: Record<string, string>): string {
+  function docsRepo(files: Record<string, string>): string {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "tazuna-pack-")));
     mkdirSync(join(dir, ".git"));
     cpSync(BASIC, join(dir, "dotnet"), { recursive: true });
     writeFileSync(join(dir, "tazuna.config.json"), JSON.stringify({ docs: true }));
-    mkdirSync(join(dir, "docs", "design"), { recursive: true });
-    for (const [name, content] of Object.entries(designs)) writeFileSync(join(dir, "docs", "design", name), content);
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(join(dir, "docs", name, ".."), { recursive: true });
+      writeFileSync(join(dir, "docs", name), content);
+    }
     return dir;
   }
+  const pack = (dir: string, ...args: string[]) => run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", ...args], dir);
 
-  it("ID のある設計書でも ready なら承認なしで full。<flow> は出さない", () => {
-    const dir = docsRepo({ "受注.md": design("ready") });
-    const result = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
+  it("文書が無くても動き、依頼はチャットに書く。ひな型は仕様書・作業メモ・決まり", () => {
+    const result = pack(docsRepo({}));
     expect(result.code).toBe(0);
-    expect(result.stderr).toContain("モード: full(自動: 設計書が ready(最初のバッチから))");
-    expect(result.stderr).not.toContain("前提");
-    expect(result.stdout).toContain("(mode: full)");
-    expect(result.stdout).not.toContain("<flow>");
-    expect(result.stdout).toContain("## 仕様書をコードから書く");
-  });
-
-  it("済んだ設計書 (status=done) はパックに入れない。すべて済めば依頼から実装 (full。0.44.0)", () => {
-    const dir = docsRepo({ "受注.md": design("done"), "出荷.md": design("ready") });
-    const mixed = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], dir);
-    expect(mixed.code).toBe(0);
-    expect(mixed.stdout).toContain("出荷.md");
-    expect(mixed.stdout).not.toContain("docs/design/受注.md");
-    expect(mixed.stderr).toContain("モード: full");
-
-    const allDone = docsRepo({ "受注.md": design("done") });
-    const result = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], allDone);
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain("モード: full(自動: 設計書はすべて済み。依頼から実装(設計書を使うときは --mode design))");
     expect(result.stderr).toContain("タスク: なし(やりたいことはチャットに書く)");
-    expect(result.stdout).not.toContain("docs/design/受注.md");
-    // 依頼はチャットに書くので <task> を付けない
+    expect(result.stderr).not.toContain("モード");
     expect(result.stdout).not.toContain("<task>");
-    expect(result.stdout).toContain("(mode: full)");
-
-    const fresh = docsRepo({});
-    const none = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip"], fresh);
-    expect(none.code).toBe(0);
-    expect(none.stderr).toContain("モード: full(自動: 設計書なし。依頼から実装(設計書を使うときは --mode design))");
-    expect(none.stdout).not.toContain("<task>");
-    const designNew = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--mode", "design"], fresh);
-    expect(designNew.code).toBe(0);
-    expect(designNew.stderr).toContain("モード: design(指定: 新しい設計書を作成)");
+    for (const kind of ["spec", "memo", "rules"]) expect(result.stdout).toContain(`<template kind="${kind}">`);
+    for (const kind of ["design", "handoff"]) expect(result.stdout).not.toContain(`<template kind="${kind}">`);
   });
 
-  it("前の版の打ち方: --quick・--mode tests / record は full と同じ (注記。止めない)、--adopt は無くなったと知らせる", () => {
-    const dir = docsRepo({ "受注.md": design("ready") });
-    const quick = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--task", "ボタンの文言を直す"], dir);
-    expect(quick.code).toBe(0);
-    expect(quick.stderr).toContain("注記: --quick は 0.43.0 から --mode full と同じです");
-    expect(quick.stdout).toContain("(mode: full)");
-    expect(run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--quick", "--mode", "design"], dir).code).toBe(1);
-    const adopt = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--adopt", "受注"], dir);
-    expect(adopt.code).toBe(1);
-    expect(adopt.stderr).toContain("--adopt は tazuna 0.43.0 で無くなりました");
-    // 0.42.0 までのプロジェクトを前の打ち方のまま再開しても止めない (0.44.0)
-    for (const mode of ["tests", "record"]) {
-      const old = run(["dotnet/Basic.vbproj", "--stdout", "--no-clip", "--mode", mode], dir);
-      expect(old.code).toBe(0);
-      expect(old.stderr).toContain(`注記: --mode ${mode} は tazuna 0.43.0 で無くなったため --mode full として扱います`);
-      expect(old.stdout).toContain("(mode: full)");
+  it("作業メモがあれば自動で入り、続きから進められると知らせる", () => {
+    const result = pack(docsRepo({ "MEMO.md": "# 作業メモ — 受注\n\n## 残っている作業\n\n- 一覧の画面\n" }));
+    expect(result.stderr).toContain("作業メモあり(docs/MEMO.md。続きから進められます)");
+    expect(result.stdout).toContain('<doc path="docs/MEMO.md" kind="memo">');
+    expect(result.stdout).toContain("- 一覧の画面");
+  });
+
+  it("前の版で途中だった設計書・引継ぎ書は、そのまま作業メモとして入れて続きを頼む。済んだ設計書は入れない", () => {
+    const dir = docsRepo({ "design/受注.md": design("done"), "design/出荷.md": design("ready"), "design/在庫.md": design("draft"), "HANDOFF.md": "# 引継ぎ書\n\n次: 出荷\n" });
+    const result = pack(dir);
+    expect(result.code).toBe(0);
+    for (const path of ["docs/design/出荷.md", "docs/design/在庫.md", "docs/HANDOFF.md"]) expect(result.stdout).toContain(`<doc path="${path}" kind="memo">`);
+    expect(result.stdout).not.toContain('<doc path="docs/design/受注.md"');
+    expect(result.stdout).toContain("前の版の書き方の作業メモです");
+    // 元のファイルは変えない・消さない
+    expect(readFileSync(join(dir, "docs/design/受注.md"), "utf8")).toBe(design("done"));
+  });
+
+  it("前の版の打ち方 (--mode・--design・--sync など) は止めずに注記し、ふつうのパックを作る", () => {
+    const dir = docsRepo({ "design/受注.md": design("ready") });
+    const plain = pack(dir).stdout;
+    for (const args of [["--mode", "design"], ["--mode", "tests", "--design", "受注"], ["--quick"], ["--sync"], ["--spec", "受注"], ["--plan", "PLAN.md"], ["--adopt", "受注"]]) {
+      const result = pack(dir, ...args);
+      expect(result.code, args.join(" ")).toBe(0);
+      expect(result.stderr).toContain(`注記: ${args[0]}`);
+      expect(result.stderr).toContain("は tazuna 0.46.0 で無くなりました。無視してふつうのパックを作ります");
+      expect(result.stdout).toBe(plain);
     }
-    expect(existsSync(join(dir, ".tazuna", "flow.json"))).toBe(false);
+    expect(pack(dir, "--sync").stderr).toContain("「仕様書を今のコードに合わせて」と頼んでください");
   });
 });

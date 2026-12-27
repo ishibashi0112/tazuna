@@ -94,10 +94,10 @@ const squash = (text: string): string =>
     .replace(/\\\|/g, "|")
     .replace(/[\s*`\u200b]/g, "");
 
-/** 差し込み ({0}・{name}・${x}・○○・<名前>・…・N・XX) で区切った部分。短い部分 (3 文字未満) は手がかりにしない */
+/** 差し込み ({0}・{name}・${x}・○○・<名前>・…・N・n・XX) で区切った部分。短い部分 (3 文字未満) は手がかりにしない */
 const pieces = (text: string): string[] =>
   text
-    .split(/\$?\{[^{}]*\}|%[sd]|[○〇◯●]+|<[^<>]*>|＜[^＜＞]*＞|\.{3}|…+|(?<![A-Za-z])[XＸNＮ]+(?![A-Za-z])/)
+    .split(/\$?\{[^{}]*\}|%[sd]|[○〇◯●]+|<[^<>]*>|＜[^＜＞]*＞|\.{3}|…+|(?<![A-Za-z])(?:[XＸNＮ]+|[nｎ])(?![A-Za-z])/)
     .map(squash)
     .filter((p) => p.length >= 3);
 
@@ -234,7 +234,7 @@ export function crosscheckSpecs(input: CrosscheckInput): DocsIssue[] {
 
   for (const spec of input.specs) {
     const warn = (code: DocsIssueCode, line: number | null, message: string): void => {
-      issues.push({ severity: "warning", code, path: spec.path, line, message });
+      issues.push({ code, path: spec.path, line, message });
     };
     const tables = readSpecTables(spec.content);
     const chapters = new Set(readSpecProse(spec.content).map((p) => p.chapter));
@@ -274,7 +274,12 @@ export function crosscheckSpecs(input: CrosscheckInput): DocsIssue[] {
       if (row.chapter.includes("メッセージ")) {
         const cell = column(row, /文言|メッセージ/);
         const message = cell === undefined ? "" : messageText(cell);
-        if (pieces(message).some((p) => !haystack.includes(p))) {
+        const inCode = (text: string): boolean => pieces(text).every((p) => haystack.includes(p));
+        // 数を定数から組み立てる文言 (「備考は {上限} 文字以内で」) は、その数がコードにあれば数を差し込みとみなす
+        const withoutNumbers = message
+          .normalize("NFKC")
+          .replace(/\d[\d,]*(?:\.\d+)?/g, (n) => (numbers.has(n.replace(/,/g, "")) ? "{n}" : n));
+        if (!inCode(message) && !inCode(withoutNumbers)) {
           warn("message-unknown", row.line, `メッセージ「${message}」は、コードに同じ文言が見つかりません`);
         }
       }

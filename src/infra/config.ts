@@ -14,28 +14,18 @@ export interface LocalConfig {
    */
   newFile: NewFileSetting;
   historyLimit: number | null;
-  vscodeCommand: string;
   /** 失敗レポート出力時にクリップボードへ自動コピーする (§7)。--clip-report は常に有効 */
   clipReportOnFailure: boolean;
   /** create した .vb / .cs を旧スタイル .vbproj / .csproj へ自動登録する (設計書 §11.1)。--no-vbproj で一時無効化 */
   vbproj: { register: boolean };
-  /**
-   * 1 回の適用 = 1 コミット。true なら、次の changes.md を当てる直前に前回の適用の分 (tazuna が書いたファイル) を
-   * changes.md の概要でコミットする (適用の直後にはコミットしない。git diff で確かめる流れを変えないため)。
-   * requireVerified が true なら、tazuna commit と前回の分の自動コミットは、tazuna verify で検証したときと同じ中身で、
-   * すべて通り、人の確認が承認済みのときだけコミットする (v0.30.0。既定は止めずに記録だけ)
-   */
-  git: { commitEachApply: boolean; requireVerified: boolean };
 }
 
 export const DEFAULT_CONFIG: LocalConfig = {
   downloadsDir: null,
   newFile: { encoding: "utf8", eol: "lf" },
   historyLimit: null,
-  vscodeCommand: "code",
   clipReportOnFailure: true,
   vbproj: { register: true },
-  git: { commitEachApply: false, requireVerified: false },
 };
 
 /** tazuna init が書く .tazuna/config.json の雛形 (PC ごとの設定。git の管理外) */
@@ -43,10 +33,8 @@ export const CONFIG_TEMPLATE = `{
   "downloadsDir": null,
   "newFile": { "encoding": "auto" },
   "historyLimit": null,
-  "vscodeCommand": "code",
   "clipReportOnFailure": true,
-  "vbproj": { "register": true },
-  "git": { "commitEachApply": false }
+  "vbproj": { "register": true }
 }
 `;
 
@@ -99,19 +87,9 @@ function validateConfig(c: LocalConfig): LocalConfig {
   if (typeof c.vbproj !== "object" || c.vbproj === null || typeof register !== "boolean") {
     throw new Error('config の vbproj が不正です ({ "register": true | false } を指定)');
   }
-  const commitEachApply: unknown = c.git?.commitEachApply;
-  if (typeof c.git !== "object" || c.git === null || typeof commitEachApply !== "boolean") {
-    throw new Error('config の git が不正です ({ "commitEachApply": true | false } を指定)');
-  }
-  if (typeof c.git.requireVerified !== "boolean") {
-    throw new Error('config の git.requireVerified が不正です (true | false を指定)');
-  }
   const limit: unknown = c.historyLimit;
   if (limit !== null && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)) {
     throw new Error(`config の historyLimit が不正です: ${String(limit)} (null または 1 以上の整数)`);
-  }
-  if (typeof c.vscodeCommand !== "string") {
-    throw new Error("config の vscodeCommand が不正です (文字列を指定)");
   }
   if (c.downloadsDir !== null && typeof c.downloadsDir !== "string") {
     throw new Error("config の downloadsDir が不正です (null または文字列を指定)");
@@ -122,7 +100,10 @@ function validateConfig(c: LocalConfig): LocalConfig {
   return c;
 }
 
-/** 既定 < グローバル < プロジェクトの順でマージする (プロジェクト優先・§10) */
+/**
+ * 既定 < グローバル < プロジェクトの順でマージする (プロジェクト優先・§10)。
+ * 0.45.0 までの項目 (vscodeCommand・git・verify) が残っていても、読み飛ばすだけでエラーにしない
+ */
 export function loadConfig(root: string): LocalConfig {
   const global = readConfigFile(globalConfigPath());
   const project = readConfigFile(join(stateDir(root), "config.json"));
@@ -135,11 +116,6 @@ export function loadConfig(root: string): LocalConfig {
       ...DEFAULT_CONFIG.vbproj,
       ...(global.vbproj ?? {}),
       ...(project.vbproj ?? {}),
-    },
-    git: {
-      ...DEFAULT_CONFIG.git,
-      ...(global.git ?? {}),
-      ...(project.git ?? {}),
     },
   });
 }
@@ -155,22 +131,4 @@ function mergeNewFile(
   const user = { ...(global ?? {}), ...(project ?? {}) };
   if (user.encoding === "auto") return user as NewFileSetting;
   return { ...DEFAULT_CONFIG.newFile, ...user };
-}
-
-/**
- * tazuna verify の手順 (グローバル設定の verify。v0.30.0)。手順は PC ごとの設定にだけ書ける
- * (core/verify-config.ts の冒頭)。projectHasVerify: 状態ディレクトリの config.json に verify が書かれている
- * (使わないことを知らせる)
- */
-export function readGlobalVerify(root: string): { raw: unknown; path: string; projectHasVerify: boolean } {
-  const path = globalConfigPath();
-  const global = readConfigFile(path) as Record<string, unknown>;
-  let projectHasVerify = false;
-  try {
-    const project = readConfigFile(join(stateDir(root), "config.json")) as Record<string, unknown>;
-    projectHasVerify = typeof project === "object" && project !== null && "verify" in project;
-  } catch {
-    // 状態ディレクトリの設定の誤りは loadConfig が知らせる
-  }
-  return { raw: typeof global === "object" && global !== null ? global["verify"] : undefined, path, projectHasVerify };
 }

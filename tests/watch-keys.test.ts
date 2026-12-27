@@ -10,10 +10,9 @@ import type { ClipboardResult } from "../src/infra/clipboard.ts";
 import { listenWatchInput } from "../src/infra/watch-keys.ts";
 
 describe("interpretWatchInput (watch の画面で打つコマンド)", () => {
-  it("p / c / b / h を 1 文字で受け付け、大文字・全角 (IME がオンのとき) も同じに扱う", () => {
+  it("p / c / h を 1 文字で受け付け、大文字・全角 (IME がオンのとき) も同じに扱う", () => {
     expect(interpretWatchInput(["p"])).toEqual({ kind: "command", command: "pack" });
     expect(interpretWatchInput(["C"])).toEqual({ kind: "command", command: "copy" });
-    expect(interpretWatchInput(["ｂ"])).toEqual({ kind: "command", command: "build" });
     expect(interpretWatchInput(["Ｐ"])).toEqual({ kind: "command", command: "pack" });
     expect(interpretWatchInput([" h "])).toEqual({ kind: "command", command: "help" });
     expect(interpretWatchInput(["？"])).toEqual({ kind: "command", command: "help" });
@@ -24,6 +23,8 @@ describe("interpretWatchInput (watch の画面で打つコマンド)", () => {
     expect(interpretWatchInput(["", "  "])).toEqual({ kind: "empty" });
     expect(interpretWatchInput(["pack"])).toEqual({ kind: "unknown", text: "pack" });
     expect(interpretWatchInput(["ぱ"])).toEqual({ kind: "unknown", text: "ぱ" });
+    // 0.45.0 までのキー (b ビルド・v 検証・s 仕様書を合わせる・n 承認)
+    for (const key of ["b", "v", "s", "n"]) expect(interpretWatchInput([key])).toEqual({ kind: "unknown", text: key });
   });
 
   it("内容のある行がまとめて 2 行以上届いたら貼り付けとみなし、中の p や c に反応しない", () => {
@@ -54,23 +55,13 @@ describe("listenWatchInput (行の読み取り)", () => {
 });
 
 describe("案内の文面", () => {
-  it("一覧は b をビルドできるときだけ載せる", () => {
-    expect(describeWatchKeys({ build: true }).join("\n")).toContain("b  ビルドする (tazuna build と同じ");
-    expect(describeWatchKeys({ build: false }).join("\n")).not.toContain("ビルド");
-    expect(describeWatchKeys({ build: false }).join("\n")).toContain("c  前回のパックで貼るものを、もう一度クリップボードへ");
+  it("一覧は p / c / h だけ", () => {
+    expect(describeWatchKeys().slice(1).map((l) => l.trim()[0])).toEqual(["p", "c", "h"]);
   });
 
   it("結果の後の 1 行は、コマンドを受け付けるときだけ打てるものを並べる", () => {
-    expect(describeWatchGuide({ keys: false, build: true })).toBe("引き続き待っています (Ctrl+C で終了)");
-    expect(describeWatchGuide({ keys: true, build: true })).toContain("p パックを作る / c 貼るものをもう一度コピー / b ビルド / h 一覧");
-    expect(describeWatchGuide({ keys: true, build: false })).not.toContain("ビルド");
-  });
-
-  it("s (仕様書を合わせる) は仕様書があるときだけ案内する", () => {
-    expect(describeWatchKeys({ build: false, sync: true }).join("\n")).toContain("s  仕様書をコードに合わせるパックを作る (tazuna pack --sync と同じ");
-    expect(describeWatchKeys({ build: false }).join("\n")).not.toContain("--sync");
-    expect(describeWatchGuide({ keys: true, build: false, sync: true })).toContain("p パックを作る / s 仕様書を合わせる / c 貼るもの");
-    expect(describeWatchGuide({ keys: true, build: false })).not.toContain("仕様書");
+    expect(describeWatchGuide({ keys: false })).toBe("引き続き待っています (Ctrl+C で終了)");
+    expect(describeWatchGuide({ keys: true })).toContain("p パックを作る / c 貼るものをもう一度コピー / h 一覧");
   });
 
   it("貼り付けと打ち間違いは、何もしていないことを書く", () => {
@@ -79,12 +70,18 @@ describe("案内の文面", () => {
     expect(describeWatchInput({ kind: "command", command: "pack" })).toBeNull();
   });
 
-  it("適用の後の案内は、b を打てるときはビルドのキーを添える", () => {
+  it("前の版にあったキーは、無くなったことと代わりのやり方を書く", () => {
+    expect(describeWatchInput({ kind: "unknown", text: "b" })).toContain("b は tazuna 0.46.0 で無くなりました。Visual Studio でビルドし");
+    expect(describeWatchInput({ kind: "unknown", text: "V" })).toContain("v は tazuna 0.46.0 で無くなりました");
+    expect(describeWatchInput({ kind: "unknown", text: "s" })).toContain("仕様書を今のコードに合わせて");
+  });
+
+  it("適用の後の案内は、差分の見方と戻し方 (--root 付きで始めた watch はそのルート)", () => {
     const applied = { kind: "applied" as const, files: 1, reportCopied: false };
-    expect(describeWatchResult(applied, { path: "c.md", tidy: null, rootOption: null, buildKey: true }).details[0]).toContain(
-      "確認してから、b を打って Enter でビルドしてください",
-    );
-    expect(describeWatchResult(applied, { path: "c.md", tidy: null, rootOption: null }).details[0]).toContain("確認してからビルドしてください");
+    expect(describeWatchResult(applied, { path: "c.md", tidy: null, rootOption: null }).details).toEqual([
+      "差分は VS Code のソース管理 (git diff) で確かめられます。戻すときは tazuna undo",
+    ]);
+    expect(describeWatchResult(applied, { path: "c.md", tidy: null, rootOption: "/w/app" }).details[0]).toMatch(/tazuna undo --root .*\/w\/app/);
   });
 });
 
@@ -197,7 +194,7 @@ describe("watchCommand の画面のコマンド", () => {
 
   async function start(
     dir: string,
-    seams: { pack?: (argv: string[]) => number; build?: (argv: string[]) => number; buildAvailable?: boolean; specSync?: () => { stale: string[]; oldLayout: string[] } | null },
+    seams: { pack?: (argv: string[]) => number },
   ): Promise<{ input: PassThrough; clipboard: string[]; stop: () => Promise<number> }> {
     const ac = new AbortController();
     const input = new PassThrough();
@@ -228,7 +225,6 @@ describe("watchCommand の画面のコマンド", () => {
     const { dir } = setup();
     const calls: string[][] = [];
     const w = await start(dir, {
-      buildAvailable: false,
       pack: (argv) => {
         calls.push(argv);
         writeFileSync(join(dir, "repomix-output.xml"), "﻿" + "x".repeat(130_000), "utf8");
@@ -237,7 +233,6 @@ describe("watchCommand の画面のコマンド", () => {
       },
     });
     expect(text()).toContain("p  パックを作る (この端末で tazuna pack と打つのと同じ");
-    expect(text()).not.toContain("b  ビルドする");
 
     w.input.write("p\n");
     await waitFor(() => text().includes("✓ パックを作りました"), "packed");
@@ -254,54 +249,20 @@ describe("watchCommand の画面のコマンド", () => {
     expect(await w.stop()).toBe(0);
   });
 
-  it("パックの失敗・例外で監視を止めない。b はビルドを行い、適用の案内にもキーを添える", async () => {
+  it("パックの失敗・例外で監視を止めない", async () => {
     const { dir } = setup();
-    let builds = 0;
+    let calls = 0;
     const w = await start(dir, {
-      buildAvailable: true,
       pack: () => {
-        throw new Error("こわれた設定");
-      },
-      build: () => {
-        builds++;
+        if (++calls === 1) throw new Error("こわれた設定");
         return 1;
       },
     });
-    expect(text()).toContain("b  ビルドする (tazuna build と同じ");
     w.input.write("p\n");
     await waitFor(() => text().includes("✗ パックを作れませんでした"), "pack failed");
     expect(text()).toContain("tazuna: こわれた設定");
-    w.input.write("b\n");
-    await waitFor(() => text().includes("✗ ビルドできませんでした"), "build failed");
-    expect(builds).toBe(1);
-    expect(text()).toContain("b ビルド / h 一覧");
-    expect(await w.stop()).toBe(0);
-  });
-
-  it("s は、仕様書を書いた後にコードが変わったものがあるときだけ pack --sync を行う", async () => {
-    const { dir } = setup();
-    const calls: string[][] = [];
-    let stale = ["受注入力"];
-    let oldLayout = ["在庫"];
-    const w = await start(dir, {
-      buildAvailable: false,
-      specSync: () => ({ stale, oldLayout }),
-      pack: (argv) => {
-        calls.push(argv);
-        return 0;
-      },
-    });
-    await waitFor(() => text().includes("仕様書を書いた後にコードが変わったもの: 受注入力"), "notice at start");
-    w.input.write("s\n");
-    await waitFor(() => text().includes("✓ 仕様書を合わせるパックを作りました"), "synced");
-    expect(calls).toEqual([[dir, "--root", dir, "--sync"]]);
-    expect(text()).toContain("前の版の章立ての仕様書: 在庫");
-    expect(text()).toContain("--sync): 受注入力、在庫");
-    stale = [];
-    oldLayout = [];
-    w.input.write("s\n");
-    await waitFor(() => text().includes("変わったものはありません (パックは作っていません)"), "nothing");
-    expect(calls).toHaveLength(1);
+    w.input.write("p\n");
+    await waitFor(() => calls === 2, "still watching");
     expect(await w.stop()).toBe(0);
   });
 
@@ -309,7 +270,6 @@ describe("watchCommand の画面のコマンド", () => {
     const { dir } = setup();
     let packs = 0;
     const w = await start(dir, {
-      buildAvailable: false,
       pack: () => {
         packs++;
         return 0;

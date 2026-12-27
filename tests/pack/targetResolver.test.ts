@@ -83,12 +83,13 @@ suite("targetResolver: 自動検出", () => {
     assert.ok(result.kind === "file" && result.path.endsWith("App.csproj"));
   });
 
-  test(".vbproj と .csproj が 1 つずつなら候補一覧付きのエラー(勝手に選ばない)", () => {
+  test("ソリューションが無くプロジェクトファイルが複数なら、すべてを対象にする(0.46.0)", () => {
     const deps = fakeDeps({ "/work/app": ["App.vbproj", "Lib.csproj"] });
-    const result = resolveTarget(undefined, CWD, deps);
-    assert.strictEqual(result.kind, "error");
-    assert.ok(result.kind === "error" && result.message.includes("- App.vbproj"));
-    assert.ok(result.kind === "error" && result.message.includes("- Lib.csproj"));
+    assert.deepStrictEqual(resolveTarget(undefined, CWD, deps), {
+      kind: "projects",
+      directory: CWD,
+      paths: [path.join(CWD, "App.vbproj"), path.join(CWD, "Lib.csproj")],
+    });
   });
 
   test(".csproj の明示指定はそのまま採用", () => {
@@ -116,6 +117,46 @@ suite("targetResolver: 自動検出", () => {
     const result = resolveTarget(undefined, CWD, deps);
     assert.strictEqual(result.kind, "error");
     assert.ok(result.kind === "error" && result.message.includes("見つかりません"));
+  });
+
+  test("同じ名前の .sln と .slnx が並んでいれば .slnx。違う名前なら候補を並べる", () => {
+    const both = resolveTarget(undefined, CWD, fakeDeps({ "/work/app": ["App.sln", "App.slnx"] }));
+    assert.ok(both.kind === "file" && both.path.endsWith("App.slnx"));
+    const other = resolveTarget(undefined, CWD, fakeDeps({ "/work/app": ["App.sln", "Other.slnx"] }));
+    assert.ok(other.kind === "error" && other.message.includes("- App.sln") && other.message.includes("- Other.slnx"));
+  });
+
+  test("直下に無ければ下のフォルダのソリューションを使う(深さは問わない)。複数なら候補を並べる", () => {
+    const deep = (files: string[]): TargetResolverDeps => ({ ...fakeDeps({ "/work/app": ["package.json"] }), findTargetFiles: () => files });
+    assert.deepStrictEqual(resolveTarget(undefined, CWD, deep(["apps/server/App.slnx", "apps/server/Api/Api.csproj"])), {
+      kind: "file",
+      path: path.join(CWD, "apps", "server", "App.slnx"),
+      autoDetected: true,
+    });
+    const many = resolveTarget(undefined, CWD, deep(["tools/x/Tool.sln", "server/App.sln"]));
+    assert.ok(many.kind === "error" && many.message.indexOf("- server/App.sln") < many.message.indexOf("- tools/x/Tool.sln"));
+  });
+
+  test("ソリューションがどこにも無ければ、下のフォルダのプロジェクトファイルすべて", () => {
+    const deps: TargetResolverDeps = {
+      ...fakeDeps({ "/work/app": ["package.json"] }),
+      findTargetFiles: () => ["server/Api/Api.csproj", "server/backup/old/Api.csproj", "server/Core/Core.csproj"],
+    };
+    const result = resolveTarget(undefined, CWD, deps);
+    // 同じ名前のものは控えのコピーとみなして浅い方だけ
+    assert.deepStrictEqual(result.kind === "projects" && result.paths.map((p) => path.relative(CWD, p)), [
+      path.join("server", "Api", "Api.csproj"),
+      path.join("server", "Core", "Core.csproj"),
+    ]);
+  });
+
+  test("直下のプロジェクトは、下のフォルダに別のソリューションがあっても優先する", () => {
+    const deps: TargetResolverDeps = {
+      ...fakeDeps({ "/work/app": ["App.vbproj"] }),
+      findTargetFiles: () => ["App.vbproj", "old/Old.sln", "old/Old.vbproj"],
+    };
+    const result = resolveTarget(undefined, CWD, deps);
+    assert.ok(result.kind === "file" && result.path.endsWith("App.vbproj"));
   });
 
   test("ディレクトリ指定: その直下を探索する", () => {
@@ -157,6 +198,12 @@ suite("targetResolver: slnmix.config.json の target", () => {
     });
   });
 
+  test("target の .sln が .slnx に移っていれば、設定を直さなくても .slnx を使う", () => {
+    const deps: TargetResolverDeps = { ...fakeDeps({ ...dirs, "/work/app/dotnet": ["App.slnx"] }), readConfigTarget: () => "dotnet/App.sln" };
+    const result = resolveTarget(undefined, CWD, deps);
+    assert.ok(result.kind === "file" && result.source === "config" && result.path.endsWith("App.slnx"));
+  });
+
   test("ディレクトリ指定でも設定の target を使う", () => {
     const result = resolveTarget(".", CWD, withTarget("dotnet/App.sln"));
     assert.ok(result.kind === "file" && result.source === "config");
@@ -173,7 +220,7 @@ suite("targetResolver: slnmix.config.json の target", () => {
       readConfigTarget: () => "package.json",
     };
     const result = resolveTarget(undefined, CWD, deps);
-    assert.ok(result.kind === "error" && result.message.includes(".sln / .vbproj / .csproj を指定"));
+    assert.ok(result.kind === "error" && result.message.includes(".sln / .slnx / .vbproj / .csproj を指定"));
   });
 
   test("設定に target が無ければ従来どおり直下を探す", () => {

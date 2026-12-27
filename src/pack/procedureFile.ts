@@ -1,40 +1,31 @@
 /**
- * 作業手順文(procedure)・タスク文・承認済み方針の解決と、出力末尾への連結。
+ * 作業手順文(procedure)・タスク文の解決と、出力末尾への連結。
  *
  * 出力レイアウト(末尾側):
  *   ... <skipped_files> <masked_credentials>
+ *   <docs>        ← docs/ 連携があるとき(仕様書・決まり・作業メモ。docs.ts)
+ *   <db_schema>   ← docs/db/schema.md があるとき(dbSchema.ts)
+ *   <follow_up>   ← 前の変更の残りがあるとき(core/follow-up.ts)
  *   <task>        ← --task があるとき(依頼内容)
- *   <plan>        ← --mode implement --plan のとき(承認済みの方針)
  *   <procedure>   ← 内蔵既定文 or ルート直下の procedure.md(--no-procedure で抑止)
- *   <instruction> ← protocol.md(tazuna の出力規約。instructionFile.ts)
+ *   <instruction> ← 出力規約(instructionFile.ts)
  *
  * 長い文脈の後に指示を置く方が従いやすいので末尾に置き、要約処理で末尾が
  * 落ちる対策として先頭にリマインダを付ける(既存のサンドイッチ設計と同じ)。
  *
- * - procedure.md は入力(.sln / .vbproj)と同じディレクトリで探す(protocol.md
- *   と同じ扱い)。あれば内蔵既定文の代わりに一字一句そのまま使う
- *   ({{MODE}} / {{MODE_SECTIONS}} があれば置換)
+ * - procedure.md はルートで探す(protocol.md と同じ扱い)。あれば内蔵既定文の代わりに
+ *   一字一句そのまま使う(プレースホルダがあれば置換)
  * - --task は「ファイルとして存在すれば読み、なければ文字列」。改行を含む
  *   ものは常に文字列
- * - --no-procedure かつ --task なしなら、従来(規約文のみ)と同一の出力になる
  *
- * 本文貼付用テキスト(buildPromptText、2026-09-12 追加):
+ * 本文貼付用テキスト(buildPromptText):
  *   M365 Copilot は添付ファイル内の指示(<instruction> / <procedure> / 先頭
  *   リマインダ)を「本文中の埋め込み指示」として意図的に無視する(実測で確定)。
  *   指示が効くのはユーザー発話(チャット本文)だけなので、同じブロック群を
  *   本文に貼るための別テキストとして出力する(既定でパックの隣に
  *   <出力名>.prompt.md)。パック内の埋め込みは貼付運用(約 120K 文字以内で
- *   本文に丸ごと貼る場合)向けにそのまま残す。
- *
- * docs/ 連携(フェーズ 6、2026-09-15 追加):
- *   OutputTail.docs があれば、パックには <skipped_files> の後・<task> の前に
- *   全文書を <docs> として、本文用テキストには「今編集される文書」だけを
- *   <docs> として入れ、続けて <templates>(文書のひな型)を置く(docs.ts)。
- *
- * DB の確認(手順文 v8、2026-10-13 追加):
- *   OutputTail.dbSchema(ルートの docs/db/schema.md)があれば、パックの <docs> の後に
- *   <db_schema> を入れ、手順文に「DB の確認」の節を足す(dbChecks.ts)。本文用テキスト
- *   にはテーブル定義を入れず、添付にあることだけを書く。
+ *   本文に丸ごと貼る場合)向けにそのまま残す。<docs> は続きから進めるための作業メモと
+ *   決まりだけを再掲し、仕様書とテーブル定義は添付にあることだけを書く。
  *
  * ファイルシステムは deps 注入とし、単体テスト可能に保つ(CLI 固有機能)。
  */
@@ -44,24 +35,20 @@ import { TOOL_NAME } from "../brand.ts";
 import {
   DEFAULT_PROCEDURE_LAYOUT,
   type ProcedureLayout,
-  type ProcedureMode,
   renderBuiltinProcedure,
   renderProcedureTemplate,
 } from "./assets/procedure.ts";
 import {
+  docsNotes,
   packDocs,
   type DocsResolution,
-  missingDocNotes,
-  type ModeDecision,
   promptDocs,
   promptTemplateKinds,
   renderDocsBlock,
   renderTemplatesBlock,
-  staleSpecNotes,
 } from "./docs.ts";
-import type { StaleSpec } from "../core/spec-sync.ts";
 import type { ProjectLanguage } from "./projectLanguage.ts";
-import { type DbSchemaEntry, renderDbSchemaBlock } from "./dbChecks.ts";
+import { type DbSchemaEntry, renderDbSchemaBlock } from "./dbSchema.ts";
 import {
   appendBlock,
   appendInstruction,
@@ -75,9 +62,7 @@ export const DEFAULT_PROCEDURE_FILE_NAME = "procedure.md";
 export type TaskResolution =
   | { kind: "none" }
   | { kind: "file"; path: string; content: string }
-  | { kind: "text"; content: string }
-  /** --task 省略時に docs/ の状態から決めた既定の依頼文 */
-  | { kind: "default"; content: string };
+  | { kind: "text"; content: string };
 
 /**
  * --task の値を解決する。引数がファイルとして存在すれば読み、存在しなければ
@@ -102,35 +87,10 @@ export function resolveTask(
   return { kind: "text", content: arg };
 }
 
-export type PlanResolution =
-  | { kind: "none" }
-  | { kind: "found"; path: string; content: string }
-  | { kind: "error"; message: string };
-
-/** --plan の値を解決する(必ずファイル。読めなければエラー) */
-export function resolvePlan(
-  arg: string | undefined,
-  cwd: string,
-  deps: InstructionFileDeps,
-): PlanResolution {
-  if (arg === undefined) {
-    return { kind: "none" };
-  }
-  const absolutePath = path.resolve(cwd, arg);
-  const content = deps.readTextFile(absolutePath);
-  if (content === undefined) {
-    return {
-      kind: "error",
-      message: `--plan のファイルを読み込めません: ${absolutePath}`,
-    };
-  }
-  return { kind: "found", path: absolutePath, content };
-}
-
 export type ProcedureResolution =
   | { kind: "none" }
-  | { kind: "builtin"; mode: ProcedureMode; content: string }
-  | { kind: "file"; path: string; mode: ProcedureMode; content: string }
+  | { kind: "builtin"; content: string }
+  | { kind: "file"; path: string; content: string }
   | { kind: "error"; message: string };
 
 export interface ProcedureOptions {
@@ -138,16 +98,10 @@ export interface ProcedureOptions {
   explicitPath?: string | undefined;
   /** --no-procedure */
   disabled: boolean;
-  mode: ProcedureMode;
-  /** docs/ 連携が有効か(手順文に文書の扱いと引継ぎの節を入れる) */
+  /** docs/ 連携が有効か(手順文に文書の扱い・仕様書・作業メモの節を入れる) */
   docs?: boolean | undefined;
   /** 自動テストがあるか(手順文に「自動テスト」の節を入れる。autoTests.ts の判定) */
   tests?: boolean | undefined;
-  /**
-   * テスト用 DB のテーブル定義があるか(手順文に「DB の確認」の節を入れる。dbChecks.ts)。
-   * "data" はデータの姿つき(tazuna-db schema --data の出力)
-   */
-  db?: boolean | "data" | undefined;
   /** 構成の種類(設定ファイルの kind。省略時 "solution") */
   layout?: ProcedureLayout | undefined;
   /** solution 構成のプロジェクトの言語(C# があれば C# の語句にする。省略時は Visual Basic) */
@@ -167,11 +121,9 @@ export function resolveProcedure(
   if (options.disabled) {
     return { kind: "none" };
   }
-  const { mode } = options;
   const render = {
     docs: options.docs === true,
     tests: options.tests === true,
-    db: options.db === "data" ? ("data" as const) : options.db === true,
     layout: options.layout ?? DEFAULT_PROCEDURE_LAYOUT,
     languages: options.languages,
   };
@@ -187,8 +139,7 @@ export function resolveProcedure(
     return {
       kind: "file",
       path: absolutePath,
-      mode,
-      content: renderProcedureTemplate(template, mode, render),
+      content: renderProcedureTemplate(template, render),
     };
   }
   const searchedPath = path.join(
@@ -200,35 +151,22 @@ export function resolveProcedure(
     return {
       kind: "file",
       path: searchedPath,
-      mode,
-      content: renderProcedureTemplate(template, mode, render),
+      content: renderProcedureTemplate(template, render),
     };
   }
-  return { kind: "builtin", mode, content: renderBuiltinProcedure(mode, render) };
+  return { kind: "builtin", content: renderBuiltinProcedure(render) };
 }
 
 /** docs/ 連携の解決結果(OutputTail.docs) */
 export interface DocsTail {
   docs: DocsResolution;
-  decision: ModeDecision;
   /** 文書本文に通す変換(認証情報マスク)。省略時はそのまま */
   transform?: ((text: string) => string) | undefined;
-  /** 仕様書の後にコードが変わった仕様書(<docs> の先頭の注記に載せる。v0.45.0) */
-  stale?: readonly StaleSpec[] | undefined;
-}
-
-/** <docs> の先頭の注記 */
-function docNotes(tail: DocsTail): string[] {
-  return [
-    ...(tail.decision.syncSpecs === undefined ? staleSpecNotes(tail.stale ?? [], tail.decision.mode) : []),
-    ...missingDocNotes(tail.docs, tail.decision.mode, tail.decision),
-  ];
 }
 
 /** 出力末尾に付ける各ブロックの解決結果 */
 export interface OutputTail {
   task: TaskResolution;
-  plan: PlanResolution;
   procedure: ProcedureResolution;
   instruction: InstructionResolution;
   docs?: DocsTail | undefined;
@@ -236,6 +174,8 @@ export interface OutputTail {
   dbSchema?: DbSchemaEntry | undefined;
   /** <db_schema> の本文に通す変換(認証情報マスク)。省略時はそのまま */
   dbSchemaTransform?: ((text: string) => string) | undefined;
+  /** 前の変更の残りの <follow_up> ブロック(閉じタグ・末尾改行込み。core/follow-up.ts) */
+  followUp?: string | undefined;
   /**
    * .vbproj から読んだビルド環境の <environment> ブロック(手順文 v10)。パック本文には
    * <file_summary> の直後に入っているので、本文用テキストにだけ再掲する
@@ -259,33 +199,31 @@ export function taskFirstLine(content: string): string {
 /**
  * 出力先頭に付けるリマインダ文を組み立てる。末尾に何もなければ undefined。
  *
- * <task> / <plan> / <procedure> のいずれもなく規約文だけのときは、従来の
- * INSTRUCTION_NOTICE をそのまま使う(--no-procedure で従来出力と一致させる)。
+ * <task> / <procedure> などのいずれもなく規約文だけのときは、INSTRUCTION_NOTICE を使う。
  */
 export function buildNotice(tail: OutputTail): string | undefined {
   const hasTask = tail.task.kind !== "none";
-  const hasPlan = tail.plan.kind === "found";
   const hasProc = hasProcedure(tail);
   const hasInstruction = tail.instruction.kind === "found";
   const hasDocs = tail.docs !== undefined;
   const hasDbSchema = tail.dbSchema !== undefined;
 
-  if (!hasTask && !hasPlan && !hasProc && !hasDocs && !hasDbSchema) {
+  if (!hasTask && !hasProc && !hasDocs && !hasDbSchema && tail.followUp === undefined) {
     return hasInstruction ? INSTRUCTION_NOTICE : undefined;
   }
 
   const blocks: string[] = [];
   if (hasDocs) {
-    blocks.push("<docs>(プロジェクト文書: 設計書 / 仕様書 / 引継ぎ書)");
+    blocks.push("<docs>(プロジェクトの文書: 仕様書 / 作業メモ / 決まり)");
   }
   if (hasDbSchema) {
     blocks.push(`<db_schema>(テスト用 DB のテーブル定義${tail.dbSchema?.hasData === true ? "とデータの姿" : ""})`);
   }
+  if (tail.followUp !== undefined) {
+    blocks.push("<follow_up>(前の変更の残り)");
+  }
   if (hasTask) {
     blocks.push("<task>(依頼内容)");
-  }
-  if (hasPlan) {
-    blocks.push("<plan>(承認済みの方針)");
   }
   if (hasProc) {
     blocks.push("<procedure>(作業手順)");
@@ -313,9 +251,6 @@ export function buildNotice(tail: OutputTail): string | undefined {
   if (tail.task.kind !== "none") {
     lines.push(`タスク: ${taskFirstLine(tail.task.content)}`);
   }
-  if (tail.procedure.kind === "builtin" || tail.procedure.kind === "file") {
-    lines.push(`モード: ${tail.procedure.mode}`);
-  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -323,8 +258,8 @@ export function buildNotice(tail: OutputTail): string | undefined {
 export function hasTail(tail: OutputTail): boolean {
   return (
     tail.docs !== undefined ||
+    tail.followUp !== undefined ||
     tail.task.kind !== "none" ||
-    tail.plan.kind === "found" ||
     hasProcedure(tail) ||
     tail.instruction.kind === "found"
   );
@@ -336,13 +271,13 @@ function appendRawBlock(content: string, block: string): string {
   return `${content}${separator}${block}`;
 }
 
-/** <task> / <plan> / <procedure> / <instruction> をこの順で連結する(共通部) */
+/** <follow_up> / <task> / <procedure> / <instruction> をこの順で連結する(共通部) */
 function appendTailBlocks(content: string, tail: OutputTail): string {
+  if (tail.followUp !== undefined) {
+    content = appendRawBlock(content, tail.followUp);
+  }
   if (tail.task.kind !== "none") {
     content = appendBlock(content, "task", tail.task.content);
-  }
-  if (tail.plan.kind === "found") {
-    content = appendBlock(content, "plan", tail.plan.content);
   }
   if (tail.procedure.kind === "builtin" || tail.procedure.kind === "file") {
     content = appendBlock(content, "procedure", tail.procedure.content);
@@ -356,7 +291,7 @@ function appendTailBlocks(content: string, tail: OutputTail): string {
 /**
  * チャット本文に貼る指示テキストを組み立てる。末尾に何もなければ undefined。
  *
- * 先頭に「添付とこの本文の関係」を 1 段落置き、続けて <task> / <plan> /
+ * 先頭に「添付とこの本文の関係」を 1 段落置き、続けて <follow_up> / <task> /
  * <procedure> / <instruction> をパック末尾と同じ順・同じ形で並べる。
  * ブロックの中身はパック側と一字一句同じ(正本は 1 つ)。
  *
@@ -370,11 +305,11 @@ export function buildPromptText(
     return undefined;
   }
   const blocks: string[] = [];
+  if (tail.followUp !== undefined) {
+    blocks.push("<follow_up>(前の変更の残り)");
+  }
   if (tail.task.kind !== "none") {
     blocks.push("<task>(依頼内容)");
-  }
-  if (tail.plan.kind === "found") {
-    blocks.push("<plan>(承認済みの方針)");
   }
   if (hasProcedure(tail)) {
     blocks.push("<procedure>(作業手順)");
@@ -389,24 +324,29 @@ export function buildPromptText(
   ];
   let content = "";
   if (tail.environment !== undefined) {
-    header.push("続く <environment> は .vbproj から読み取ったビルド環境です(添付にも同じものがあります)。");
+    header.push("続く <environment> は .vbproj / .csproj から読み取ったビルド環境です(添付にも同じものがあります)。");
     content = appendRawBlock(content, `${tail.environment}\n`);
   }
   if (tail.docs !== undefined) {
-    const docs = promptDocs(tail.docs.docs, tail.docs.decision);
-    const kinds = promptTemplateKinds(tail.docs.decision.mode, tail.docs.docs, tail.docs.decision);
+    const { entries, omitted } = promptDocs(tail.docs.docs);
+    const kinds = promptTemplateKinds(tail.docs.docs);
     header.push(
-      docs.length > 0
-        ? `添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書${tail.docs.docs.rules === undefined ? "" : " / 決まり"})があります。このうち今回の作業で読む・更新する文書を以下の <docs> に再掲します(内容は添付と同じ)。`
-        : "添付の <docs> にはプロジェクトの文書(設計書 / 仕様書 / 引継ぎ書)があります(まだない場合は空です)。",
+      entries.length > 0
+        ? "添付の <docs> にはプロジェクトの文書(仕様書 / 作業メモ / 決まり)があります。このうち作業メモと決まりを以下の <docs> に再掲します(内容は添付と同じ)。"
+        : "添付の <docs> にはプロジェクトの文書(仕様書 / 作業メモ / 決まり)があります(まだない場合は空です)。",
       ...(kinds.length > 0 ? [`続く <templates> は文書のひな型です。`] : []),
     );
     content = appendRawBlock(
       content,
       renderDocsBlock(
-        docs,
+        entries,
         tail.docs.transform ?? ((t) => t),
-        docNotes(tail.docs),
+        [
+          ...docsNotes(tail.docs.docs),
+          ...(omitted.length === 0
+            ? []
+            : [`長いためここに載せていない文書(添付の <docs> にあります): ${omitted.map((d) => d.relativePath).join("、")}`]),
+        ],
       ),
     );
     if (kinds.length > 0) {
@@ -429,7 +369,7 @@ export function buildPromptText(
 }
 
 /**
- * 本文の末尾に <docs> / <db_schema> / <task> / <plan> / <procedure> / <instruction> をこの順で
+ * 本文の末尾に <docs> / <db_schema> / <follow_up> / <task> / <procedure> / <instruction> をこの順で
  * 連結し、先頭にリマインダを付ける。末尾に何もなければ本文をそのまま返す。
  */
 export function assembleOutput(body: string, tail: OutputTail): string {
@@ -440,7 +380,7 @@ export function assembleOutput(body: string, tail: OutputTail): string {
       renderDocsBlock(
         packDocs(tail.docs.docs),
         tail.docs.transform ?? ((t) => t),
-        docNotes(tail.docs),
+        docsNotes(tail.docs.docs),
       ),
     );
   }

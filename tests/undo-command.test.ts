@@ -3,9 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
-import { listCommand } from "../src/commands/list.ts";
 import { undoCommand } from "../src/commands/undo.ts";
-import { resolveDiffPair } from "../src/commands/show.ts";
 import { sjisEncode } from "../src/core/sjis.ts";
 import { listHistoryIds } from "../src/infra/history.ts";
 
@@ -114,64 +112,5 @@ describe("undoCommand (§4.2)", () => {
     writeFileSync(join(dir, "legacy.vb"), sjis("手修正した内容\r\n"));
     expect(await undoCommand(["--root", dir, "--yes"])).toBe(0);
     expect(new Uint8Array(readFileSync(join(dir, "legacy.vb")))).toEqual(ORIGINAL_VB);
-  });
-});
-
-describe("listCommand (§4.4)", () => {
-  it("履歴一覧を表示して 0 で終了する", async () => {
-    const dir = await setupApplied();
-    expect(await listCommand(["--root", dir])).toBe(0);
-  });
-
-  it("履歴がなくても 0 で終了する", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tazuna-list-empty-"));
-    expect(await listCommand(["--root", dir])).toBe(0);
-  });
-});
-
-describe("resolveDiffPair (§4.3)", () => {
-  it("通常は before/after、create は空 vs after、--mine は after vs 現在", async () => {
-    const dir = await setupApplied();
-    const id = listHistoryIds(dir)[0] as string;
-    const hdir = join(dir, ".tazuna", "history", id);
-
-    const rep = resolveDiffPair(
-      dir,
-      hdir,
-      { path: "legacy.vb", op: "replace", applied: true, blocks: 1, appliedBlocks: 1, beforeSha256: "x", afterSha256: "y" },
-      false,
-    );
-    expect(rep).toMatchObject({
-      left: join(hdir, "before", "legacy.vb"),
-      right: join(hdir, "after", "legacy.vb"),
-    });
-
-    const created = resolveDiffPair(
-      dir,
-      hdir,
-      { path: "sub/new.ts", op: "create", applied: true, blocks: 0, appliedBlocks: 0, beforeSha256: null, afterSha256: "y" },
-      false,
-    );
-    expect("error" in created).toBe(false);
-    if (!("error" in created)) {
-      expect(created.right).toBe(join(hdir, "after", "sub/new.ts"));
-      expect(created.left).not.toBe(join(hdir, "before", "sub/new.ts")); // 空ファイル代替
-    }
-
-    const mine = resolveDiffPair(
-      dir,
-      hdir,
-      { path: "legacy.vb", op: "replace", applied: true, blocks: 1, appliedBlocks: 1, beforeSha256: "x", afterSha256: "y" },
-      true,
-    );
-    expect(mine).toMatchObject({ right: join(dir, "legacy.vb") });
-
-    const mineDeleted = resolveDiffPair(
-      dir,
-      hdir,
-      { path: "old.txt", op: "delete", applied: true, blocks: 0, appliedBlocks: 0, beforeSha256: "x", afterSha256: null },
-      true,
-    );
-    expect("error" in mineDeleted).toBe(true);
   });
 });

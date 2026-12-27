@@ -4,7 +4,7 @@
  * tazuna init も .sln などが無いときはこれを使う。
  *
  * - 既に設定ファイルがあれば(旧名の slnmix.config.json でも)何もしない(冪等。中身は変えない)
- * - その場所に .sln / .vbproj / .csproj があれば作らない(従来の solution 構成で動くため)
+ * - その場所に .sln / .slnx / .vbproj / .csproj があれば作らない(従来の solution 構成で動くため)
  * - git のリポジトリの中なら extraRoots を書かない(git が管理しているファイルが対象。設計書 §25.7)。
  *   v0.18.0 から、実際にあるファイルの拡張子を見て include / exclude を書く(includePlanner.ts)。
  *   ファイルがまだ無ければ書かない(すべてが対象)
@@ -20,6 +20,7 @@
 import * as path from "node:path";
 import { PACK_COMMAND } from "../brand.ts";
 import { planInclude, type IncludePlan, type PlannerFile } from "./includePlanner.ts";
+import { TARGET_FILE, TARGET_FILES_LABEL } from "./projectLanguage.ts";
 import { CONFIG_FILE_NAME, configFileNameIn, hasConfigFile } from "./slnmixConfig.ts";
 
 export interface InitConfigDeps {
@@ -144,12 +145,12 @@ export function initConfig(
   }
   const configPath = path.join(rootDir, CONFIG_FILE_NAME);
   const names = deps.listFileNames(rootDir) ?? [];
-  const solutionFiles = names.filter((name) => /\.(sln|vbproj|csproj)$/i.test(name)).sort();
+  const solutionFiles = names.filter((name) => TARGET_FILE.test(name)).sort();
   if (solutionFiles.length > 0) {
     return {
       kind: "error",
       message: [
-        `${rootDir} には ${solutionFiles.join(", ")} があります。VB.NET / C# のプロジェクトは設定なしで npx ${PACK_COMMAND} を実行できます(kind: "generic" は .sln / .vbproj / .csproj の無いプロジェクト向け)。`,
+        `${rootDir} には ${solutionFiles.join(", ")} があります。VB.NET / C# のプロジェクトは設定なしで npx ${PACK_COMMAND} を実行できます(kind: "generic" は ${TARGET_FILES_LABEL} の無いプロジェクト向け)。`,
       ].join("\n"),
     };
   }

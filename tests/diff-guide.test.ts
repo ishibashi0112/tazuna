@@ -3,32 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand, lineChangeLabel } from "../src/commands/apply.ts";
-import { describeWatchResult } from "../src/commands/watch.ts";
-import { findWindowsVscode, isVscodeExecutable, resolveVscodeCommand } from "../src/commands/show.ts";
-import { buildCommitMessage } from "../src/core/commit-message.ts";
 import { countLineChanges } from "../src/core/diff.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
-
-describe("コミットの件名: 概要の見出しは外す (規約文 v6)", () => {
-  it("見出しだけの行 (**変更概要** / ## 概要) は飛ばして、次の行を件名にする", () => {
-    for (const label of ["**変更概要**", "## 概要", "変更の概要:", "Summary"]) {
-      const m = buildCommitMessage(doc(label, "受注一覧に得意先コードの絞り込みを追加", "", "検索条件を増やす。"), "id", 1);
-      expect(m.subject, label).toBe("受注一覧に得意先コードの絞り込みを追加");
-      expect(m.message, label).toBe(
-        doc("受注一覧に得意先コードの絞り込みを追加", "", "検索条件を増やす。", "", "Tazuna-History: id", ""),
-      );
-    }
-  });
-
-  it("同じ行の「変更概要: 」は外す。見出しでない語 (概要を更新・要約処理) は残す", () => {
-    expect(buildCommitMessage("変更概要: CSV 出力を追加", "id", 1).subject).toBe("CSV 出力を追加");
-    expect(buildCommitMessage("**概要**：CSV 出力を追加", "id", 1).subject).toBe("CSV 出力を追加");
-    expect(buildCommitMessage("概要を更新する画面を追加", "id", 1).subject).toBe("概要を更新する画面を追加");
-    expect(buildCommitMessage("要約処理を修正", "id", 1).subject).toBe("要約処理を修正");
-  });
-});
 
 describe("適用の結果に添える増減の行数", () => {
   it("足した行と消した行を数える", () => {
@@ -102,54 +80,7 @@ describe("適用の結果に添える増減の行数", () => {
       const text = output.join("");
       expect(text).toContain("replace a.txt — 1/1 ブロック (+2 -1 行)");
       expect(text).toContain("create  b.txt (+3 -0 行)");
-      expect(text).toContain("VS Code のソース管理、または `tazuna show`");
+      expect(text).toContain("差分は VS Code のソース管理 (git diff) で確かめられます。戻すときは `tazuna undo` です。");
     });
-  });
-
-  it("watch の結果の行も差分の見方を案内する", () => {
-    const r = describeWatchResult(
-      { kind: "applied", files: 2, reportCopied: false },
-      { path: "changes.md", tidy: null, rootOption: null },
-    );
-    expect(r.details).toEqual(["差分を VS Code のソース管理か tazuna show で確認してからビルドしてください"]);
-  });
-});
-
-describe("Windows で VS Code (Code.exe) を見つける", () => {
-  const user = "C:\\Users\\taro\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe";
-  const system = "C:\\Program Files\\Microsoft VS Code\\Code.exe";
-  const env = { LOCALAPPDATA: "C:\\Users\\taro\\AppData\\Local", ProgramFiles: "C:\\Program Files" };
-
-  it("ユーザーごとのインストール先を先に、無ければシステム全体のインストール先を探す", () => {
-    expect(findWindowsVscode(env, (p) => p === user || p === system)).toBe(user);
-    expect(findWindowsVscode(env, (p) => p === system)).toBe(system);
-    expect(findWindowsVscode(env, () => false)).toBeNull();
-  });
-
-  it("環境変数が UNC・相対パスなら使わない", () => {
-    const seen: string[] = [];
-    const exists = (p: string): boolean => {
-      seen.push(p);
-      return true;
-    };
-    expect(findWindowsVscode({ LOCALAPPDATA: "\\\\server\\share", ProgramFiles: "relative\\dir" }, exists)).toBeNull();
-    expect(seen).toEqual([]);
-  });
-
-  it("既定の \"code\" のときだけ探す (Windows 以外・設定で指定したものはそのまま)", () => {
-    const found = (p: string): boolean => p === user;
-    expect(resolveVscodeCommand("code", "win32", env, found)).toBe(user);
-    expect(resolveVscodeCommand("code", "win32", env, () => false)).toBe("code");
-    expect(resolveVscodeCommand("code", "darwin", env, found)).toBe("code");
-    expect(resolveVscodeCommand("D:\\tools\\VSCode\\Code.exe", "win32", env, found)).toBe("D:\\tools\\VSCode\\Code.exe");
-  });
-
-  it("Code.exe は終わりを待たずに起動する (code / code.cmd は従来どおり)", () => {
-    expect(isVscodeExecutable(user)).toBe(true);
-    expect(isVscodeExecutable("D:/tools/VSCode/code.exe")).toBe(true);
-    expect(isVscodeExecutable("C:\\Users\\taro\\AppData\\Local\\Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe")).toBe(true);
-    expect(isVscodeExecutable("code")).toBe(false);
-    expect(isVscodeExecutable("/usr/local/bin/code")).toBe(false);
-    expect(isVscodeExecutable("C:\\tools\\vscode.exe")).toBe(false);
   });
 });

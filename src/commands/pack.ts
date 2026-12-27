@@ -2,8 +2,9 @@
  * tazuna pack — コードベースを AI チャットに渡す 1 ファイル(repomix 互換のパック)と、
  * チャット本文に貼る指示テキスト(.prompt.md)を作る(旧 slnmix)。
  *
- * .sln / .vbproj / .csproj の論理構成(Link・DependentUpon 解決済み)か、設定ファイルの extraRoots に宣言した
- * ディレクトリ(kind: "generic")に基づく。解析・出力は src/pack/ のコアが担い、ここは引数処理とファイル I/O。
+ * .sln / .slnx / .vbproj / .csproj の論理構成(Link・DependentUpon 解決済み)と、そこに書かれていないファイル
+ * (フロントエンド・設定・文書など。git が管理しているもの)か、git が管理しているファイル(kind: "generic")に基づく。
+ * 解析・出力は src/pack/ のコアが担い、ここは引数処理とファイル I/O。
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -12,20 +13,13 @@ import { INIT_COMMAND, PACK_COMMAND, TOOL_NAME } from "../brand.ts";
 import { writeClipboardSync } from "../infra/clipboard.ts";
 import { err } from "../infra/term.ts";
 import { maskCredentials } from "../core/mask.ts";
-import {
-  DEFAULT_PROCEDURE_MODE,
-  isProcedureMode,
-  PROCEDURE_MODES,
-  PROCEDURE_VERSION,
-  renderBuiltinProcedure,
-} from "../pack/assets/procedure.ts";
+import { PROCEDURE_VERSION, renderBuiltinProcedure } from "../pack/assets/procedure.ts";
 import { describeAutoTests, detectAutoTests } from "../pack/autoTests.ts";
-import { describeDbSchema, resolveDbSchema } from "../pack/dbChecks.ts";
+import { describeDbSchema, resolveDbSchema } from "../pack/dbSchema.ts";
 import { buildDesignerFileMatcher } from "../pack/designerFileFilter.ts";
-import { allDocs, decideMode, describeDocs, docsReadmePath, isBuiltinDocsReadme, isClosedDesign, oldLayoutSpecs, resolveDocs, syncDecision, type DocsResolution, type SyncTarget } from "../pack/docs.ts";
-import { crosscheckDocs, lookupStaleSpecs } from "./docs-check-run.ts";
-import { recordSeen, type SpecSyncState } from "./spec-sync.ts";
-import { describeStaleFiles } from "../core/spec-sync.ts";
+import { describeDocs, docsReadmePath, isBuiltinDocsReadme, packDocs, resolveDocs } from "../pack/docs.ts";
+import { collectFollowUp } from "./follow-up.ts";
+import { recordSeen } from "./spec-sync.ts";
 import { PASTE_LIMIT_CHARS, planHandoff } from "../pack/handoff.ts";
 import { initConfig } from "../pack/initConfig.ts";
 import { describeCreatedGenericConfig, findRepositoryRoot, GENERATED_OUTPUTS } from "../pack/initProject.ts";
@@ -34,22 +28,19 @@ import { describeInstruction, resolveInstructionFile } from "../pack/instruction
 import {
   assembleOutput,
   buildPromptText,
-  type DocsTail,
-  resolvePlan,
+  type OutputTail,
   resolveProcedure,
   resolveTask,
-  type TaskResolution,
 } from "../pack/procedureFile.ts";
 import { DOC_TEMPLATES_DIR } from "../pack/assets/docTemplates.ts";
-import { buildRepomixOutput, formatLabelCounts, type RepomixSource } from "../pack/services/repomixExporter.ts";
+import { buildRepomixOutput, formatLabelCounts } from "../pack/services/repomixExporter.ts";
 import { CONFIG_FILE_NAME, configFileNameIn, LEGACY_CONFIG_FILE_NAME, loadSlnmixConfig } from "../pack/slnmixConfig.ts";
-import { projectLanguageOf, type ProjectLanguage } from "../pack/projectLanguage.ts";
-import { parseSln } from "../pack/slnParser.ts";
-import { parseVbproj } from "../pack/vbprojParser.ts";
+import { TARGET_FILES_LABEL, type ProjectLanguage } from "../pack/projectLanguage.ts";
+import { planOuterFiles, type OuterFilesPlan } from "../pack/outerFiles.ts";
+import { loadProjects, type LoadedProjects } from "../pack/projectLoader.ts";
 import {
   createGitignoreEvaluator,
   fileSizeOf,
-  findTargetQuietly,
   FS_DEPS,
   isDirectoryPath,
   isFilePath,
@@ -60,19 +51,26 @@ import {
   printDiagnostics,
   readFileHead,
   readSourceTextFile,
+  resolvePackTarget,
   resolveTargetAndRoot,
   withoutOwnFiles,
 } from "./pack-io.ts";
 
 export const PACK_USAGE = `使い方:
-  ${PACK_COMMAND} [<solution.sln | project.vbproj | project.csproj | ディレクトリ>] [オプション]
+  ${PACK_COMMAND} [<ソリューション | プロジェクトファイル | ディレクトリ>] [オプション]
 
-  入力を省略するとカレントディレクトリ(ディレクトリ指定ならその直下)の
-  *.sln を自動検出します(なければ *.vbproj / *.csproj。複数ある場合は候補を表示)。
+  入力を省略するとカレントディレクトリ(ディレクトリ指定ならそこ)から ${TARGET_FILES_LABEL} を
+  探します。直下に無ければ下のフォルダも探し、ソリューションが無ければ見つけたプロジェクトすべてを
+  使います(ソリューションが複数ある場合は候補を表示)。参照先のプロジェクト(ProjectReference)も入ります。
   その場所の設定ファイル(${CONFIG_FILE_NAME}。旧名の ${LEGACY_CONFIG_FILE_NAME} も読みます)に
-  "target": "dotnet/App.sln" があればそれを使います。同じ設定が "kind": "generic" なら
-  .sln / .vbproj / .csproj を探さず、git が管理しているファイル(extraRoots を書けば、宣言した
-  ディレクトリだけ)でパックします(.sln の無いプロジェクト。${INIT_COMMAND} で作成)。
+  "target": "dotnet/App.sln" があればそれを使います。
+
+  プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書・SQL など)も、git が管理している
+  ものから種類を見て入れます。入れたくないものは設定ファイルの "exclude": ["web/legacy/**"] に書けます。
+  プロジェクトファイルを直接指定したときは、そのプロジェクトと参照先だけにします。
+
+  設定ファイルが "kind": "generic" なら ${TARGET_FILES_LABEL} を探さず、git が管理している
+  ファイル(extraRoots を書けば、宣言したディレクトリだけ)でパックします(${INIT_COMMAND} で作成)。
 
   ルート(<file path> の基準。設定ファイル・protocol.md・docs/・出力先もここ)は
   --root > 入力のディレクトリから上に向かって最初に見つかる設定ファイルの場所
@@ -102,25 +100,14 @@ export const PACK_USAGE = `使い方:
       --no-instruction  規約文(<instruction>)を出さない
       --task <file|text>  依頼内容を <task> として同梱する。ファイルが存在すれば
                         読み込み、なければ文字列として扱う
-      --mode <full|plan|implement|design>
-                        作業手順(<procedure>)のモード(既定: full。docs 連携時は
-                        設計書の状態から自動選択)
-      --design <名前|file>
-                        design モードで対象の設計書を指定
       --init-docs       docs/ 連携だけを設定する(${INIT_COMMAND} に含まれる)
       --init-config     .sln の無いプロジェクト向けの ${CONFIG_FILE_NAME}
                         (kind: "generic"。拡張子を見て include / exclude を書く)
                         だけを作る(${INIT_COMMAND} に含まれる)
-      --sync            仕様書をコードに合わせるだけのパックを作る(仕様書を書いた後にコードが
-                        変わった仕様書と、0.42.0 までの章立ての仕様書を選び、書き直しの依頼を
-                        <task> に入れる。コードは変えない)
-      --spec <名前|file>
-                        --sync で書き直す仕様書を指定する(複数指定可。変わっていなくても対象にする)
-      --plan <file>     implement モードで承認済みの方針を <plan> として同梱する
       --procedure-file <path>
                         作業手順文を明示指定(既定: ルートの procedure.md。なければ内蔵既定文)
       --no-procedure    <procedure> を出さない
-      --print-procedure 内蔵の作業手順文を標準出力に書いて終了(--mode 併用可)
+      --print-procedure 内蔵の作業手順文を標準出力に書いて終了
       --prompt-output <file>
                         チャット本文に貼る指示テキストの出力先(既定: パックと同じ場所の
                         <出力名>.prompt.md。--stdout のときは指定時のみ書く)
@@ -144,107 +131,92 @@ function defaultPromptPath(outputPath: string): string {
   return `${base}.prompt.md`;
 }
 
+const LOADER_DEPS = { ...FS_DEPS, readTextFile: readSourceTextFile };
+
 /**
  * --print-procedure 用: 入力(省略時は自動検出)のプロジェクトの言語。診断は出さない
  * (手順文を標準出力に書くだけのため)。入力が見つからなければ undefined(Visual Basic の文面)
  */
 function languagesForPrint(input: string | undefined): ProjectLanguage[] | undefined {
-  const targetPath = findTargetQuietly(input);
-  if (targetPath === undefined) {
+  const target = resolvePackTarget(input);
+  if (target.kind !== "file" && target.kind !== "projects") {
     return undefined;
   }
-  if (!/\.sln$/i.test(targetPath)) {
-    const language = projectLanguageOf(targetPath);
-    return language === undefined ? undefined : [language];
-  }
-  const content = readSourceTextFile(targetPath);
-  if (content === undefined) {
-    return undefined;
-  }
-  return parseSln(content, targetPath, FS_DEPS).projects.map((project) => project.language);
+  const paths = target.kind === "file" ? [target.path] : target.paths;
+  return loadProjects(paths, path.dirname(paths[0] ?? ""), LOADER_DEPS).projects.map((p) => p.parseResult.language);
 }
 
-/** 入力(.sln / .vbproj / .csproj)から RepomixSource[] を組み立てる */
-function collectSources(targetPath: string): RepomixSource[] {
-  const content = readSourceTextFile(targetPath);
-  if (content === undefined) {
-    throw new Error(`ファイルを読み込めません: ${targetPath}`);
+/** 対象のプロジェクトを読み、診断と、参照をたどって足したものを知らせる */
+function loadTargetProjects(targetPaths: readonly string[], rootDir: string): LoadedProjects {
+  const loaded = loadProjects(targetPaths, rootDir, LOADER_DEPS);
+  for (const { label, diagnostics } of loaded.diagnostics) {
+    printDiagnostics(label, diagnostics);
   }
-
-  if (/\.sln$/i.test(targetPath)) {
-    const slnResult = parseSln(content, targetPath, FS_DEPS);
-    printDiagnostics(path.basename(targetPath), slnResult.diagnostics);
-    const sources: RepomixSource[] = [];
-    for (const project of slnResult.projects) {
-      if (!project.exists) {
-        err(`[warning] プロジェクトが見つかりません(スキップ): ${project.absolutePath}`);
-        continue;
-      }
-      const xml = readSourceTextFile(project.absolutePath);
-      if (xml === undefined) {
-        err(`[error] プロジェクトを読み込めません(スキップ): ${project.absolutePath}`);
-        continue;
-      }
-      const parseResult = parseVbproj(xml, project.absolutePath, FS_DEPS);
-      printDiagnostics(project.name, parseResult.diagnostics);
-      sources.push({ label: project.name, parseResult });
-    }
-    return sources;
+  if (loaded.followed.length > 0) {
+    err(`参照をたどって足したプロジェクト: ${loaded.followed.join("、")}`);
   }
-
-  const parseResult = parseVbproj(content, targetPath, FS_DEPS);
-  const label = path.basename(targetPath).replace(/\.(vbproj|csproj)$/i, "");
-  printDiagnostics(label, parseResult.diagnostics);
-  return [{ label, parseResult }];
+  return loaded;
 }
 
-type SyncChoice = { kind: "targets"; targets: SyncTarget[] } | { kind: "nothing" | "error"; lines: string[] };
+/** 「web/ 28 件・docs/ 2 件・直下 4 件」(多い順に 5 つまで) */
+function describeByDirectory(entries: ReadonlyArray<{ directory: string; count: number }>): string {
+  const shown = entries.slice(0, 5).map((e) => `${e.directory === "" ? "直下" : `${e.directory}/`} ${e.count} 件`);
+  return `${shown.join("・")}${entries.length > 5 ? ` ほか ${entries.length - 5} か所` : ""}`;
+}
 
-/** --sync で書き直す仕様書を選ぶ (--spec があればそれ、無ければ書いた後にコードが変わったものと、前の版の章立てのものすべて) */
-function chooseSyncTargets(rootDir: string, docs: DocsResolution, state: SpecSyncState, names: readonly string[] | undefined): SyncChoice {
-  if (docs.spec.length === 0) {
-    return {
-      kind: "error",
-      lines: [`仕様書がまだありません(${docs.config.spec}/)。${PACK_COMMAND} で作ったパックを渡し、AI に画面・機能の名前を伝えて仕様書を書くよう頼んでください。`],
-    };
-  }
-  const oldLayout = new Set(oldLayoutSpecs(docs).map((s) => s.relativePath));
-  let specs = docs.spec.filter((s) => oldLayout.has(s.relativePath) || state.stale.some((stale) => stale.path === s.relativePath));
-  if (names !== undefined) {
-    const stem = (p: string): string => path.posix.basename(p.replace(/\\/g, "/")).replace(/\.md$/i, "").normalize("NFC").toLowerCase();
-    const missing = names.filter((name) => !docs.spec.some((s) => stem(s.relativePath) === stem(name)));
-    if (missing.length > 0) {
-      return {
-        kind: "error",
-        lines: [`--spec に一致する仕様書がありません: ${missing.join(", ")}(ある仕様書: ${docs.spec.map((s) => stem(s.relativePath)).join(", ")})`],
-      };
+/** プロジェクトファイルに書かれていないファイルのうち、入れたもの・入れていないものを知らせる */
+function reportOuterFiles(plan: OuterFilesPlan, included: ReadonlyArray<{ path: string; chars: number }>, configName: string): void {
+  if (included.length > 0) {
+    const counts = new Map<string, number>();
+    for (const { path: file } of included) {
+      const directory = file.includes("/") ? (file.split("/")[0] ?? "") : "";
+      counts.set(directory, (counts.get(directory) ?? 0) + 1);
     }
-    specs = docs.spec.filter((s) => names.some((name) => stem(s.relativePath) === stem(name)));
+    const byDirectory = [...counts].map(([directory, count]) => ({ directory, count })).sort((a, b) => b.count - a.count);
+    const chars = included.reduce((sum, file) => sum + file.chars, 0);
+    err(
+      `プロジェクトファイル以外のファイル: ${included.length} 件 / 約 ${Math.ceil(chars / 1000)}K 文字(${describeByDirectory(byDirectory)}。入れたくないものは ${configName} の exclude に書けます)`,
+    );
   }
-  if (specs.length === 0) {
-    return {
-      kind: "nothing",
-      lines: [
-        docs.spec.length > state.unknown.length
-          ? `仕様書 ${docs.spec.length - state.unknown.length} 件は、書いた後にコードが変わっていません(パックは作っていません)。`
-          : "コードと比べられる仕様書がありません(パックは作っていません)。",
-        ...(state.unknown.length > 0
-          ? [`比べる元の無い仕様書: ${state.unknown.join("、")}(記録が無く、コミットもしていないため)`]
-          : []),
-        `それでも照らし直すときは ${PACK_COMMAND} --sync --spec <名前> を使ってください。`,
-      ],
-    };
+  const omitted = plan.plan?.omitted ?? [];
+  if (omitted.length > 0) {
+    err(
+      `種類を見て入れていないファイル: ${omitted
+        .slice(0, 5)
+        .map((o) => `${o.label} ${o.count} 件(${o.reason})`)
+        .join("、")}${omitted.length > 5 ? ` ほか ${omitted.length - 5} 種類` : ""}`,
+    );
   }
-  const issues = crosscheckDocs(rootDir, docs, new Set(specs.map((s) => s.relativePath)));
-  return {
-    kind: "targets",
-    targets: specs.map((spec) => ({
-      spec,
-      files: state.stale.find((s) => s.path === spec.relativePath)?.files ?? [],
-      findings: issues.filter((i) => i.path === spec.relativePath).map((i) => (i.line === null ? i.message : `${i.line} 行目: ${i.message}`)),
-      oldLayout: oldLayout.has(spec.relativePath),
-    })),
-  };
+  if (plan.otherApps.length > 0) {
+    err(`別のソリューションのフォルダは入れていません: ${plan.otherApps.join("、")}`);
+  }
+  if (plan.uncompiled.length > 0) {
+    const total = plan.uncompiled.reduce((sum, u) => sum + u.count, 0);
+    err(`どのプロジェクトにも入っていない .vb / .cs ${total} 件は入れていません(${describeByDirectory(plan.uncompiled)})`);
+  }
+}
+
+/**
+ * 0.46.0 で無くしたオプション。前の版の打ち方で止まらないように、受け取って 1 行で知らせ、ふつうのパックを作る
+ * (意味はチャットで頼めば同じことができる)
+ */
+const REMOVED_OPTIONS = {
+  mode: { type: "string" },
+  design: { type: "string" },
+  plan: { type: "string" },
+  adopt: { type: "string" },
+  spec: { type: "string", multiple: true },
+  quick: { type: "boolean" },
+  sync: { type: "boolean" },
+} as const;
+
+function removedOptionNote(used: readonly string[]): string {
+  const how = used.some((name) => name === "sync" || name === "spec")
+    ? "仕様書を今のコードに合わせるときは、チャットで「仕様書を今のコードに合わせて」と頼んでください"
+    : used.includes("plan")
+      ? "決まった方針があれば --task <file> で渡すか、チャットに書いてください"
+      : "先に相談したいときは、チャットに「まず相談したい」と書いてください";
+  return `注記: ${used.map((name) => `--${name}`).join(" / ")} は ${TOOL_NAME} 0.46.0 で無くなりました。無視してふつうのパックを作ります(${how})`;
 }
 
 export function packCommand(argv: string[]): number {
@@ -264,11 +236,8 @@ export function packCommand(argv: string[]): number {
       "include-generated": { type: "boolean", default: false },
       "instruction-file": { type: "string" },
       task: { type: "string" },
-      mode: { type: "string" },
-      design: { type: "string" },
       "init-docs": { type: "boolean", default: false },
       "init-config": { type: "boolean", default: false },
-      plan: { type: "string" },
       "procedure-file": { type: "string" },
       "no-procedure": { type: "boolean", default: false },
       "no-instruction": { type: "boolean", default: false },
@@ -277,10 +246,7 @@ export function packCommand(argv: string[]): number {
       "no-prompt": { type: "boolean", default: false },
       "print-prompt": { type: "boolean", default: false },
       "no-clip": { type: "boolean", default: false },
-      quick: { type: "boolean", default: false },
-      adopt: { type: "string" },
-      sync: { type: "boolean", default: false },
-      spec: { type: "string", multiple: true },
+      ...REMOVED_OPTIONS,
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: true,
@@ -291,28 +257,18 @@ export function packCommand(argv: string[]): number {
     return 0;
   }
 
-  // 0.42.0 までの tests / record モードは段を無くしたので full にする (前の版の打ち方でも止めない。0.44.0。
-  // 記録の手前だった設計書は、モードの自動選択と同じく flow.json から仕様書の書き直しの依頼になる)
-  let explicitMode = values.mode;
-  if (explicitMode === "tests" || explicitMode === "record") {
-    err(
-      `注記: --mode ${explicitMode} は ${TOOL_NAME} 0.43.0 で無くなったため --mode full として扱います(開発の流れの段を無くしたため。次からは --mode を省略して構いません)`,
-    );
-    explicitMode = "full";
-  }
-  if (explicitMode !== undefined && !isProcedureMode(explicitMode)) {
-    err(`--mode は ${PROCEDURE_MODES.join(" / ")} のいずれかを指定してください: ${explicitMode}`);
-    return 1;
+  const removed = Object.keys(REMOVED_OPTIONS).filter((name) => values[name as keyof typeof REMOVED_OPTIONS] !== undefined);
+  if (removed.length > 0) {
+    err(removedOptionNote(removed));
   }
   if (values["print-procedure"]) {
     // カレント(または --root)の設定が kind: "generic" なら generic 向けの文面にする
     const printRoot = path.resolve(process.cwd(), values.root ?? ".");
     const printConfig = loadSlnmixConfig(printRoot, { readTextFile: readSourceTextFile });
     process.stdout.write(
-      renderBuiltinProcedure(explicitMode ?? DEFAULT_PROCEDURE_MODE, {
+      renderBuiltinProcedure({
         docs: "placeholder",
         tests: "placeholder",
-        db: "placeholder",
         layout: printConfig.config.kind,
         // C# のプロジェクトがあれば C# の語句にする(入力が見つからなければ Visual Basic)
         languages: printConfig.config.kind === "generic" ? undefined : languagesForPrint(positionals[0]),
@@ -320,46 +276,6 @@ export function packCommand(argv: string[]): number {
     );
     return 0;
   }
-  if (explicitMode === "implement" && values.plan === undefined) {
-    err(
-      "--mode implement には --plan <file>(承認済みの方針)が必要です。先に --mode plan で方針を出し、確認したものを渡してください。",
-    );
-    return 1;
-  }
-  if (explicitMode !== "implement" && values.plan !== undefined) {
-    err("--plan は --mode implement でのみ使えます。");
-    return 1;
-  }
-  // 0.43.0 で開発の流れ (前提 → テスト → 実装 → 記録の段と承認) を無くした。前の版の打ち方には 1 行で知らせる
-  if (values.adopt !== undefined) {
-    err(
-      `--adopt は ${TOOL_NAME} 0.43.0 で無くなりました(開発の流れの段と承認を無くしたため)。今の画面の仕様書は、動作確認が取れた回に AI がコードから書きます。設計書を書くときは --mode design --design <名前> を使ってください。`,
-    );
-    return 1;
-  }
-  if (values.quick) {
-    if (explicitMode !== undefined && explicitMode !== "full") {
-      err("--quick は --mode full と同じです(0.43.0 で開発の流れの段を無くしたため)。--quick を外してください。");
-      return 1;
-    }
-    err("注記: --quick は 0.43.0 から --mode full と同じです(開発の流れの段を無くしたため。次からは付けなくて構いません)");
-  }
-
-  const sync = values.sync;
-  if (values.spec !== undefined && !sync) {
-    err("--spec は --sync と一緒に使います(例: --sync --spec 受注入力)。");
-    return 1;
-  }
-  if (sync) {
-    const others = (["mode", "design", "plan", "task"] as const).filter((name) => values[name] !== undefined);
-    if (others.length > 0 || values.quick) {
-      err(
-        `--sync は仕様書をコードに合わせるだけのパックを作るため、${[...others.map((name) => `--${name}`), ...(values.quick ? ["--quick"] : [])].join(" / ")} と一緒に使えません。`,
-      );
-      return 1;
-    }
-  }
-
   // .sln の無いプロジェクト向けの設定ファイルを作る(入力の解決より前。.sln は無い前提)
   if (values["init-config"]) {
     const initRoot = path.resolve(process.cwd(), values.root ?? positionals[0] ?? ".");
@@ -415,7 +331,7 @@ export function packCommand(argv: string[]): number {
     }
     return 1;
   }
-  const { targetPath, rootDir } = resolved;
+  const { targetPaths, projectOnly, rootDir } = resolved;
 
   // docs/ 連携の初回セットアップ(パックは作らない)
   if (values["init-docs"]) {
@@ -436,14 +352,14 @@ export function packCommand(argv: string[]): number {
     }
     if (result.errors.length === 0) {
       err(
-        `docs/ 連携を有効にしました。以後は npx ${PACK_COMMAND} を実行するだけで、文書の状態に応じたモードでパックと本文用テキストを作ります。`,
+        `docs/ 連携を有効にしました。以後は npx ${PACK_COMMAND} で作るパックに文書が入り、仕様書は AI がコードと一緒に直します。`,
       );
     }
     return result.errors.length === 0 ? 0 : 1;
   }
 
-  const sources = targetPath === undefined ? [] : collectSources(targetPath);
-  if (targetPath !== undefined && sources.length === 0) {
+  const sources = targetPaths === undefined ? [] : loadTargetProjects(targetPaths, rootDir).projects;
+  if (targetPaths !== undefined && sources.length === 0) {
     err("出力対象のプロジェクトがありません。");
     return 1;
   }
@@ -452,7 +368,7 @@ export function packCommand(argv: string[]): number {
   // (generic 構成では Designer が無いので指定は無視する)
   const designerFilePatterns = values["include-designer-file"] ?? [];
   let includeSensitive: boolean | ((logicalPath: string) => boolean) = values["include-designer"];
-  if (targetPath === undefined && (designerFilePatterns.length > 0 || values["include-designer"])) {
+  if (targetPaths === undefined && (designerFilePatterns.length > 0 || values["include-designer"])) {
     err('[warning] kind: "generic" の構成では --include-designer / --include-designer-file は無視します');
   } else if (designerFilePatterns.length > 0) {
     if (values["include-designer"]) {
@@ -475,30 +391,38 @@ export function packCommand(argv: string[]): number {
   const configName = configFileNameIn(rootDir, isFilePath);
   printDiagnostics(configName, configResult.diagnostics);
   const config = configResult.config;
-  const layout = targetPath === undefined ? "generic" : "solution";
-  // generic 構成で extraRoots が無ければ、git が管理しているファイルを対象にする(設計書 §25.7)
+  const layout = targetPaths === undefined ? "generic" : "solution";
+  // extraRoots が無ければ、git が管理しているファイルを使う。generic 構成では対象そのもの(設計書 §25.7)、solution 構成では
+  // プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書など)を足すため。プロジェクトファイルを引数で
+  // 直接指定したときは、そのプロジェクト(と参照先)だけを見たいとみなして足さない
   let gitFiles: string[] | undefined;
-  if (layout === "generic" && config.extraRoots.length === 0) {
+  if (config.extraRoots.length === 0 && (layout === "generic" || !(projectOnly || values["legacy-paths"]))) {
     const listed = listGitFiles(rootDir);
-    if (!listed.ok) {
+    if (!listed.ok && layout === "generic") {
       err(
         `git が管理しているファイルを一覧できません(${listed.message})。git のリポジトリで実行するか、${configName} の extraRoots に対象のディレクトリを書いてください(例: { "path": "src", "kind": "src" })。`,
       );
       return 1;
     }
-    // パック自身の出力(前回の分)は入れない(.gitignore に書いていなくても。本家 repomix と同じ)
-    const defaultOutput = path.join(rootDir, "repomix-output.xml");
-    const outputFile = path.resolve(values.output ?? defaultOutput);
-    gitFiles = withoutOwnFiles(rootDir, listed.files, [
-      defaultOutput,
-      defaultPromptPath(defaultOutput),
-      outputFile,
-      values["prompt-output"] === undefined ? defaultPromptPath(outputFile) : path.resolve(values["prompt-output"]),
-    ]);
+    if (listed.ok) {
+      // パック自身の出力(前回の分)は入れない(.gitignore に書いていなくても。本家 repomix と同じ)
+      const defaultOutput = path.join(rootDir, "repomix-output.xml");
+      const outputFile = path.resolve(values.output ?? defaultOutput);
+      gitFiles = withoutOwnFiles(rootDir, listed.files, [
+        defaultOutput,
+        defaultPromptPath(defaultOutput),
+        outputFile,
+        values["prompt-output"] === undefined ? defaultPromptPath(outputFile) : path.resolve(values["prompt-output"]),
+      ]);
+    } else {
+      err(
+        `プロジェクトファイルに書かれていないファイル(フロントエンドなど)は入れていません(git のリポジトリでないため。入れるときは ${configName} の extraRoots に書いてください。例: { "path": "web", "kind": "web" })`,
+      );
+    }
   }
   if (layout === "solution" && config.kind === "generic") {
     err(
-      `[warning] ${configName} は kind: "generic" ですが、入力に .sln / .vbproj / .csproj が指定されたため従来どおり論理構成で出力します`,
+      `[warning] ${configName} は kind: "generic" ですが、入力に ${TARGET_FILES_LABEL} が指定されたため従来どおり論理構成で出力します`,
     );
   }
   if (config.sources.length > 0) {
@@ -524,29 +448,14 @@ export function packCommand(argv: string[]): number {
     config.docs === undefined
       ? undefined
       : resolveDocs(rootDir, config.docs, { readTextFile: readSourceTextFile, listFileNames: FS_DEPS.listFileNames });
-  // 仕様書を書いた後にコードが変わった仕様書 (v0.45.0)
-  const specSync = docsRead === undefined ? undefined : lookupStaleSpecs(rootDir, docsRead);
-  let syncTargets: SyncTarget[] | undefined;
-  if (sync) {
-    if (docsRead === undefined || specSync === undefined) {
-      err(`--sync には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
-      return 1;
-    }
-    const chosen = chooseSyncTargets(rootDir, docsRead, specSync, values.spec);
-    if (chosen.kind !== "targets") {
-      for (const line of chosen.lines) err(line);
-      return chosen.kind === "nothing" ? 0 : 1;
-    }
-    syncTargets = chosen.targets;
-  }
   const dbSchema = resolveDbSchema(rootDir, { readTextFile: readSourceTextFile });
   const shownElsewhere = new Map<string, string>();
-  for (const entry of docsRead === undefined ? [] : allDocs(docsRead)) {
-    // 済んだ設計書 (status=done) は <docs> にも <file> にも入れない (コードと食い違ったまま AI に届かないように)
-    shownElsewhere.set(
-      entry.relativePath.toLowerCase(),
-      entry.kind === "design" && isClosedDesign(entry) ? "済んだ設計書(status=done)のためパックに入れない" : "<docs>",
-    );
+  for (const entry of docsRead === undefined ? [] : packDocs(docsRead)) {
+    shownElsewhere.set(entry.relativePath.toLowerCase(), "<docs>");
+  }
+  // 済んだ設計書 (前の版の status=done) は <docs> にも <file> にも入れない (コードと食い違ったまま AI に届かないように)
+  for (const entry of docsRead?.closed ?? []) {
+    shownElsewhere.set(entry.relativePath.toLowerCase(), "済んだ設計書(status=done)のためパックに入れない");
   }
   // init が書いた docs/README.md は人向けの説明 (AI には手順文で伝える)。0.42.0 までの版が書いたものには
   // 無くなった承認の流れが書いてあり AI を迷わせるので、どの版のものも <file> に入れない (0.44.0)
@@ -562,21 +471,40 @@ export function packCommand(argv: string[]): number {
       shownElsewhere.set(`${DOC_TEMPLATES_DIR}/${kind}.md`.toLowerCase(), "<templates>");
     }
   }
+  // 前の版のひな型 (設計書・引継ぎ書) の上書きは使わない
+  for (const kind of docsRead === undefined ? [] : ["design", "handoff"]) {
+    shownElsewhere.set(`${DOC_TEMPLATES_DIR}/${kind}.md`, "前の版のひな型のためパックに入れない");
+  }
   if (dbSchema !== undefined) {
     shownElsewhere.set(dbSchema.relativePath.toLowerCase(), "<db_schema>");
   }
 
   // .gitignore / .repomixignore の尊重(本家 repomix と同じ既定挙動)
   const gitignore = createGitignoreEvaluator(rootDir);
+  const ignoreReasonFor = values["no-gitignore"] ? undefined : (absolutePath: string) => gitignore.ignoreReasonFor(absolutePath);
+  const outer =
+    layout === "solution" && gitFiles !== undefined
+      ? planOuterFiles(
+          {
+            rootDir,
+            gitFiles,
+            projects: sources.map((s) => s.parseResult),
+            targetPaths: targetPaths ?? [],
+            include: config.include,
+            exclude: config.exclude,
+          },
+          { fileSize: fileSizeOf, ignoreReasonFor, shownElsewhere: (p) => shownElsewhere.get(p.toLowerCase()), readHead: readFileHead },
+        )
+      : undefined;
 
   // パック本文を先に組み立てる。手順文の「自動テスト」の節は、実際に出力する
   // ファイル一覧(と extraRoots の kind)から有無を判定するため(autoTests.ts)
   const output = buildRepomixOutput(
-    targetPath === undefined ? path.basename(rootDir) : path.basename(targetPath),
+    path.basename(targetPaths?.length === 1 ? (targetPaths[0] ?? rootDir) : rootDir),
     sources,
     {
       readTextFile: readSourceTextFile,
-      ignoreReasonFor: values["no-gitignore"] ? undefined : (absolutePath) => gitignore.ignoreReasonFor(absolutePath),
+      ignoreReasonFor,
       listFilesRecursive: FS_DEPS.listFilesRecursive,
       fileSize: fileSizeOf,
     },
@@ -587,10 +515,13 @@ export function packCommand(argv: string[]): number {
       uiSummary: !values["no-ui-summary"],
       rootDir: values["legacy-paths"] ? undefined : rootDir,
       extraRoots: config.extraRoots,
-      gitFiles,
+      gitFiles: outer?.files ?? gitFiles,
       gitFilesShownElsewhere: (relativePath) => shownElsewhere.get(relativePath.toLowerCase()),
-      gitInclude: config.include,
-      gitExclude: config.exclude,
+      gitInclude: outer?.include ?? config.include,
+      gitExclude: outer?.exclude ?? config.exclude,
+      uncompiledSources: outer?.uncompiled,
+      otherApps: outer?.otherApps,
+      withoutSolution: targetPaths !== undefined && targetPaths.length > 1,
       configFileName: configName,
       contractSchema: config.contractSchema,
       contractFile: config.contractFile,
@@ -601,7 +532,10 @@ export function packCommand(argv: string[]): number {
   );
   printDiagnostics("出力", output.diagnostics);
   // include に一致しないもの(新しく足した言語のファイルなど)に気づけるよう、件数と拡張子を出す
-  const filtered = output.gitFilesFiltered;
+  if (outer !== undefined) {
+    reportOuterFiles(outer, output.gitFilesIncluded, configName);
+  }
+  const filtered = outer?.plan === undefined ? output.gitFilesFiltered : undefined;
   if (filtered !== undefined && (filtered.notIncluded > 0 || filtered.excluded > 0)) {
     err(
       `設定で入れていないファイル: ${[
@@ -621,66 +555,32 @@ export function packCommand(argv: string[]): number {
     return 1;
   }
 
-  // docs/ 連携: 文書を読み、作業モードと既定タスクを決める
-  let docs: DocsResolution | undefined;
-  let docsTail: DocsTail | undefined;
-  let mode = explicitMode ?? DEFAULT_PROCEDURE_MODE;
-  let modeReason = explicitMode === undefined ? "既定" : "指定";
-  let defaultTask: string | undefined;
-  if (config.docs !== undefined) {
-    docs = docsRead ?? resolveDocs(rootDir, config.docs, {
-      readTextFile: readSourceTextFile,
-      listFileNames: FS_DEPS.listFileNames,
-    });
-    printDiagnostics("docs", docs.diagnostics);
-    err(`文書: ${describeDocs(docs)}`);
-    const decided = syncTargets !== undefined ? { kind: "decided" as const, decision: syncDecision(syncTargets) } : decideMode(docs, {
-      ...(explicitMode === undefined ? (values.quick ? { explicitMode: "full" as const } : {}) : { explicitMode }),
-      ...(values.design === undefined ? {} : { designArg: values.design }),
-    });
-    if (decided.kind === "error") {
-      err(decided.message);
-      return 1;
-    }
-    mode = decided.decision.mode;
-    modeReason = decided.decision.reason;
-    defaultTask = decided.decision.defaultTask;
-    const strict = !values["no-strict-mask"];
-    const stale = specSync?.stale ?? [];
-    if (syncTargets === undefined && stale.length > 0) {
-      err(`仕様書: 書いた後にコードが変わったもの ${stale.length} 件(${stale.map((s) => `${path.posix.basename(s.path)}: ${describeStaleFiles(s.files, 2)}`).join(" / ")})`);
-      err(`  動作確認が取れた回に AI が書き直します。すぐ合わせるときは ${PACK_COMMAND} --sync`);
-    }
-    const oldLayout = syncTargets === undefined ? oldLayoutSpecs(docs) : [];
-    if (oldLayout.length > 0) {
-      err(`仕様書: 前の版の章立てのもの ${oldLayout.length} 件(${oldLayout.map((s) => path.posix.basename(s.relativePath)).join("、")})`);
-      err(`  次に書き直す回に今の章立てになります。まとめてそろえるときは ${PACK_COMMAND} --sync`);
-    }
-    docsTail = {
-      docs,
-      decision: decided.decision,
-      stale,
-      ...(values["no-mask"]
-        ? {}
-        : {
-            transform: (text: string) => maskCredentials(text, { vbSource: false, strict }).content,
-          }),
-    };
-  } else if (explicitMode === "design" || values.design !== undefined) {
-    err(`--mode design / --design には docs/ 連携が必要です。先に npx ${PACK_COMMAND} --init-docs を実行してください。`);
-    return 1;
+  const strict = !values["no-strict-mask"];
+  const maskText = (text: string): string => maskCredentials(text, { vbSource: false, strict }).content;
+  const transform = values["no-mask"] ? {} : { transform: maskText };
+
+  // docs/ 連携: 仕様書・作業メモ・決まり
+  if (docsRead !== undefined) {
+    printDiagnostics("docs", docsRead.diagnostics);
+    err(`文書: ${describeDocs(docsRead)}`);
   }
-  err(`モード: ${mode}(${modeReason})`);
 
-  // 自動テストの有無(手順文 v6 の「自動テスト」の節を入れるか)。テストが無い
-  // プロジェクトでは手順文は v5 と同一
+  // 自動テストの有無(手順文に「自動テスト」の節を入れるか)
   const autoTests = detectAutoTests(output.filePaths, config.extraRoots);
-  err(`自動テスト: ${describeAutoTests(autoTests)}`);
+  if (autoTests.present) {
+    err(`自動テスト: ${describeAutoTests(autoTests)}`);
+  }
 
-  // DB の確認・動作検証(手順文 v8 / v9): ルートの docs/db/schema.md(tazuna-db schema の出力)が
-  // あればパックに <db_schema> を入れ、手順文に「DB の確認」「動作検証」の節を足す。無ければ従来と同一。
-  // tazuna-db schema --data の出力(データの姿つき)なら「DB の確認」をそれに合わせる(v12)
-  err(`DB の確認・動作検証: ${describeDbSchema(dbSchema)}`);
+  // DB のテーブル定義: ルートの docs/db/schema.md(tazuna-db schema の出力)があればパックに <db_schema> を入れる
+  if (dbSchema !== undefined) {
+    err(`DB のテーブル定義: ${describeDbSchema(dbSchema)}`);
+  }
+
+  // 前の変更の残り(コードに追いついていない仕様書・残ったコメント)を <follow_up> で書き添える
+  const followUp = collectFollowUp(rootDir, docsRead);
+  if (followUp.summary !== undefined) {
+    err(`前の変更の残り: ${followUp.summary}`);
+  }
 
   // 規約文を出力末尾へ連結する(内蔵。ルートの protocol.md は置いたときだけ使う上書き)
   if (values["no-instruction"] && values["instruction-file"] !== undefined) {
@@ -699,25 +599,15 @@ export function packCommand(argv: string[]): number {
     return 1;
   }
 
-  // 作業手順(<procedure>)・依頼内容(<task>)・承認済み方針(<plan>)
+  // 作業手順(<procedure>)・依頼内容(<task>)
   const textDeps = { readTextFile: readSourceTextFile };
-  let task: TaskResolution = resolveTask(values.task, process.cwd(), textDeps);
-  if (task.kind === "none" && defaultTask !== undefined) {
-    task = { kind: "default", content: defaultTask };
-  }
-  const plan = resolvePlan(values.plan, process.cwd(), textDeps);
-  if (plan.kind === "error") {
-    err(plan.message);
-    return 1;
-  }
+  const task = resolveTask(values.task, process.cwd(), textDeps);
   const procedure = resolveProcedure(
     {
       explicitPath: values["procedure-file"],
       disabled: values["no-procedure"],
-      mode,
-      docs: docs !== undefined,
+      docs: docsRead !== undefined,
       tests: autoTests.present,
-      db: dbSchema === undefined ? false : dbSchema.hasData === true ? "data" : true,
       layout,
       languages: sources.map((source) => source.parseResult.language),
     },
@@ -732,26 +622,16 @@ export function packCommand(argv: string[]): number {
 
   // パックの出力先(--stdout のときはファイル名の表示用にのみ使う)
   const outputPath = path.resolve(values.output ?? path.join(rootDir, "repomix-output.xml"));
-  const promptTail = {
+  const tail: OutputTail = {
     task,
-    plan,
     procedure,
     instruction,
     ...(output.environmentBlock === undefined ? {} : { environment: output.environmentBlock }),
-    ...(docsTail === undefined ? {} : { docs: docsTail }),
-    ...(dbSchema === undefined
-      ? {}
-      : {
-          dbSchema,
-          ...(values["no-mask"]
-            ? {}
-            : {
-                dbSchemaTransform: (text: string) =>
-                  maskCredentials(text, { vbSource: false, strict: !values["no-strict-mask"] }).content,
-              }),
-        }),
+    ...(docsRead === undefined ? {} : { docs: { docs: docsRead, ...transform } }),
+    ...(dbSchema === undefined ? {} : { dbSchema, dbSchemaTransform: transform.transform }),
+    ...(followUp.block === undefined ? {} : { followUp: followUp.block }),
   };
-  const promptText = buildPromptText(promptTail, path.basename(outputPath));
+  const promptText = buildPromptText(tail, path.basename(outputPath));
   if (values["print-prompt"]) {
     if (promptText === undefined) {
       err("本文に貼る指示がありません(--no-procedure かつ --task なし、--no-instruction)。");
@@ -761,9 +641,9 @@ export function packCommand(argv: string[]): number {
     return 0;
   }
 
-  // 末尾に <task> / <plan> / <procedure> / <instruction>、先頭にリマインダの
+  // 末尾に <task> / <procedure> / <instruction> など、先頭にリマインダの
   // サンドイッチ配置(チャットの要約処理で末尾が落ちても冒頭が末尾へ誘導する)
-  const content = assembleOutput(output.content, promptTail);
+  const content = assembleOutput(output.content, tail);
   const instructionNote = describeInstruction(instruction);
   err(instructionNote.line);
   if (instructionNote.warning !== undefined) {
@@ -773,19 +653,14 @@ export function packCommand(argv: string[]): number {
     err(`タスク: ${task.path}`);
   } else if (task.kind === "text") {
     err(`タスク: 引数の文字列(${task.content.length} 文字)`);
-  } else if (task.kind === "default") {
-    err(syncTargets === undefined ? `タスク: 既定(${task.content})` : `タスク: 仕様書をコードに合わせる(${syncTargets.map((t) => t.spec.relativePath).join("、")})`);
-  } else if (docs !== undefined && mode === "full") {
-    // 設計書を使っていない実装 (0.44.0): 依頼は本文用テキストを貼った後にチャットで書く
+  } else {
+    // 依頼は、パック (か本文用テキスト) を貼った後にチャットで書く
     err("タスク: なし(やりたいことはチャットに書く)");
   }
-  if (plan.kind === "found") {
-    err(`方針: ${plan.path}`);
-  }
   if (procedure.kind === "builtin") {
-    err(`手順文: 内蔵既定文 v${PROCEDURE_VERSION}(モード: ${procedure.mode})`);
+    err(`手順文: 内蔵既定文 v${PROCEDURE_VERSION}`);
   } else if (procedure.kind === "file") {
-    err(`手順文: ${procedure.path}(モード: ${procedure.mode})`);
+    err(`手順文: ${procedure.path}`);
   }
 
   if (values.stdout) {
@@ -806,8 +681,8 @@ export function packCommand(argv: string[]): number {
   }
 
   // AI に渡したコードの指紋を残す (パックの後に手で直したファイルを、仕様書を書いた回にずれとして残すため)
-  if (docs !== undefined && !values["legacy-paths"]) {
-    recordSeen(rootDir, output.filePaths, specSync?.bases ?? new Map());
+  if (docsRead !== undefined && !values["legacy-paths"]) {
+    recordSeen(rootDir, output.filePaths, followUp.bases);
   }
 
   const maskNote = values["no-mask"] ? "(マスク無効)" : ` / 認証情報マスク ${output.maskedCount} 件`;
@@ -850,7 +725,7 @@ export function packCommand(argv: string[]): number {
   }
   if (promptText !== undefined && promptText.length > PASTE_LIMIT_CHARS) {
     err(
-      `[warning] 本文用テキストが約 ${Math.round(promptText.length / 1000)}K 文字で貼付上限の目安を超えています。設計書・引継ぎ書を分割するか、--no-mask 以外の方法で短くしてください`,
+      `[warning] 本文用テキストが約 ${Math.round(promptText.length / 1000)}K 文字で貼付上限の目安を超えています。作業メモ・決まりを短くするか、終わった話を消してください(git に残ります)`,
     );
   }
   return 0;

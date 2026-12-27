@@ -205,14 +205,15 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
       fakeDeps({ "slnmix.config.json": '{ "docs": true }' }),
     );
     assert.deepStrictEqual(config.docs, {
-      design: "docs/design",
       spec: "docs/spec",
+      memo: "docs/MEMO.md",
+      design: "docs/design",
       handoff: "docs/HANDOFF.md",
     });
     assert.deepStrictEqual(diagnostics, []);
   });
 
-  test("オブジェクトは各キーを既定に重ね、区切りを正規化する", () => {
+  test("オブジェクトは各キーを既定に重ね、区切りを正規化する。前の版の設定なら作業メモは引継ぎ書と同じ場所", () => {
     const { config } = loadSlnmixConfig(
       ROOT,
       fakeDeps({ "slnmix.config.json": '{ "docs": { "design": "./doc/設計/", "handoff": "doc/H.md" } }' }),
@@ -220,6 +221,7 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
     assert.deepStrictEqual(config.docs, {
       design: "doc/設計",
       spec: "docs/spec",
+      memo: "doc/MEMO.md",
       handoff: "doc/H.md",
     });
   });
@@ -230,8 +232,9 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
       fakeDeps({ "slnmix.config.json": '{ "docs": { "design": "../x", "spec": 1 } }' }),
     );
     assert.deepStrictEqual(config.docs, {
-      design: "docs/design",
       spec: "docs/spec",
+      memo: "docs/MEMO.md",
+      design: "docs/design",
       handoff: "docs/HANDOFF.md",
     });
     assert.strictEqual(diagnostics.length, 2);
@@ -279,7 +282,7 @@ suite("slnmixConfig: target", () => {
       [123, "文字列で"],
       ["../other/App.sln", "ルート配下"],
       ["/abs/App.sln", "ルート配下"],
-      ["dotnet/readme.txt", ".sln / .vbproj"],
+      ["dotnet/readme.txt", ".sln / .slnx / .vbproj"],
     ] as const) {
       const result = loadSlnmixConfig(
         ROOT,
@@ -385,7 +388,7 @@ suite("slnmixConfig: include / exclude(git が管理しているファイルの�
     assert.deepStrictEqual(result.config.exclude, []);
   });
 
-  test("extraRoots があるとき・solution のときは警告して使わない", () => {
+  test("extraRoots があるときは警告して使わない。solution では使う(0.46.0)", () => {
     const withRoots = loadSlnmixConfig(
       ROOT,
       fakeDeps({
@@ -399,8 +402,8 @@ suite("slnmixConfig: include / exclude(git が管理しているファイルの�
     assert.strictEqual(withRoots.config.include, undefined);
     assert.ok(withRoots.diagnostics.some((d) => d.severity === "warning" && d.message.includes("各要素の include / exclude")));
     const solution = loadSlnmixConfig(ROOT, fakeDeps({ "tazuna.config.json": '{ "exclude": ["x/**"] }' }));
-    assert.deepStrictEqual(solution.config.exclude, []);
-    assert.ok(solution.diagnostics.some((d) => d.message.includes('kind: "generic" のときだけ')));
+    assert.deepStrictEqual(solution.config.exclude, ["x/**"]);
+    assert.deepStrictEqual(solution.diagnostics, []);
   });
 
   test("文字列の配列でなければ警告して無視する", () => {

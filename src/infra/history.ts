@@ -44,13 +44,8 @@ export interface Manifest {
   changesFingerprint?: string;
   /** undo で巻き戻した日時 (ISO 8601)。巻き戻し済みの履歴は再適用検出の対象外 */
   undoneAt?: string;
-  /** この適用で書いたファイルを tazuna がコミットした記録 (git.commitEachApply / tazuna commit) */
+  /** この適用の分を tazuna がコミットした記録 (0.23.0〜0.45.0 の tazuna commit が書いた。今は undo が読むだけ) */
   committed?: { sha: string; at: string };
-  /**
-   * 適用したときの HEAD (コミットが無ければ null。git が無い・リポジトリでなければ省略)。
-   * 次の適用の前に自動でコミットするのは、HEAD がこのままのときだけ (利用者が先にコミットしていれば任せる)
-   */
-  gitHead?: string | null;
   files: ManifestFileEntry[];
 }
 
@@ -129,16 +124,11 @@ export function listHistoryIds(root: string): string[] {
     .sort();
 }
 
-/**
- * historyLimit を超えた古い履歴を削除する (§10)。null = 無制限。
- * まだコミットしていない適用 (tazuna commit がまとめる分。findUncommittedApplies) は、上限を超えてもコミットするまで
- * 残す (消すと、その回で書いたファイルが tazuna commit から黙って漏れる)
- */
+/** historyLimit を超えた古い履歴を削除する (§10)。null = 無制限 */
 export function pruneHistory(root: string, limit: number | null): string[] {
   if (limit === null || limit < 1) return [];
   const ids = listHistoryIds(root);
-  const keep = new Set(findUncommittedApplies(root).map((f) => f.id));
-  const excess = ids.slice(0, Math.max(0, ids.length - limit)).filter((id) => !keep.has(id));
+  const excess = ids.slice(0, Math.max(0, ids.length - limit));
   for (const id of excess) {
     rmSync(join(historyRoot(root), id), { recursive: true, force: true });
   }
@@ -157,44 +147,6 @@ export function markUndone(root: string, id: string, at: Date): void {
   const manifest = JSON.parse(readFileSync(p, "utf8")) as Manifest;
   manifest.undoneAt = at.toISOString();
   writeFileSync(p, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-}
-
-/** tazuna がこの適用の分をコミットしたことを manifest に記録する (undo と次のコミットの対象から外すため) */
-export function markCommitted(root: string, id: string, sha: string, at: Date): void {
-  const p = join(historyRoot(root), id, "manifest.json");
-  const manifest = JSON.parse(readFileSync(p, "utf8")) as Manifest;
-  manifest.committed = { sha, at: at.toISOString() };
-  writeFileSync(p, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-}
-
-/**
- * まだコミットしていない適用 (古い順)。巻き戻していない直近の履歴から遡り、同じコミットの上で当てたもの
- * (適用したときの HEAD が直近の適用と同じ) を集める。コミット済みの履歴・HEAD が違う履歴 (その間に利用者が
- * コミットした・ブランチを変えた)・HEAD の記録がない履歴 (0.23.0 より前の版で当てた・git の外) の手前で止める
- * (直近の 1 件は HEAD の記録がなくても含める)。manifest は非信頼入力なので、読めない・形が違う履歴に当たったら
- * そこで止める (推測で含めない)
- */
-export function findUncommittedApplies(root: string): Array<{ id: string; manifest: Manifest }> {
-  const found: Array<{ id: string; manifest: Manifest }> = [];
-  for (const id of listHistoryIds(root).reverse()) {
-    let manifest: Manifest | null;
-    try {
-      manifest = readManifest(root, id);
-    } catch {
-      break;
-    }
-    if (manifest === null || typeof manifest !== "object" || !Array.isArray(manifest.files)) break;
-    if (manifest.undoneAt !== undefined) continue;
-    if (manifest.committed !== undefined) break;
-    if (!manifest.files.some((f) => f?.applied === true)) continue;
-    const newest = found[0];
-    if (newest !== undefined) {
-      const base = newest.manifest.gitHead;
-      if (base === undefined || manifest.gitHead !== base) break;
-    }
-    found.push({ id, manifest });
-  }
-  return found.reverse();
 }
 
 /**

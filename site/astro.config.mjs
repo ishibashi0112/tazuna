@@ -17,13 +17,19 @@ const repo = "https://github.com/ishibashi0112/tazuna";
 export default defineConfig({
   // 外へ出る通信 (解析・外部フォント) は入れない。出力は静的な HTML だけ
   telemetry: false,
+  // 0.46.0 で無くしたページの行き先 (前のリンクを切らない)
+  redirects: {
+    "/flow/change": "/flow/overview/",
+    "/daily/verify": "/flow/adopt/",
+    "/db": "/pack/",
+  },
   vite: {
     define: { __TAZUNA_VERSION__: JSON.stringify(tazunaVersion) },
   },
   integrations: [
     starlight({
       title: "tazuna",
-      description: "AI チャットで開発し、仕様書で判断する。tazuna のドキュメント",
+      description: "パックを貼って、やりたいことを書くだけ。tazuna のドキュメント",
       defaultLocale: "root",
       locales: { root: { label: "日本語", lang: "ja" } },
       social: [{ icon: "github", label: "GitHub", href: repo }],
@@ -45,23 +51,16 @@ export default defineConfig({
             { label: "全体の流れ", slug: "flow/overview" },
             { label: "デモで見る", slug: "flow/demo" },
             { label: "仕様書で判断する", slug: "flow/spec" },
-            { label: "途中で仕様を足す・変える", slug: "flow/change" },
-            { label: "今あるプロジェクトで使う", slug: "flow/adopt" },
+            { label: "大きい作業と作業メモ", slug: "flow/memo" },
+            { label: "前の版から続ける", slug: "flow/adopt" },
           ],
         },
         {
           label: "毎日の使い方",
           items: [
             { label: "1 回の往復", slug: "daily/loop" },
-            { label: "確かめて残す", slug: "daily/verify" },
-            { label: "うまくいかないとき", slug: "daily/trouble" },
-          ],
-        },
-        {
-          label: "道具",
-          items: [
             { label: "パック", slug: "pack" },
-            { label: "DB で確かめる (tazuna-db)", slug: "db" },
+            { label: "うまくいかないとき", slug: "daily/trouble" },
           ],
         },
         {
