@@ -278,6 +278,12 @@ function describeOptions(environment: ProjectEnvironment): string | undefined {
   return parts.length === 0 ? undefined : `Option: ${parts.join(" / ")}(ファイル先頭の Option 文があればそちらが優先)`;
 }
 
+/** 共通の設定ファイル(Directory.Build.props など)から足した値があれば、その旨 */
+function describeSharedProps(environment: ProjectEnvironment): string[] {
+  const files = environment.sharedProps ?? [];
+  return files.length === 0 ? [] : [`  - 共通の設定: ${files.join(" / ")} の値を含む(プロジェクトに書かれた値が優先)`];
+}
+
 function describeSource(source: EnvironmentSource): string[] {
   if (source.language === "cs") {
     return describeCsSource(source);
@@ -310,6 +316,7 @@ function describeSource(source: EnvironmentSource): string[] {
   if (environment.references.length > 0) {
     lines.push(`  - 参照: ${joinLimited(environment.references)}`);
   }
+  lines.push(...describeSharedProps(environment));
   return [head, ...lines];
 }
 
@@ -339,6 +346,7 @@ function describeCsSource(source: EnvironmentSource): string[] {
   if (environment.references.length > 0) {
     lines.push(`  - 参照: ${joinLimited(environment.references)}`);
   }
+  lines.push(...describeSharedProps(environment));
   return [head, ...lines];
 }
 

@@ -69,6 +69,11 @@ function fakeFs(
       exists: (p) => dirs.has(path.resolve(p)) || files.has(path.resolve(p)),
       listFileNames: (p) => (dirs.has(path.resolve(p)) ? children(p, files.keys()) : undefined),
       listDirectoryNames: (p) => (dirs.has(path.resolve(p)) ? children(p, dirs) : undefined),
+      // 本物(pack-io.ts の findTargetFiles)は git の一覧から探し、見本・取り込んだコードのフォルダを除く
+      findTargetFiles: (p) =>
+        [...files.keys()]
+          .map((file) => path.relative(path.resolve(p), file).split(path.sep).join("/"))
+          .filter((file) => /\.(slnx?|vbproj|csproj)$/i.test(file) && !file.startsWith("..") && !/(^|\/)(node_modules|\.vs)\//.test(file)),
       readTextFile: (p) => files.get(path.resolve(p)),
       writeTextFile: (p, content) => {
         addDir(path.dirname(path.resolve(p)));
@@ -109,7 +114,7 @@ suite("initProject", () => {
     assert.ok(!fs.files.has(path.join(REPO, "protocol.md")));
     assert.ok(!fs.files.has(path.join(REPO, "repomix.config.json")));
     assert.ok(fs.logs.includes(`5. 規約文: 内蔵 v${PROTOCOL_VERSION}`));
-    assert.ok(fs.logs.some((line) => line.includes("App.sln(直下を自動検出")));
+    assert.ok(fs.logs.some((line) => line.includes("App.sln(自動検出。設定は不要)")));
     assert.ok(fs.logs.some((line) => line.includes("セットアップ完了")));
     assert.ok(fs.logs.some((line) => line.includes("npx tazuna pack")));
     // VB.NET の構成ではビルドのコマンドも案内する
@@ -156,7 +161,7 @@ suite("initProject", () => {
     assert.ok(fs.logs.some((line) => line.includes(".tazuna/config.json: 既存")));
   });
 
-  test("1 段下に .sln が 1 つだけなら target に書く(node_modules / ドット始まりは見ない)", () => {
+  test("下のフォルダに .sln が 1 つだけなら target に書く", () => {
     const fs = fakeFs([
       ".git/",
       "dotnet/App.sln",
@@ -171,10 +176,31 @@ suite("initProject", () => {
       target: "dotnet/App.sln",
       docs: DOCS_CONFIG,
     });
-    assert.ok(fs.logs.some((line) => line.includes("dotnet/App.sln(1 段下で見つけた .sln")));
+    assert.ok(fs.logs.some((line) => line.includes("dotnet/App.sln(下のフォルダで見つけたソリューションを")));
   });
 
-  test("1 段下に .sln が複数あれば何も書かずに止まる", () => {
+  test("2 段以上深いソリューション・.slnx も見つけて target に書く(0.46.0)", () => {
+    for (const solution of ["apps/server/App.sln", "server/App.slnx"]) {
+      const fs = fakeFs([".git/", solution, "apps/web/package.json", "server/Api/Api.csproj"]);
+      assert.deepStrictEqual(initProject(REPO, fs.deps), { exitCode: 0, layout: "solution" });
+      assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), { target: solution, docs: DOCS_CONFIG });
+    }
+  });
+
+  test("ソリューションが無く、下のフォルダにプロジェクトファイルがあれば、generic にせず見つけたものすべてを使う(0.46.0)", () => {
+    const fs = fakeFs([".git/", "server/Api/Api.csproj", "server/Core/Core.csproj", "web/package.json"]);
+    assert.deepStrictEqual(initProject(REPO, fs.deps), { exitCode: 0, layout: "solution" });
+    assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), { docs: DOCS_CONFIG });
+    assert.ok(fs.logs.some((line) => line.includes("1. 構成: プロジェクト 2 件(server/Api/Api.csproj・server/Core/Core.csproj)")));
+    // もう一度実行しても同じ構成
+    assert.deepStrictEqual(initProject(REPO, fs.deps), { exitCode: 0, layout: "solution" });
+    // 1 つだけでも同じ
+    const one = fakeFs([".git/", "server/Api/Api.csproj"]);
+    assert.deepStrictEqual(initProject(REPO, one.deps), { exitCode: 0, layout: "solution" });
+    assert.deepStrictEqual(readJson(one, "tazuna.config.json"), { docs: DOCS_CONFIG });
+  });
+
+  test("下のフォルダに .sln が複数あれば何も書かずに止まる", () => {
     const fs = fakeFs([".git/", "a/A.sln", "b/B.sln"]);
     const before = new Map(fs.files);
     const result = initProject(REPO, fs.deps);
@@ -199,7 +225,6 @@ suite("initProject", () => {
     assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), { kind: "generic", docs: DOCS_CONFIG });
     assert.ok(fs.logs.some((line) => line.includes("git が管理しているファイルを対象にする")));
     assert.ok(fs.logs.some((line) => line.includes(".repomixignore")));
-    assert.ok(fs.logs.some((line) => line.includes("2 段以上深い") && line.includes('"target"')));
   });
 
   test("git の一覧が取れれば、言語・include・exclude・入れないもの・大きさの目安を表示し、docs 設定と並べて書く(0.18.0)", () => {
@@ -222,7 +247,6 @@ suite("initProject", () => {
     // 中身が大きければ、貼り付けの上限を超える見込みと大きいものを示す
     assert.ok(text.includes("   ファイルの中身: 1 件・約 300K 文字。手順文などを足すと貼り付けの上限の目安"));
     assert.ok(text.includes("   大きいもの: app/main.py(約 300K 文字)。要らなければ exclude に足してください"));
-    assert.ok(text.includes("kind・include・exclude の代わりに"));
   });
 
   test(".sln / .vbproj も git も無ければ、候補のディレクトリで generic 構成(--init-config と同じ)を作る", () => {
@@ -238,8 +262,6 @@ suite("initProject", () => {
       ],
       docs: DOCS_CONFIG,
     });
-    // 深い .sln を見落とした VB.NET プロジェクトの出口を示す
-    assert.ok(fs.logs.some((line) => line.includes("2 段以上深い") && line.includes('"target"')));
   });
 
   test("git の外でソースの候補も無ければ推測せずに止まる", () => {
@@ -313,11 +335,17 @@ suite("initProject", () => {
   });
 
   test("既存の設定に対象が無ければ書き方を案内して止まる", () => {
-    const fs = fakeFs([".git/", "dotnet/App.sln"], { "slnmix.config.json": "{}" });
+    const fs = fakeFs([".git/", "app/main.py"], { "slnmix.config.json": "{}" });
     const result = initProject(REPO, fs.deps);
     assert.strictEqual(result.exitCode, 1);
     assert.strictEqual(fs.files.get(path.join(REPO, "slnmix.config.json")), "{}");
     assert.ok(fs.logs.some((line) => line.includes('"target"') && line.includes('"kind": "generic"')));
+  });
+
+  test("既存の設定に target が無くても、下のフォルダのソリューションが 1 つなら使う(0.46.0)", () => {
+    const fs = fakeFs([".git/", "dotnet/App.sln"], { "slnmix.config.json": "{}" });
+    assert.deepStrictEqual(initProject(REPO, fs.deps), { exitCode: 0, layout: "solution" });
+    assert.ok(fs.logs.some((line) => line.includes("1. 構成: dotnet/App.sln(既存の")));
   });
 
   test("壊れた slnmix.config.json は上書きせずに止まる", () => {

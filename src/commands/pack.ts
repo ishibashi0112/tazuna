@@ -2,8 +2,9 @@
  * tazuna pack — コードベースを AI チャットに渡す 1 ファイル(repomix 互換のパック)と、
  * チャット本文に貼る指示テキスト(.prompt.md)を作る(旧 slnmix)。
  *
- * .sln / .vbproj / .csproj の論理構成(Link・DependentUpon 解決済み)か、設定ファイルの extraRoots に宣言した
- * ディレクトリ(kind: "generic")に基づく。解析・出力は src/pack/ のコアが担い、ここは引数処理とファイル I/O。
+ * .sln / .slnx / .vbproj / .csproj の論理構成(Link・DependentUpon 解決済み)と、そこに書かれていないファイル
+ * (フロントエンド・設定・文書など。git が管理しているもの)か、git が管理しているファイル(kind: "generic")に基づく。
+ * 解析・出力は src/pack/ のコアが担い、ここは引数処理とファイル I/O。
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -32,15 +33,14 @@ import {
   resolveTask,
 } from "../pack/procedureFile.ts";
 import { DOC_TEMPLATES_DIR } from "../pack/assets/docTemplates.ts";
-import { buildRepomixOutput, formatLabelCounts, type RepomixSource } from "../pack/services/repomixExporter.ts";
+import { buildRepomixOutput, formatLabelCounts } from "../pack/services/repomixExporter.ts";
 import { CONFIG_FILE_NAME, configFileNameIn, LEGACY_CONFIG_FILE_NAME, loadSlnmixConfig } from "../pack/slnmixConfig.ts";
-import { projectLanguageOf, type ProjectLanguage } from "../pack/projectLanguage.ts";
-import { parseSln } from "../pack/slnParser.ts";
-import { parseVbproj } from "../pack/vbprojParser.ts";
+import { TARGET_FILES_LABEL, type ProjectLanguage } from "../pack/projectLanguage.ts";
+import { planOuterFiles, type OuterFilesPlan } from "../pack/outerFiles.ts";
+import { loadProjects, type LoadedProjects } from "../pack/projectLoader.ts";
 import {
   createGitignoreEvaluator,
   fileSizeOf,
-  findTargetQuietly,
   FS_DEPS,
   isDirectoryPath,
   isFilePath,
@@ -51,19 +51,26 @@ import {
   printDiagnostics,
   readFileHead,
   readSourceTextFile,
+  resolvePackTarget,
   resolveTargetAndRoot,
   withoutOwnFiles,
 } from "./pack-io.ts";
 
 export const PACK_USAGE = `使い方:
-  ${PACK_COMMAND} [<solution.sln | project.vbproj | project.csproj | ディレクトリ>] [オプション]
+  ${PACK_COMMAND} [<ソリューション | プロジェクトファイル | ディレクトリ>] [オプション]
 
-  入力を省略するとカレントディレクトリ(ディレクトリ指定ならその直下)の
-  *.sln を自動検出します(なければ *.vbproj / *.csproj。複数ある場合は候補を表示)。
+  入力を省略するとカレントディレクトリ(ディレクトリ指定ならそこ)から ${TARGET_FILES_LABEL} を
+  探します。直下に無ければ下のフォルダも探し、ソリューションが無ければ見つけたプロジェクトすべてを
+  使います(ソリューションが複数ある場合は候補を表示)。参照先のプロジェクト(ProjectReference)も入ります。
   その場所の設定ファイル(${CONFIG_FILE_NAME}。旧名の ${LEGACY_CONFIG_FILE_NAME} も読みます)に
-  "target": "dotnet/App.sln" があればそれを使います。同じ設定が "kind": "generic" なら
-  .sln / .vbproj / .csproj を探さず、git が管理しているファイル(extraRoots を書けば、宣言した
-  ディレクトリだけ)でパックします(.sln の無いプロジェクト。${INIT_COMMAND} で作成)。
+  "target": "dotnet/App.sln" があればそれを使います。
+
+  プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書・SQL など)も、git が管理している
+  ものから種類を見て入れます。入れたくないものは設定ファイルの "exclude": ["web/legacy/**"] に書けます。
+  プロジェクトファイルを直接指定したときは、そのプロジェクトと参照先だけにします。
+
+  設定ファイルが "kind": "generic" なら ${TARGET_FILES_LABEL} を探さず、git が管理している
+  ファイル(extraRoots を書けば、宣言したディレクトリだけ)でパックします(${INIT_COMMAND} で作成)。
 
   ルート(<file path> の基準。設定ファイル・protocol.md・docs/・出力先もここ)は
   --root > 入力のディレクトリから上に向かって最初に見つかる設定ファイルの場所
@@ -124,58 +131,69 @@ function defaultPromptPath(outputPath: string): string {
   return `${base}.prompt.md`;
 }
 
+const LOADER_DEPS = { ...FS_DEPS, readTextFile: readSourceTextFile };
+
 /**
  * --print-procedure 用: 入力(省略時は自動検出)のプロジェクトの言語。診断は出さない
  * (手順文を標準出力に書くだけのため)。入力が見つからなければ undefined(Visual Basic の文面)
  */
 function languagesForPrint(input: string | undefined): ProjectLanguage[] | undefined {
-  const targetPath = findTargetQuietly(input);
-  if (targetPath === undefined) {
+  const target = resolvePackTarget(input);
+  if (target.kind !== "file" && target.kind !== "projects") {
     return undefined;
   }
-  if (!/\.sln$/i.test(targetPath)) {
-    const language = projectLanguageOf(targetPath);
-    return language === undefined ? undefined : [language];
-  }
-  const content = readSourceTextFile(targetPath);
-  if (content === undefined) {
-    return undefined;
-  }
-  return parseSln(content, targetPath, FS_DEPS).projects.map((project) => project.language);
+  const paths = target.kind === "file" ? [target.path] : target.paths;
+  return loadProjects(paths, path.dirname(paths[0] ?? ""), LOADER_DEPS).projects.map((p) => p.parseResult.language);
 }
 
-/** 入力(.sln / .vbproj / .csproj)から RepomixSource[] を組み立てる */
-function collectSources(targetPath: string): RepomixSource[] {
-  const content = readSourceTextFile(targetPath);
-  if (content === undefined) {
-    throw new Error(`ファイルを読み込めません: ${targetPath}`);
+/** 対象のプロジェクトを読み、診断と、参照をたどって足したものを知らせる */
+function loadTargetProjects(targetPaths: readonly string[], rootDir: string): LoadedProjects {
+  const loaded = loadProjects(targetPaths, rootDir, LOADER_DEPS);
+  for (const { label, diagnostics } of loaded.diagnostics) {
+    printDiagnostics(label, diagnostics);
   }
+  if (loaded.followed.length > 0) {
+    err(`参照をたどって足したプロジェクト: ${loaded.followed.join("、")}`);
+  }
+  return loaded;
+}
 
-  if (/\.sln$/i.test(targetPath)) {
-    const slnResult = parseSln(content, targetPath, FS_DEPS);
-    printDiagnostics(path.basename(targetPath), slnResult.diagnostics);
-    const sources: RepomixSource[] = [];
-    for (const project of slnResult.projects) {
-      if (!project.exists) {
-        err(`[warning] プロジェクトが見つかりません(スキップ): ${project.absolutePath}`);
-        continue;
-      }
-      const xml = readSourceTextFile(project.absolutePath);
-      if (xml === undefined) {
-        err(`[error] プロジェクトを読み込めません(スキップ): ${project.absolutePath}`);
-        continue;
-      }
-      const parseResult = parseVbproj(xml, project.absolutePath, FS_DEPS);
-      printDiagnostics(project.name, parseResult.diagnostics);
-      sources.push({ label: project.name, parseResult });
+/** 「web/ 28 件・docs/ 2 件・直下 4 件」(多い順に 5 つまで) */
+function describeByDirectory(entries: ReadonlyArray<{ directory: string; count: number }>): string {
+  const shown = entries.slice(0, 5).map((e) => `${e.directory === "" ? "直下" : `${e.directory}/`} ${e.count} 件`);
+  return `${shown.join("・")}${entries.length > 5 ? ` ほか ${entries.length - 5} か所` : ""}`;
+}
+
+/** プロジェクトファイルに書かれていないファイルのうち、入れたもの・入れていないものを知らせる */
+function reportOuterFiles(plan: OuterFilesPlan, included: ReadonlyArray<{ path: string; chars: number }>, configName: string): void {
+  if (included.length > 0) {
+    const counts = new Map<string, number>();
+    for (const { path: file } of included) {
+      const directory = file.includes("/") ? (file.split("/")[0] ?? "") : "";
+      counts.set(directory, (counts.get(directory) ?? 0) + 1);
     }
-    return sources;
+    const byDirectory = [...counts].map(([directory, count]) => ({ directory, count })).sort((a, b) => b.count - a.count);
+    const chars = included.reduce((sum, file) => sum + file.chars, 0);
+    err(
+      `プロジェクトファイル以外のファイル: ${included.length} 件 / 約 ${Math.ceil(chars / 1000)}K 文字(${describeByDirectory(byDirectory)}。入れたくないものは ${configName} の exclude に書けます)`,
+    );
   }
-
-  const parseResult = parseVbproj(content, targetPath, FS_DEPS);
-  const label = path.basename(targetPath).replace(/\.(vbproj|csproj)$/i, "");
-  printDiagnostics(label, parseResult.diagnostics);
-  return [{ label, parseResult }];
+  const omitted = plan.plan?.omitted ?? [];
+  if (omitted.length > 0) {
+    err(
+      `種類を見て入れていないファイル: ${omitted
+        .slice(0, 5)
+        .map((o) => `${o.label} ${o.count} 件(${o.reason})`)
+        .join("、")}${omitted.length > 5 ? ` ほか ${omitted.length - 5} 種類` : ""}`,
+    );
+  }
+  if (plan.otherApps.length > 0) {
+    err(`別のソリューションのフォルダは入れていません: ${plan.otherApps.join("、")}`);
+  }
+  if (plan.uncompiled.length > 0) {
+    const total = plan.uncompiled.reduce((sum, u) => sum + u.count, 0);
+    err(`どのプロジェクトにも入っていない .vb / .cs ${total} 件は入れていません(${describeByDirectory(plan.uncompiled)})`);
+  }
 }
 
 /**
@@ -313,7 +331,7 @@ export function packCommand(argv: string[]): number {
     }
     return 1;
   }
-  const { targetPath, rootDir } = resolved;
+  const { targetPaths, projectOnly, rootDir } = resolved;
 
   // docs/ 連携の初回セットアップ(パックは作らない)
   if (values["init-docs"]) {
@@ -340,8 +358,8 @@ export function packCommand(argv: string[]): number {
     return result.errors.length === 0 ? 0 : 1;
   }
 
-  const sources = targetPath === undefined ? [] : collectSources(targetPath);
-  if (targetPath !== undefined && sources.length === 0) {
+  const sources = targetPaths === undefined ? [] : loadTargetProjects(targetPaths, rootDir).projects;
+  if (targetPaths !== undefined && sources.length === 0) {
     err("出力対象のプロジェクトがありません。");
     return 1;
   }
@@ -350,7 +368,7 @@ export function packCommand(argv: string[]): number {
   // (generic 構成では Designer が無いので指定は無視する)
   const designerFilePatterns = values["include-designer-file"] ?? [];
   let includeSensitive: boolean | ((logicalPath: string) => boolean) = values["include-designer"];
-  if (targetPath === undefined && (designerFilePatterns.length > 0 || values["include-designer"])) {
+  if (targetPaths === undefined && (designerFilePatterns.length > 0 || values["include-designer"])) {
     err('[warning] kind: "generic" の構成では --include-designer / --include-designer-file は無視します');
   } else if (designerFilePatterns.length > 0) {
     if (values["include-designer"]) {
@@ -373,30 +391,38 @@ export function packCommand(argv: string[]): number {
   const configName = configFileNameIn(rootDir, isFilePath);
   printDiagnostics(configName, configResult.diagnostics);
   const config = configResult.config;
-  const layout = targetPath === undefined ? "generic" : "solution";
-  // generic 構成で extraRoots が無ければ、git が管理しているファイルを対象にする(設計書 §25.7)
+  const layout = targetPaths === undefined ? "generic" : "solution";
+  // extraRoots が無ければ、git が管理しているファイルを使う。generic 構成では対象そのもの(設計書 §25.7)、solution 構成では
+  // プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書など)を足すため。プロジェクトファイルを引数で
+  // 直接指定したときは、そのプロジェクト(と参照先)だけを見たいとみなして足さない
   let gitFiles: string[] | undefined;
-  if (layout === "generic" && config.extraRoots.length === 0) {
+  if (config.extraRoots.length === 0 && (layout === "generic" || !(projectOnly || values["legacy-paths"]))) {
     const listed = listGitFiles(rootDir);
-    if (!listed.ok) {
+    if (!listed.ok && layout === "generic") {
       err(
         `git が管理しているファイルを一覧できません(${listed.message})。git のリポジトリで実行するか、${configName} の extraRoots に対象のディレクトリを書いてください(例: { "path": "src", "kind": "src" })。`,
       );
       return 1;
     }
-    // パック自身の出力(前回の分)は入れない(.gitignore に書いていなくても。本家 repomix と同じ)
-    const defaultOutput = path.join(rootDir, "repomix-output.xml");
-    const outputFile = path.resolve(values.output ?? defaultOutput);
-    gitFiles = withoutOwnFiles(rootDir, listed.files, [
-      defaultOutput,
-      defaultPromptPath(defaultOutput),
-      outputFile,
-      values["prompt-output"] === undefined ? defaultPromptPath(outputFile) : path.resolve(values["prompt-output"]),
-    ]);
+    if (listed.ok) {
+      // パック自身の出力(前回の分)は入れない(.gitignore に書いていなくても。本家 repomix と同じ)
+      const defaultOutput = path.join(rootDir, "repomix-output.xml");
+      const outputFile = path.resolve(values.output ?? defaultOutput);
+      gitFiles = withoutOwnFiles(rootDir, listed.files, [
+        defaultOutput,
+        defaultPromptPath(defaultOutput),
+        outputFile,
+        values["prompt-output"] === undefined ? defaultPromptPath(outputFile) : path.resolve(values["prompt-output"]),
+      ]);
+    } else {
+      err(
+        `プロジェクトファイルに書かれていないファイル(フロントエンドなど)は入れていません(git のリポジトリでないため。入れるときは ${configName} の extraRoots に書いてください。例: { "path": "web", "kind": "web" })`,
+      );
+    }
   }
   if (layout === "solution" && config.kind === "generic") {
     err(
-      `[warning] ${configName} は kind: "generic" ですが、入力に .sln / .vbproj / .csproj が指定されたため従来どおり論理構成で出力します`,
+      `[warning] ${configName} は kind: "generic" ですが、入力に ${TARGET_FILES_LABEL} が指定されたため従来どおり論理構成で出力します`,
     );
   }
   if (config.sources.length > 0) {
@@ -455,15 +481,30 @@ export function packCommand(argv: string[]): number {
 
   // .gitignore / .repomixignore の尊重(本家 repomix と同じ既定挙動)
   const gitignore = createGitignoreEvaluator(rootDir);
+  const ignoreReasonFor = values["no-gitignore"] ? undefined : (absolutePath: string) => gitignore.ignoreReasonFor(absolutePath);
+  const outer =
+    layout === "solution" && gitFiles !== undefined
+      ? planOuterFiles(
+          {
+            rootDir,
+            gitFiles,
+            projects: sources.map((s) => s.parseResult),
+            targetPaths: targetPaths ?? [],
+            include: config.include,
+            exclude: config.exclude,
+          },
+          { fileSize: fileSizeOf, ignoreReasonFor, shownElsewhere: (p) => shownElsewhere.get(p.toLowerCase()), readHead: readFileHead },
+        )
+      : undefined;
 
   // パック本文を先に組み立てる。手順文の「自動テスト」の節は、実際に出力する
   // ファイル一覧(と extraRoots の kind)から有無を判定するため(autoTests.ts)
   const output = buildRepomixOutput(
-    targetPath === undefined ? path.basename(rootDir) : path.basename(targetPath),
+    path.basename(targetPaths?.length === 1 ? (targetPaths[0] ?? rootDir) : rootDir),
     sources,
     {
       readTextFile: readSourceTextFile,
-      ignoreReasonFor: values["no-gitignore"] ? undefined : (absolutePath) => gitignore.ignoreReasonFor(absolutePath),
+      ignoreReasonFor,
       listFilesRecursive: FS_DEPS.listFilesRecursive,
       fileSize: fileSizeOf,
     },
@@ -474,10 +515,13 @@ export function packCommand(argv: string[]): number {
       uiSummary: !values["no-ui-summary"],
       rootDir: values["legacy-paths"] ? undefined : rootDir,
       extraRoots: config.extraRoots,
-      gitFiles,
+      gitFiles: outer?.files ?? gitFiles,
       gitFilesShownElsewhere: (relativePath) => shownElsewhere.get(relativePath.toLowerCase()),
-      gitInclude: config.include,
-      gitExclude: config.exclude,
+      gitInclude: outer?.include ?? config.include,
+      gitExclude: outer?.exclude ?? config.exclude,
+      uncompiledSources: outer?.uncompiled,
+      otherApps: outer?.otherApps,
+      withoutSolution: targetPaths !== undefined && targetPaths.length > 1,
       configFileName: configName,
       contractSchema: config.contractSchema,
       contractFile: config.contractFile,
@@ -488,7 +532,10 @@ export function packCommand(argv: string[]): number {
   );
   printDiagnostics("出力", output.diagnostics);
   // include に一致しないもの(新しく足した言語のファイルなど)に気づけるよう、件数と拡張子を出す
-  const filtered = output.gitFilesFiltered;
+  if (outer !== undefined) {
+    reportOuterFiles(outer, output.gitFilesIncluded, configName);
+  }
+  const filtered = outer?.plan === undefined ? output.gitFilesFiltered : undefined;
   if (filtered !== undefined && (filtered.notIncluded > 0 || filtered.excluded > 0)) {
     err(
       `設定で入れていないファイル: ${[

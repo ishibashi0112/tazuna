@@ -13,6 +13,7 @@ import { GENERATED_OUTPUTS, initProject } from "../pack/initProject.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { err, out } from "../infra/term.ts";
 import {
+  findTargetFiles,
   FS_DEPS,
   isDirectoryPath,
   isFilePath,
@@ -40,6 +41,7 @@ export async function initCommand(argv: string[]): Promise<number> {
     exists: (p) => fs.existsSync(p),
     listFileNames: FS_DEPS.listFileNames,
     listDirectoryNames,
+    findTargetFiles,
     listPackableGitFiles: (rootDir) =>
       listPackableGitFiles(
         rootDir,

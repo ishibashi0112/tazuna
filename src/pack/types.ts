@@ -96,6 +96,8 @@ export interface ProjectEnvironment {
   imports: string[];
   /** 参照(Reference / ProjectReference / PackageReference / COMReference)を表示用に整えたもの */
   references: string[];
+  /** 値を足した共通の設定ファイル(Directory.Build.props / Directory.Packages.props。ルート相対) */
+  sharedProps?: string[] | undefined;
 }
 
 /** parseVbproj の戻り値(.vbproj と .csproj の両方) */
@@ -115,6 +117,8 @@ export interface VbprojParseResult {
    */
   defaultCompileGlobExpanded: boolean;
   items: ProjectItem[];
+  /** ProjectReference の参照先の .vbproj / .csproj の絶対パス(書かれた順) */
+  projectReferences: string[];
   diagnostics: ParseDiagnostic[];
   /** ビルド環境(XML として読めなかったときは undefined) */
   environment?: ProjectEnvironment | undefined;

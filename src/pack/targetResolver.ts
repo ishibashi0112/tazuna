@@ -1,21 +1,22 @@
 /**
- * 入力(.sln / .vbproj / .csproj / ディレクトリ / 省略)から対象ファイルを決める。
+ * 入力(.sln / .slnx / .vbproj / .csproj / ディレクトリ / 省略)から対象を決める。
  *
- * - ファイル指定: 拡張子が .sln / .vbproj / .csproj ならそのまま採用
- * - ディレクトリ指定・省略(カレント): 直下の *.sln を探し、1 件ならそれを
- *   採用。0 件なら *.vbproj と *.csproj を合わせて同じことを行う(.sln 優先)
- * - 複数見つかった場合は候補を並べてエラー(勝手に選ばない)
- * - ディレクトリ指定・省略で、その場所の slnmix.config.json が kind: "generic" なら
- *   .sln / .vbproj / .csproj を探さず「generic 構成」を返す(.sln の無いプロジェクト。
- *   v0.17.0〜)。ファイルを明示したときは従来どおりそのファイルを採用する
+ * - ファイル指定: 対応している拡張子ならそのまま採用
+ * - ディレクトリ指定・省略(カレント)は次の順(0.46.0 から、深いフォルダと .slnx とソリューションの無い
+ *   プロジェクトも自分で見つける):
+ *   1. 設定ファイルの kind: "generic"(ソリューションを使わない構成)か target
+ *   2. 直下のソリューション(同じ名前の .sln と .slnx が並んでいれば .slnx。移行の途中とみなす)
+ *   3. 直下にプロジェクトファイルが無ければ、下のフォルダのソリューション
+ *   4. ソリューションがどこにも無ければ、下のフォルダも含めたプロジェクトファイルすべて
+ *      (同じ名前のものは浅い方だけ)
+ * - ソリューションが複数あるときは候補を並べてエラー(勝手に選ばない)
  *
- * ファイルシステムは deps 注入とし、単体テスト可能に保つ(CLI 固有機能の
- * ため共有コアには含めない)。
+ * ファイルシステムは deps 注入とし、単体テスト可能に保つ。
  */
 
 import * as path from "node:path";
 import { INIT_COMMAND } from "../brand.ts";
-import { PROJECT_FILE, TARGET_FILE, projectFilesLabel, projectLanguageOf, type ProjectLanguage } from "./projectLanguage.ts";
+import { PROJECT_FILE, SOLUTION_FILE, TARGET_FILE, TARGET_FILES_LABEL } from "./projectLanguage.ts";
 import { CONFIG_FILE_NAME, configFileNameIn } from "./slnmixConfig.ts";
 
 export interface TargetResolverDeps {
@@ -23,6 +24,11 @@ export interface TargetResolverDeps {
   isFile(absolutePath: string): boolean;
   /** ディレクトリ直下のファイル名一覧(取得できなければ undefined) */
   listFileNames(absolutePath: string): string[] | undefined;
+  /**
+   * 下のフォルダ(直下も含む)のソリューションとプロジェクトファイル(directory からの相対パス。`/` 区切り)。
+   * 見本・取り込んだコードのフォルダのものは除いてある。省略時は直下だけを見る
+   */
+  findTargetFiles?(directory: string): string[];
   /**
    * そのディレクトリの slnmix.config.json の `target`(未設定なら undefined)。
    * 省略時は設定ファイルを見ない
@@ -37,11 +43,11 @@ export interface TargetResolverDeps {
 
 export type TargetResolution =
   | { kind: "file"; path: string; autoDetected: boolean; source?: "config" }
-  /** .sln / .vbproj / .csproj を使わない構成(slnmix.config.json の kind: "generic")。rootDir は設定の場所 */
+  /** ソリューションが無く、見つけたプロジェクトファイルすべてを対象にする(絶対パス) */
+  | { kind: "projects"; directory: string; paths: string[] }
+  /** ソリューションを使わない構成(設定ファイルの kind: "generic")。rootDir は設定の場所 */
   | { kind: "generic"; rootDir: string }
   | { kind: "error"; message: string };
-
-const TARGET_EXTENSION = TARGET_FILE;
 
 /**
  * @param input CLI の位置引数(省略時 undefined)
@@ -60,12 +66,12 @@ export function resolveTarget(
     return detectInDirectory(absolutePath, absolutePath, deps);
   }
   if (deps.isFile(absolutePath)) {
-    if (TARGET_EXTENSION.test(absolutePath)) {
+    if (TARGET_FILE.test(absolutePath)) {
       return { kind: "file", path: absolutePath, autoDetected: false };
     }
     return {
       kind: "error",
-      message: `対応していない入力です(.sln / .vbproj / .csproj のみ): ${absolutePath}`,
+      message: `対応していない入力です(${TARGET_FILES_LABEL} のみ): ${absolutePath}`,
     };
   }
   return {
@@ -79,29 +85,13 @@ function detectInDirectory(
   displayName: string,
   deps: TargetResolverDeps,
 ): TargetResolution {
-  // kind: "generic"(.sln の無いプロジェクト)なら .sln / .vbproj / .csproj を探さない。
-  // 設定を置いた人だけが変わる明示の形(設定の無い既存プロジェクトの挙動は不変)
+  // kind: "generic" なら探さない。設定を置いた人だけが変わる明示の形
   if (deps.isGenericConfig?.(directory) === true) {
     return { kind: "generic", rootDir: directory };
   }
-  // 設定ファイルの target(web + dotnet を分けた構成で、.sln がサブディレクトリに
-  // あるとき用)。設定があればそれを使い、無ければ従来どおり直下を探す
   const configured = deps.readConfigTarget?.(directory);
   if (configured !== undefined) {
-    const absolutePath = path.resolve(directory, configured);
-    if (!deps.isFile(absolutePath)) {
-      return {
-        kind: "error",
-        message: `${configFileNameIn(directory, deps.isFile)} の target が見つかりません: ${absolutePath}`,
-      };
-    }
-    if (!TARGET_EXTENSION.test(absolutePath)) {
-      return {
-        kind: "error",
-        message: `${configFileNameIn(directory, deps.isFile)} の target は .sln / .vbproj / .csproj を指定してください: ${configured}`,
-      };
-    }
-    return { kind: "file", path: absolutePath, autoDetected: true, source: "config" };
+    return resolveConfigured(directory, configured, deps);
   }
   const names = deps.listFileNames(directory);
   if (names === undefined) {
@@ -110,37 +100,71 @@ function detectInDirectory(
       message: `ディレクトリを読み取れません: ${directory}`,
     };
   }
-  // .sln 優先、なければ .vbproj / .csproj(ソリューションがあればそちらが全体を表すため)
-  for (const pattern of [/\.sln$/i, PROJECT_FILE]) {
-    const candidates = names
-      .filter((name) => pattern.test(name))
-      .sort((a, b) => a.localeCompare(b));
-    const extension =
-      pattern === PROJECT_FILE
-        ? projectFilesLabel(candidates.map((name) => projectLanguageOf(name) as ProjectLanguage))
-        : ".sln";
-    if (candidates.length === 1) {
-      return {
-        kind: "file",
-        path: path.join(directory, candidates[0] ?? ""),
-        autoDetected: true,
-      };
-    }
-    if (candidates.length > 1) {
-      return {
-        kind: "error",
-        message: [
-          `${displayName} に ${extension} が複数あります。対象を指定してください:`,
-          ...candidates.map((name) => `  - ${name}`),
-        ].join("\n"),
-      };
-    }
+  const direct = names.filter((name) => TARGET_FILE.test(name));
+  let found = direct;
+  if (!direct.some((name) => SOLUTION_FILE.test(name))) {
+    const deep = deps.findTargetFiles?.(directory) ?? [];
+    // 直下にプロジェクトがあれば、下のフォルダのソリューションは別の物とみなして、直下のプロジェクトだけにする
+    found = direct.length > 0 && deep.some((name) => SOLUTION_FILE.test(name)) ? direct : [...new Set([...direct, ...deep])];
+  }
+  const solutions = preferSlnx(found.filter((name) => SOLUTION_FILE.test(name))).sort(byDepth);
+  const toAbsolute = (relativePath: string): string => path.join(directory, ...relativePath.split("/"));
+  if (solutions.length === 1) {
+    return { kind: "file", path: toAbsolute(solutions[0] ?? ""), autoDetected: true };
+  }
+  if (solutions.length > 1) {
+    return {
+      kind: "error",
+      message: [
+        `${displayName} にソリューションが複数あります。対象を指定してください(${CONFIG_FILE_NAME} の "target" に書いておけます):`,
+        ...solutions.map((name) => `  - ${name}`),
+      ].join("\n"),
+    };
+  }
+  // 同じ名前のものが深いフォルダにもあれば、控えのコピーとみなして浅い方だけにする
+  const projects = found
+    .filter((name) => PROJECT_FILE.test(name))
+    .sort(byDepth)
+    .filter((name, i, all) => all.findIndex((other) => baseName(other) === baseName(name)) === i);
+  if (projects.length === 1) {
+    return { kind: "file", path: toAbsolute(projects[0] ?? ""), autoDetected: true };
+  }
+  if (projects.length > 1) {
+    return { kind: "projects", directory, paths: projects.map(toAbsolute) };
   }
   return {
     kind: "error",
     message: [
-      `${displayName} に .sln / .vbproj / .csproj が見つかりません: ${directory}`,
-      `初めてなら npx ${INIT_COMMAND} でセットアップしてください(.sln の無いプロジェクトは ${CONFIG_FILE_NAME} の kind: "generic" で動きます)。`,
+      `${displayName} に ${TARGET_FILES_LABEL} が見つかりません: ${directory}`,
+      `初めてなら npx ${INIT_COMMAND} でセットアップしてください(VB.NET / C# でないプロジェクトは ${CONFIG_FILE_NAME} の kind: "generic" で動きます)。`,
     ].join("\n"),
   };
+}
+
+/** 設定ファイルの target を使う */
+function resolveConfigured(directory: string, configured: string, deps: TargetResolverDeps): TargetResolution {
+  const configName = configFileNameIn(directory, deps.isFile);
+  if (!TARGET_FILE.test(configured)) {
+    return { kind: "error", message: `${configName} の target は ${TARGET_FILES_LABEL} を指定してください: ${configured}` };
+  }
+  const absolutePath = path.resolve(directory, configured);
+  // .sln を .slnx に移した後も、設定を直さずに続けられるように
+  const migrated = absolutePath.replace(/\.sln$/i, ".slnx");
+  const target = [absolutePath, migrated].find((candidate) => deps.isFile(candidate));
+  return target === undefined
+    ? { kind: "error", message: `${configName} の target が見つかりません: ${absolutePath}` }
+    : { kind: "file", path: target, autoDetected: true, source: "config" };
+}
+
+/** 同じフォルダに同じ名前の .sln と .slnx があれば .slnx だけを残す */
+function preferSlnx(solutions: readonly string[]): string[] {
+  const slnx = new Set(solutions.filter((name) => /\.slnx$/i.test(name)).map((name) => name.toLowerCase()));
+  return solutions.filter((name) => !slnx.has(`${name.toLowerCase()}x`));
+}
+
+const baseName = (relativePath: string): string => path.posix.basename(relativePath).toLowerCase();
+
+/** 浅いものを先に、同じ深さは名前の順 */
+function byDepth(a: string, b: string): number {
+  return a.split("/").length - b.split("/").length || a.localeCompare(b);
 }

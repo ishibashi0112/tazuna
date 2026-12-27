@@ -106,7 +106,8 @@ export interface RepomixExportOptions {
   extraRoots?: readonly ExtraRootConfig[] | undefined;
   /**
    * git が管理しているファイル(ルート相対・`/` 区切り。`git ls-files --cached --others --exclude-standard`)。
-   * generic 構成で extraRoots が無いときの対象(設計書 §25.7)。指定すると extraRoots は使わない
+   * 指定すると extraRoots は使わない。generic 構成では対象そのもの(設計書 §25.7)、solution 構成では
+   * プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書など。outerFiles.ts で選んだもの)
    */
   gitFiles?: readonly string[] | undefined;
   /** gitFiles のうちパックの別の場所(<docs> / <db_schema>)に入るファイルなら、その説明 */
@@ -115,6 +116,12 @@ export interface RepomixExportOptions {
   gitInclude?: readonly string[] | undefined;
   /** gitFiles から外す設定の exclude(ルート相対のグロブ) */
   gitExclude?: readonly string[] | undefined;
+  /** solution 構成で、どのプロジェクトにも入っていないため入れなかった .vb / .cs(ヘッダーの説明用) */
+  uncompiledSources?: ReadonlyArray<{ directory: string; count: number; example: string }> | undefined;
+  /** solution 構成で、対象でないソリューションがあるため入れなかったフォルダ(ヘッダーの説明用) */
+  otherApps?: readonly string[] | undefined;
+  /** ソリューションが無く、見つけたプロジェクトファイルから組んだか(ヘッダーの説明用) */
+  withoutSolution?: boolean | undefined;
   /** 設定ファイルの名前(ヘッダーの説明用。既定は新しい名前。旧名の slnmix.config.json のときはそれ) */
   configFileName?: string | undefined;
   /** contract.schema.json のルート相対パス(rootDir 必須)。あれば <contract_summary> を生成 */
@@ -156,6 +163,8 @@ export interface RepomixExportResult {
   uiSummaryCount: number;
   /** extraRoots から含めたファイル数(fileCount にも含まれる) */
   extraRootFileCount: number;
+  /** git が管理しているファイル(options.gitFiles)から含めたものと、その文字数 */
+  gitFilesIncluded: Array<{ path: string; chars: number }>;
   /** <contract_summary> を生成したか */
   contractSummaryIncluded: boolean;
   /** git が管理しているファイルを設定の include / exclude で絞ったときの件数(絞らなければ undefined) */
@@ -482,11 +491,15 @@ function generatedDirOf(
 /** git が管理しているファイルをルート直下からのツリーとして描くための疑似的な追加ルート */
 const GIT_FILES_ROOT: ExtraRootConfig = { path: "", kind: GIT_FILES_KIND, include: [], exclude: [] };
 
+/** solution 構成で、プロジェクトファイルに書かれていないファイルのツリーの見出し */
+const OUTER_FILES_HEADING = "./(プロジェクトファイルに書かれていないファイル)";
+
 /** extraRoots のファイルを [kind] path/ 配下のフォルダツリーとして描く */
 function renderExtraRootTree(
   root: ExtraRootConfig,
   files: readonly ExtraRootFile[],
   lines: string[],
+  heading: string = root.path === "" ? "./" : `[${root.kind}] ${root.path}/`,
 ): void {
   interface DirNode {
     dirs: Map<string, DirNode>;
@@ -517,7 +530,7 @@ function renderExtraRootTree(
       lines.push(`${indent}${name}`);
     }
   };
-  lines.push(root.path === "" ? "./" : `[${root.kind}] ${root.path}/`);
+  lines.push(heading);
   render(top, 1);
 }
 
@@ -542,6 +555,7 @@ export function buildRepomixOutput(
   let totalChars = 0;
   let uiSummaryCount = 0;
   let extraRootFileCount = 0;
+  const gitFilesIncluded: Array<{ path: string; chars: number }> = [];
   // 述語指定時は「含めなかった Designer」が残るので要約は有効のまま
   const uiSummaryEnabled =
     (options.uiSummary ?? true) && options.includeSensitive !== true;
@@ -732,7 +746,11 @@ export function buildRepomixOutput(
   if (extra !== undefined) {
     for (const root of extraRoots) {
       const files = extra.files.filter((f) => f.rootPath === root.path && f.kind === root.kind);
-      renderExtraRootTree(root, files, treeLines);
+      if (gitFiles === undefined || options.layout === "generic") {
+        renderExtraRootTree(root, files, treeLines);
+      } else if (files.length > 0) {
+        renderExtraRootTree(root, files, treeLines, OUTER_FILES_HEADING);
+      }
       for (const file of files) {
         if (
           contractEntry !== undefined &&
@@ -788,6 +806,9 @@ export function buildRepomixOutput(
         fileCount += 1;
         extraRootFileCount += 1;
         totalChars += content.length;
+        if (gitFiles !== undefined) {
+          gitFilesIncluded.push({ path: file.relativePath, chars: content.length });
+        }
       }
       // 契約ファイルの直後に要約を置く(ui_summary と同じ発想)
       if (root.kind === "contract" && contractEntry !== undefined && !contractPlaced) {
@@ -842,6 +863,9 @@ export function buildRepomixOutput(
   const rootName = rootDir === undefined ? undefined : path.basename(rootDir);
 
   const generic = options.layout === "generic";
+  const outer = !generic && gitFilesIncluded.length > 0;
+  // 対象の表記。ソリューションを使わず複数のプロジェクトから組んだときは、プロジェクトファイルだけ
+  const basis = /\.slnx$/i.test(title) ? `.slnx / ${projectFiles}` : options.withoutSolution ? projectFiles : `.sln / ${projectFiles}`;
   const configFileName = options.configFileName ?? CONFIG_FILE_NAME;
   const environmentBlock = generic
     ? undefined
@@ -862,7 +886,7 @@ export function buildRepomixOutput(
       ? `このファイルは ${TOOL_NAME} が「${title}」の git が管理しているファイル(git ls-files)に基づき、ソースコードを 1 ファイルにまとめたものです(Repomix 形式)。`
       : generic
       ? `このファイルは ${TOOL_NAME} が「${title}」の ${configFileName}(extraRoots)に宣言されたディレクトリに基づき、ソースコードを 1 ファイルにまとめたものです(Repomix 形式)。`
-      : `このファイルは ${TOOL_NAME} が「${title}」の論理構成(.sln / ${projectFiles})に基づき、ソースコードを 1 ファイルにまとめたものです(Repomix 形式)。`,
+      : `このファイルは ${TOOL_NAME} が「${title}」の論理構成(${basis})${outer ? "と git が管理しているファイル" : ""}に基づき、ソースコードを 1 ファイルにまとめたものです(Repomix 形式)。`,
     "",
     "<file_summary>",
     "<purpose>",
@@ -926,7 +950,27 @@ export function buildRepomixOutput(
           `- SDK スタイルのプロジェクト(${sdkExpandedLabels.join(", ")})は Compile を明示列挙しないため、既定の Compile グロブ(${sdkExpandedGlobs.join(" / ")})を展開した(bin/ obj/ ドットフォルダ・*.user・<Compile Remove> は除外)。MSBuild の完全評価ではない`,
         ]
       : []),
-    ...(extra !== undefined && gitFiles !== undefined
+    ...(outer
+      ? [
+          `- プロジェクトファイルに書かれていないファイル(フロントエンド・設定・文書・SQL など)は、git が管理しているものから種類を見て足した(<directory_structure> の「${OUTER_FILES_HEADING}」)。バイナリ・ロックファイル・${GIT_FILE_MAX_BYTES / 1024}KB を超えるもの・node_modules / dist / build / .env・データ・鍵・生成コードなどは除外`,
+        ]
+      : []),
+    ...(!generic && (extra?.filtered?.notIncluded ?? 0) > 0
+      ? [
+          `- 種類を見て入れていないファイル: ${formatLabelCounts(extra?.filtered?.notIncludedByLabel ?? [])}。中身が必要なら、推測せずに共有を依頼すること`,
+        ]
+      : []),
+    ...(options.uncompiledSources !== undefined && options.uncompiledSources.length > 0
+      ? [
+          `- どのプロジェクトにも入っていない .vb / .cs は、ビルドされないため入れていない: ${options.uncompiledSources
+            .map((s) => `${s.directory === "" ? "ルート直下" : `${s.directory}/`} ${s.count} 件`)
+            .join("、")}(例 ${options.uncompiledSources[0]?.example ?? ""})`,
+        ]
+      : []),
+    ...(options.otherApps !== undefined && options.otherApps.length > 0
+      ? [`- 別のソリューションのフォルダは入れていない: ${options.otherApps.join("、")}`]
+      : []),
+    ...(generic && extra !== undefined && gitFiles !== undefined
       ? extra.filtered === undefined
         ? [
             `- 対象は git が管理しているファイル(追跡中のものと、.gitignore に一致しない未追跡のもの)。バイナリ・ロックファイル・${GIT_FILE_MAX_BYTES / 1024}KB を超えるもの・node_modules / dist / build / .env などは除外(<skipped_files> に理由)。対象を絞るときは .repomixignore に書く`,
@@ -996,6 +1040,7 @@ export function buildRepomixOutput(
     maskedCount,
     uiSummaryCount,
     extraRootFileCount,
+    gitFilesIncluded,
     contractSummaryIncluded: contractPlaced,
     gitFilesFiltered: gitFiles !== undefined ? extra?.filtered : undefined,
     diagnostics,

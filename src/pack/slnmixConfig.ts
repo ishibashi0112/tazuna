@@ -9,7 +9,7 @@
  *   しない原則の、明示的でスコープの狭い例外)
  * - contractSchema / generatedDirs: 同じ場所に webview2-bridge.gen.json が
  *   あれば自動検出して既定値にする。明示すれば上書き
- * - kind: "generic"(旧 slnmix v0.17.0〜)で .sln / .vbproj のないプロジェクト(TypeScript 等)
+ * - kind: "generic"(旧 slnmix v0.17.0〜)でソリューションもプロジェクトファイルもないプロジェクト(TypeScript 等)
  *   をパックする。extraRoots があればそのディレクトリだけ、無ければ git が管理しているファイル
  *   (設計書 §25.7)。既定は "solution"(従来どおり)
  *
@@ -21,6 +21,7 @@ import * as path from "node:path";
 import { TOOL_NAME } from "../brand.ts";
 import { DEFAULT_DOCS_CONFIG, LEGACY_DOCS_CONFIG } from "./assets/docTemplates.ts";
 import { normalizeGlobPath } from "./globMatcher.ts";
+import { TARGET_FILE, TARGET_FILES_LABEL } from "./projectLanguage.ts";
 import type { ParseDiagnostic } from "./types.ts";
 
 /** リポジトリにコミットする設定ファイル(新しい名前。ツール名に合わせる) */
@@ -94,8 +95,8 @@ export interface DocsConfig {
 
 /**
  * プロジェクトの構成の種類。
- * - "solution": .sln / .vbproj / .csproj の論理構成に基づく(既定。従来どおり)
- * - "generic": .sln / .vbproj / .csproj を使わず、extraRoots に宣言されたディレクトリだけで
+ * - "solution": .sln / .slnx / .vbproj / .csproj の論理構成に基づく(既定。従来どおり)
+ * - "generic": .sln / .slnx / .vbproj / .csproj を使わず、extraRoots に宣言されたディレクトリだけで
  *   パックする(VB.NET 以外のプロジェクト向け。v0.17.0〜)。引数なしの `tazuna pack`
  *   がこの設定を見て .sln の探索を省く。明示フラグにしたのは「.sln を探さなかった」
  *   理由をログで示すため(決定ログ 2026-10-10)
@@ -111,14 +112,14 @@ export interface SlnmixConfig {
   /** 構成の種類(省略時 "solution") */
   kind: ConfigKind;
   /**
-   * 入力(.sln / .vbproj / .csproj)のルート相対パス。引数なしの `tazuna pack` がこれを使う
+   * 入力(.sln / .slnx / .vbproj / .csproj)のルート相対パス。引数なしの `tazuna pack` がこれを使う
    * (web + dotnet を分けた構成で .sln がサブディレクトリにあるとき用)
    */
   target?: string | undefined;
   extraRoots: ExtraRootConfig[];
   /**
-   * git が管理しているファイルを対象にするとき(generic 構成で extraRoots が無いとき)の、ルート相対の
-   * include グロブ。一致するものだけを入れる。無ければ(undefined)すべて(既定の除外を除く)。
+   * git が管理しているファイルを対象にするとき(extraRoots が無いとき)の、ルート相対の include グロブ。
+   * solution 構成では、プロジェクトファイルに書かれていないファイルに効く。一致するものだけを入れる。無ければ(undefined)すべて(既定の除外を除く)。
    * tazuna init が実際にあるファイルの拡張子から書く(v0.18.0。includePlanner.ts)
    */
   include?: string[] | undefined;
@@ -403,9 +404,7 @@ function parseKind(value: unknown, fileName: string, diagnostics: ParseDiagnosti
   return "solution";
 }
 
-const TARGET_EXTENSION = /\.(sln|vbproj|csproj)$/i;
-
-/** `target`: ルート配下の相対パスで .sln / .vbproj / .csproj を指す。それ以外は警告して無視 */
+/** `target`: ルート配下の相対パスでソリューションかプロジェクトファイルを指す。それ以外は警告して無視 */
 function parseTarget(value: unknown, fileName: string, diagnostics: ParseDiagnostic[]): string | undefined {
   if (value === undefined) {
     return undefined;
@@ -426,10 +425,10 @@ function parseTarget(value: unknown, fileName: string, diagnostics: ParseDiagnos
     });
     return undefined;
   }
-  if (!TARGET_EXTENSION.test(normalized)) {
+  if (!TARGET_FILE.test(normalized)) {
     diagnostics.push({
       severity: "warning",
-      message: `${fileName}: target は .sln / .vbproj / .csproj を指定してください: ${text}(無視します)`,
+      message: `${fileName}: target は ${TARGET_FILES_LABEL} を指定してください: ${text}(無視します)`,
     });
     return undefined;
   }
@@ -497,20 +496,18 @@ export function loadSlnmixConfig(
         }
       }
       config.extraRoots = parseExtraRoots(parsed["extraRoots"], fileName, diagnostics);
-      // generic で extraRoots が無ければ、git が管理しているファイルを対象にする(設計書 §25.7)。
+      // extraRoots が無ければ、git が管理しているファイルを対象にする(設計書 §25.7。solution 構成では
+      // プロジェクトファイルに書かれていないファイルを足す)。
       // include / exclude はそのときだけ使う
       const filters = parseGitFilters(parsed, fileName, diagnostics);
       if (filters.present) {
-        if (config.kind === "generic" && config.extraRoots.length === 0) {
+        if (config.extraRoots.length === 0) {
           config.include = filters.include;
           config.exclude = filters.exclude;
         } else {
           diagnostics.push({
             severity: "warning",
-            message:
-              config.kind === "generic"
-                ? `${fileName}: include / exclude は extraRoots が無いとき(git が管理しているファイルを対象にするとき)だけ使います。extraRoots では各要素の include / exclude に書いてください(無視します)`
-                : `${fileName}: include / exclude は kind: "generic" のときだけ使います(無視します)`,
+            message: `${fileName}: include / exclude は extraRoots が無いとき(git が管理しているファイルを対象にするとき)だけ使います。extraRoots では各要素の include / exclude に書いてください(無視します)`,
           });
         }
       }

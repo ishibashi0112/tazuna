@@ -42,8 +42,14 @@ export const LANGUAGES: Readonly<Record<ProjectLanguage, LanguageInfo>> = {
 /** 対応しているプロジェクトファイル(.vbproj / .csproj) */
 export const PROJECT_FILE = /\.(vbproj|csproj)$/i;
 
-/** 対応している入力(.sln とプロジェクトファイル) */
-export const TARGET_FILE = /\.(sln|vbproj|csproj)$/i;
+/** ソリューション(.sln と、新しい XML 形式の .slnx) */
+export const SOLUTION_FILE = /\.slnx?$/i;
+
+/** 対応している入力(ソリューションとプロジェクトファイル) */
+export const TARGET_FILE = /\.(slnx?|vbproj|csproj)$/i;
+
+/** 対応している入力の表記(案内・エラーの文面用) */
+export const TARGET_FILES_LABEL = ".sln / .slnx / .vbproj / .csproj";
 
 /** プロジェクトファイルの言語(対応していない拡張子は undefined) */
 export function projectLanguageOf(filePath: string): ProjectLanguage | undefined {

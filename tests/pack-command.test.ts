@@ -384,7 +384,7 @@ describe("tazuna pack: C# の .csproj (0.17.0)", () => {
     const printed = run(["--print-procedure"], join(dir, "csharp-legacy"));
     expect(printed.stdout).toMatch(/^<!-- tazuna procedure v\d+ \(language: C#\) -->/);
     // 入力が見つからないところでは従来どおり Visual Basic の文面
-    const none = run(["--print-procedure"], dir);
+    const none = run(["--print-procedure"], join(dir, "csharp-sdk", "Services"));
     expect(none.stdout).toMatch(/^<!-- tazuna procedure v\d+ -->/);
   });
 });
