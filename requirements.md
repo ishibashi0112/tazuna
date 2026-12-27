@@ -147,8 +147,8 @@ AI に登録させるとパックに `.vbproj` 本体がなく SEARCH が一致�
 
 - changes.md 冒頭に必須。ツールは内容をパースせず、history に原本ごと保存するのみ。
 - これにより「AI に何を指示され、なぜこう変わったか」の説明資料が毎回自動で残る。
-- 規約文 v6 (v0.24.0) から、1 行目は 40 文字以内の変更の要約 (「〜を追加」の形) とする。`tazuna commit` /
-  `git.commitEachApply` のコミットの件名に使う (§4.8)。AI が「変更概要:」などの見出しを付けても件名からは外す
+- 規約文 v6 (v0.24.0) から、1 行目は 40 文字以内の変更の要約 (「〜を追加」の形) とする。利用者が
+  そのままコミットの件名に使えるようにするため
 
 ### 3.5 寛容パース(v0.5.0)
 
@@ -193,7 +193,7 @@ AI チャットが規約から軽微に逸脱した出力(実運用で観測)を
 3. 1 つでも失敗があれば **何も書き込まず** 失敗レポートを出力(§7)
 4. 全件成功なら: 対象ファイルを history の `before/` へコピー → 書き換え → `after/` へコピー
 5. 結果サマリを表示(ファイルごとの適用ブロック数と、増減の行数 `(+12 -3 行)`。v0.24.0。差が 2000 行を超えて数えきれないときは出さない)、差分の確認を案内
-   (VS Code のソース管理・`tazuna show`)
+   (VS Code のソース管理か `git diff`)
 6. 入力が自動検出(Downloads / プロジェクト直下)由来の場合、適用成功後に changes.md を
    history へ移動(作業場所を散らかさない)。全件適用済みで履歴を作らなかった場合は削除しない
 
@@ -217,35 +217,10 @@ AI チャットが規約から軽微に逸脱した出力(実運用で観測)を
 - **適用後に手修正されている場合**(現状ファイルのハッシュ ≠ after のハッシュ)は
   「手修正が失われますが戻しますか?」と警告・確認する。
 
-### 4.3 `tazuna show [ID]`
+### 4.3 / 4.4 `tazuna show` / `tazuna list`(0.46.0 で廃止)
 
-- ID 省略時は直近の履歴を対象にする。
-- 既定は `code --diff <before> <after>` を実行し、VS Code のネイティブ差分ビューを開く。
-- Windows で `vscodeCommand` が既定の `code` のときは、VS Code の既定のインストール先
-  (`%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe`、無ければ `%ProgramFiles%` / `%ProgramFiles(x86)%` の下) を探して
-  使う (v0.24.0。`code.cmd` はシェル非経由で起動できず、従来は常にブラウザフォールバックになっていた)。環境変数は
-  ドライブからの絶対パスのときだけ使う。Code.exe は VS Code が開いていないとそのまま本体として動き続けるため、
-  終わりを待たずに切り離して起動する (設定で Code.exe を指定したときも同じ)
-- 複数ファイルの履歴はファイル一覧を提示して選択させる (`--file <path>` で直接指定)。
-- `--mine` : **after vs 現在のファイル** の差分を表示 = 適用後の手修正分だけを可視化。
-  「どこが AI の変更で、どこが自分の調整か」を後から説明できるようにする。
-- **ブラウザフォールバック** (2026-08-12 追加): VS Code の起動が ENOENT / EINVAL で
-  失敗した場合 (未インストール・PATH 未設定・Windows の code.cmd)、自己完結 HTML の
-  差分レポートを生成して既定ブラウザで開く (全対象ファイルを 1 ページに)。
-  `--browser` で強制、`--no-open` で生成のみ (SSH 等)。git や VS Code のない端末でも
-  §5 の履歴スナップショットだけで差分確認できる。
-- `--edit` : **スナップショット (before / --mine 時は after) vs 現在の実ファイル**を
-  VS Code の差分ビューで開く。右ペイン = 実ファイルなのでそのまま手修正できる。
-  VS Code 専用で、見つからない場合や `--browser` との併用はエラー (exit 1) にして
-  「git の差分を見ながらエディタで直接直す」よう案内する。
-  - 2026-08-12 に追加した VS Code 不在時のブラウザ編集 (127.0.0.1 の一時 HTTP サーバー +
-    同梱の Monaco Editor) は **v0.13.0 (2026-10-28) で廃止**。slnmix init が git リポジトリを
-    前提にした時点で差分確認は git で足り、Monaco がパッケージの 99% (約 24.5MB) を占めて
-    `npx` の取得・導入審査 (待ち受けポートと同梱サードパーティの説明) の負担になっていたため
-
-### 4.4 `tazuna list`
-
-- history の一覧(ID・日時・概要・対象ファイル数・成否)を表示。
+差分は git(VS Code のソース管理)、履歴は `.tazuna/history/` で見られるため無くした。打つと代わりのやり方を 1 行で知らせて
+exit 1 で終わる(`build` / `verify` / `commit` / `docs` / `flow` / `migrate` も同じ。cli.ts の `REMOVED_COMMANDS`)。
 
 ### 4.5 `tazuna protocol`
 
@@ -263,10 +238,11 @@ v0.15.0 で旧 slnmix init と 1 つにした(設計書 docs/HANDOFF-slnmix-peta
 対話なしで、既存のファイルは変えない(何度実行しても同じ結果)。実行内容:
 
 1. 構成の判定: 設定ファイル(`tazuna.config.json`。旧名 `slnmix.config.json` も)があればそのまま使う。
-   なければ、直下に `.sln` / `.vbproj` / `.csproj` があれば作らない。1 段下に `.sln` が 1 つだけあれば `target` で指す設定を作る。
+   なければ、直下に `.sln` / `.slnx` / `.vbproj` / `.csproj` があれば作らない。下のフォルダにソリューションが 1 つだけあれば
+   `target` で指す設定を作る。
    どちらも無ければ generic 構成(git のリポジトリでは `{ "kind": "generic" }`、それ以外は実在する `src` / `tests`
    などを `extraRoots` に書く)
-2. docs/ 連携(`docs/design/` `docs/spec/` `docs/README.md` と設定の `docs`)
+2. docs/ 連携(`docs/spec/` `docs/README.md` と設定の `docs`。作業メモ `docs/MEMO.md` は AI が要るときに作る)
 3. `.gitignore` に生成物(`repomix-output.xml` / `repomix-output.prompt.md`)と `.tazuna/` を追記
 4. `.tazuna/config.json` の雛形を生成
 5. 規約文は内蔵なので書き出さない。旧 init が書いた `protocol.md` があれば、手を加えていないか(削除してよいか)を表示する
@@ -348,41 +324,10 @@ Ctrl+C で終了する。
 - 前提: ブラウザのダウンロード先とコードが同じ PC にあること。RDP 越しに changes.md を
   受け渡す運用では効かない(従来どおり `tazuna` / `tazuna --clip`)
 
-### 4.8 `tazuna commit` と `git.commitEachApply` — 1 回の適用 = 1 コミット(v0.23.0)
+### 4.8 `tazuna commit` と `git.commitEachApply`(0.46.0 で廃止)
 
-- `tazuna commit`: コミットしていない適用(undo していないもの)で tazuna が書いたファイルだけを、
-  その changes.md の概要から作ったメッセージでコミットする。`--dry-run` はメッセージとファイルの表示だけ。
-  `-m <件名>` で件名だけを替える。`--root <dir>`。push はしない
-- まとめてコミット(v0.25.0): 前回のコミットの後に当てた適用が 2 回以上あれば、1 つのコミットにまとめる。
-  対象は直近の適用から遡って、適用したときの HEAD (`gitHead`) が直近の適用と同じもの。コミット済み・HEAD が違う
-  (間に利用者がコミットした・ブランチを変えた)・HEAD の記録がない (0.23.0 より前の版・git の外) 履歴の手前で止める
-  (直近の 1 回は記録がなくても含める)。記録がない古い履歴まで遡ると、とうにコミットしたファイルの、関係のない
-  今の手修正を入れてしまうため。件名は最初の回の件名、本文は各回の件名の箇条書き、末尾に各回の
-  `Tazuna-History:` トレーラー。コミットしたら各回の manifest に `committed` を記録する。
-  書いたファイルがどれも HEAD と同じ回(git で元に戻した。`git status` で見分ける)は、2 回以上のときに限り
-  件名・本文・トレーラー・対象のファイルから外す(取り消した回の件名をコミットに付けない。どの回も同じならそのまま。
-  外した回は `committed` を記録しない)。対象のファイルは manifest のパスと名前が一致するものだけ(`.` や
-  ディレクトリの名前を書いた manifest で、その下の未追跡のファイルまで `git add` しない。`./a.txt` のような書き方は
-  そろえてから比べる。大文字小文字はリポジトリが区別しない(`core.ignorecase`)ときだけ同一視する)
-- 設定 `git.commitEachApply`(既定 false): 有効なら、changes.md を当てる**直前に**前回の適用の分を自動で
-  コミットする(当てた直後ではない。git diff に「最後に当てた分と、その後の手修正」だけを残し、確かめてから
-  ビルドする流れを変えないため)。適用の結果の最後と `--dry-run`・確認の一覧に、次のコミットの件名を出す。
-  バッチの最後の 1 回は `tazuna commit` で締める
-- メッセージ(`core/commit-message.ts`): 件名 = 概要の最初の内容のある行の、最初の「。」の前まで
-  (Markdown の記号を外し、60 文字で切り詰め)。本文 = 概要の残り(コードブロックと「影響ファイル:」の一覧は除く)。
-  末尾にトレーラー `Tazuna-History: <履歴 ID>`。概要が空なら `tazuna で changes.md を適用 (N ファイル)`。
-  概要は AI の書いたものなので、制御文字・双方向制御文字を除く
-- 入れるもの: 履歴に記録したファイル(手修正を含めた今の内容。`.gitignore` で除外した新規ファイルは除く)。
-  手で変えたほかのファイル・ステージ済みの変更は入れない(`git commit --only -- <パス>`)。変更が無ければコミットしない
-- 自動のコミットを見送るとき: 適用したときから HEAD が動いた(利用者が自分でコミットした・ブランチを変えた)、
-  適用したときの HEAD の記録がない、manifest に不正なパスがある。見送ったことは表示する。git のリポジトリでなければ
-  コミットせずに当てる
-- コミットできないとき(名前の未設定・`index.lock` など): 次の changes.md を**当てずに**止める(exit 1。watch では
-  Downloads に残す)。当てると前回の分と混ざり、1 回 1 コミットにならないため
-- 安全: フックを動かさない(`-c core.hooksPath=<存在しない一時ディレクトリ>` + `--no-verify`。確かめる前の
-  changes.md が husky などのフックを書き換えていても動かさない)、パスは `GIT_LITERAL_PATHSPECS=1` で文字どおり、
-  メッセージは標準入力、`core.fsmonitor` も無効(§9)。manifest は非信頼入力としてパスを検証する
-- コミット済みの履歴は `tazuna undo` で戻さない(`git revert <sha>` を案内する)。`tazuna list` に「コミット済み」と出す
+コミットは利用者が VS Code のソース管理か `git commit` で行う。tazuna は git に書き込まない。前の版が履歴の manifest に
+残した `committed` は読む(コミット済みの回は `tazuna undo` で戻さず、`git revert <sha>` を案内する)。
 
 ---
 
@@ -408,8 +353,7 @@ Ctrl+C で終了する。
   対象ファイル一覧、各ファイルの操作種別、ブロック数、before/after の SHA-256、
   適用日時、成否、`--partial` 時のスキップ情報、入力ソース(パス/クリップボード)。
   加えて changes.md の指紋 `changesFingerprint`(§6.1)と、`tazuna undo` で巻き戻した
-  日時 `undoneAt`(巻き戻し時に追記)。適用したときの HEAD `gitHead`(git のリポジトリのとき。まだコミットが
-  無ければ null)と、`tazuna commit` / `git.commitEachApply` でコミットした `committed`(sha と日時。§4.8)。
+  日時 `undoneAt`(巻き戻し時に追記)。
 - `.tazuna/` は個人の作業ログのため `.gitignore` 推奨(初回に追記を提案)。パックにも入れない
   (.gitignore に書いていなくても)。
 - 旧名(petari)のリポジトリ: `.tazuna/` が無く `.petari/` だけがあれば、`.petari/` を使い続ける
@@ -575,7 +519,7 @@ AI チャットへの貼り返しが 1 ペーストで済む。config で無効�
   - ネスト構成(親ディレクトリ配下にメニュー単位の Git リポジトリが並ぶ)を想定した仕様。
     メニューフォルダ内で実行すればそのメニューがルートになる。
 - Git 作業ツリーに未コミット変更がある場合は警告し、続行確認する(Git 自体は必須としない)。
-- git に書き込むのは `tazuna commit` と `git.commitEachApply` のコミットだけ(§4.8。フックは動かさない・push しない)。
+- git には書き込まない(読み取りだけ。0.46.0)。
 - シンボリックリンクの書き換えは対象外(検出したらエラー)。
 
 ---
@@ -586,13 +530,13 @@ AI チャットへの貼り返しが 1 ペーストで済む。config で無効�
 {
   "downloadsDir": null,          // null = OS 既定を自動解決
   "newFile": { "encoding": "auto" },  // "utf8" | "shift_jis" | "auto"(§8)。eol / bom は任意
-  "historyLimit": null,          // 履歴の保持件数上限(null = 無制限。まだコミットしていない分は残す §4.8)
-  "vscodeCommand": "code",       // show で使うコマンド
+  "historyLimit": null,          // 履歴の保持件数上限(null = 無制限)
   "clipReportOnFailure": true,   // 失敗レポートをクリップボードへ自動コピー(§7)
-  "vbproj": { "register": true }, // create した .vb / .cs の .vbproj / .csproj 自動登録(§3.2.1)
-  "git": { "commitEachApply": false } // 次の changes.md を当てる直前に前回の分をコミット(§4.8)
+  "vbproj": { "register": true } // create した .vb / .cs の .vbproj / .csproj 自動登録(§3.2.1)
 }
 ```
+
+0.45.0 までの `vscodeCommand` / `git` / `verify` は、残っていても無視する。
 
 - ダウンロードフォルダの既定解決は **クロスプラットフォーム必須**:
   - macOS / Linux: `~/Downloads` 相当

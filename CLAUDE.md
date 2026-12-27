@@ -1,18 +1,37 @@
 # tazuna — 開発ガイド (旧 petari + slnmix)
 
-チャットベース AI で開発するための CLI。コードベースを 1 ファイルにまとめて渡し (`tazuna pack`。旧 slnmix)、
-AI の返答 (changes.md) をローカルへ安全に適用し (`tazuna`)、MSBuild のエラーを渡す (`tazuna build`。旧 slnmix build)。
+チャットベース AI で開発するための CLI。プロジェクトの全体像を 1 ファイルにまとめて渡し (`tazuna pack`。旧 slnmix)、
+AI の返答 (changes.md) をローカルへ安全に適用する (`tazuna` / `tazuna watch`。旧 petari)。
 適用の仕様の正本は [requirements.md](requirements.md)。パックと統合の設計正本は
 [docs/HANDOFF-slnmix-petari-2026-09.md](docs/HANDOFF-slnmix-petari-2026-09.md) (決めたことは同書 §17 決定ログに追記)。
 本ファイルは実装時に決定した方針・規約を記録する。
 
-- 利用者向けの運用手順 (場面別のコマンドと流れ) は `docs/WORKFLOW.md`。運用に関わる挙動 (モード自動選択・
-  継続判定・ひな型・init) を変えたら同書も更新する
+## 範囲 (2026-12-27 に利用者が決めた。v0.46.0)
+
+**機能を足す前に必ず読む。** 利用者は「幅広いケースに対応する道具」から「必要なことだけの簡単な道具」へ方向を変えた。
+tazuna がすることは次の 5 つと、大きい作業のための作業メモ、`undo` だけ。
+
+1. プロジェクトの全体像を 1 つのパックに詰める (VB.NET / C# のソリューション、サーバー側とフロントのモノレポも)
+2. やりたいことと一緒にパックを AI チャットに渡す
+3. 変更を changes.md で受け取り、コードに当てる
+4. 仕様書は、利用者が意識しなくてもコードに追従する (コードと同じ changes.md で毎回直す)
+5. ソースが正なので、コメントを増やさず、必要なものは適切に残す
+
+無くしたもの (打つと代わりを 1 行で知らせて exit 1。cli.ts の `REMOVED_COMMANDS`、watch は `REMOVED_KEYS`): build / verify /
+commit (`git.*` の設定も) / show / list / docs / flow / migrate、`pack` の `--mode`・`--design`・`--plan`・`--sync` など
+(注記して、ふつうのパックを作る)、設計書と引継ぎ書の区別、手順文の DB の確認・動作検証の節。実装は v0.45.0 のタグと
+git の履歴、経緯は設計書 §17 にある。**外部コマンドはクリップボード・`reg query`・git の読み取りだけ**で、ビルド・テストの
+実行と git への書き込みはしない。モード・承認・状態の行を増やす案は、利用者が何度も「開発が遅くなるだけ」と退けている。
+
+## 文書
+
+- 利用者向けの運用手順 (場面別のコマンドと流れ) は `docs/WORKFLOW.md`。運用に関わる挙動 (手順文・
+  ひな型・init・watch) を変えたら同書も更新する
 - パックの機能説明は `docs/PACK.md` (旧 slnmix の README)
 - ドキュメントサイトは `site/` (Astro Starlight。2026-11-30)。独立した pnpm のプロジェクト (`site/pnpm-workspace.yaml`) で、
   tazuna の依存・lockfile・tsconfig・テスト・npm のパッケージには入らない。`cd site && pnpm install && pnpm build` で
   `site/dist/` に静的な HTML。Vercel は Root Directory を `site` にして取り込む。docs/ の文書の要点をページに分けたもので、
-  正本は docs/ のまま。利用者に見える挙動 (コマンド・キー・段・承認・印・トレーラー) を変えたら、該当のページも直す。
+  正本は docs/ のまま。利用者に見える挙動 (コマンド・キー・章立て・手順文) を変えたら、該当のページも直す。
   外部のフォント・解析・通信は入れない (導入審査の説明と同じ線引き)。依存の版は固定し、`minimumReleaseAge` を守る
 - 導入審査向けの説明 (通信・依存・外部コマンド・残るファイル) は `docs/SECURITY-REVIEW.md`。依存・起動する外部
   コマンド・通信・書き込むファイル・パックに入るもの・伏せ方を変えたら同書の表と対象バージョンを更新する
@@ -26,7 +45,8 @@ AI の返答 (changes.md) をローカルへ安全に適用し (`tazuna`)、MSBu
 - `pnpm test` — vitest run
 - `pnpm dev -- <args>` — CLI を直接実行 (Node 24 のネイティブ TS 実行)
 - `pnpm build` — dist/ へ tsc ビルド
-- `node src/cli.ts pack tests/fixtures/pack/solution/Sample.sln --stdout --no-clip` — パックの動作確認
+- `node src/cli.ts pack Sample.sln --root tests/fixtures/pack/solution --stdout --no-clip` を同じフォルダで — パックの動作確認
+  (`--root` を付けないと、tazuna のリポジトリ全体がプロジェクトファイル以外のファイルとして入る)
 
 各実装ステップの完了条件: typecheck と test が全パスすること。
 
@@ -42,21 +62,17 @@ AI の返答 (changes.md) をローカルへ安全に適用し (`tazuna`)、MSBu
 - 出力の色付け: ANSI 直書きの小ユーティリティ
 - 開発依存も最小: typescript / vitest / @types/node のみ。
   tsx 不使用 (Node 24 ネイティブ TS 実行)
-- **同梱サードパーティなし**: 2026-08-12 に `show --edit` のブラウザ編集用として同梱した
-  monaco-editor は v0.13.0 (2026-10-28 ユーザー承認) で削除。パッケージの 99%
-  (展開後 24.8MB 中 24.5MB) を占め、slnmix の依存経由で `npx slnmix` にも載っていた。
-  slnmix init が git リポジトリを前提にしたため差分確認は git で足りる。ブラウザ編集
-  (127.0.0.1 の一時サーバー) も同時に廃止し、`show --edit` は VS Code 専用。
-  他者のコードを同梱する機能は、導入審査の説明 (同梱物・待ち受け) が増えるため安易に戻さない
+- **同梱サードパーティなし**: v0.4.0〜v0.12.0 はブラウザ編集用の Monaco Editor を同梱していた (パッケージの 99%)。
+  他者のコードの同梱と待ち受けは、導入審査の説明が増えるため戻さない
 - pnpm-workspace.yaml の `minimumReleaseAge: 10080` (7日) で新規公開バージョンを遅延取得
 
 ### レイヤ構成
 
-- `src/core/` — **純粋ロジックのみ。ファイル I/O 禁止** (文字列/Buffer in → 結果 out)。parser / matcher / encoding / report / diff / diff-html / vbproj / new-file-style / watch。テスト最厚領域 (§6, §8)
-- `src/infra/` — I/O 層。history / config / root / downloads / clipboard / git / browser / vbproj (最寄り .vbproj 探索) / new-file-style (手本収集)
-- `src/commands/` — コマンド層。薄く保ち、core と infra の結線のみ (apply の .vbproj 登録結線は vbproj-register.ts に分離)
+- `src/core/` — **純粋ロジックのみ。ファイル I/O 禁止** (文字列/Buffer in → 結果 out)。parser / matcher / encoding / report / diff / mask / vbproj / spec-sync / follow-up / comment-check / docs-check / watch など。テスト最厚領域 (§6, §8)
+- `src/infra/` — I/O 層。history / config / root / downloads / clipboard / git (読み取りだけ) / vbproj (最寄り .vbproj 探索) / new-file-style (手本収集)
+- `src/commands/` — コマンド層。薄く保ち、core と infra の結線のみ (apply の .vbproj 登録は vbproj-register.ts、仕様書の指紋は spec-sync.ts、残りの記録は follow-up.ts に分離)
 - `src/assets/protocol.ts` — 規約文の同梱原本 (single source)
-- `src/pack/` — パックとビルド (旧 slnmix の src をそのままの構成で移したもの。下記「パック」)。
+- `src/pack/` — パック (旧 slnmix の src をそのままの構成で移したもの。下記「パック」)。
   core の I/O 禁止の決まりは `src/core/` にだけ効かせ、`src/pack/` は slnmix の deps 注入の書き方を続ける。
   実際のファイルシステムをつなぐのは `src/commands/pack-io.ts`
 - `src/brand.ts` — ツール名とコマンド名の定数
@@ -82,7 +98,7 @@ AI の返答 (changes.md) をローカルへ安全に適用し (`tazuna`)、MSBu
   ASCII のバックスラッシュのため対象外。en dash (U+2013) など対応の無い文字は推測で置き換えず unencodable のまま
   (エラーの文にコードポイントを添える)
 
-### パック (tazuna pack / build / init。旧 slnmix、2026-11-01 統合、v0.15.0)
+### パック (tazuna pack / init。旧 slnmix、2026-11-01 統合、v0.15.0)
 
 slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fixtures を `tests/fixtures/pack/` へ移した
 (ESM・vitest・厳しい型設定。ロジックは変えない)。統合の段の完了条件は「ツール名の行を除いて slnmix 0.22.2 と
@@ -95,9 +111,8 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
 - 静的 XML 解析のみ。MSBuild 式・Condition・ワイルドカードは評価せず「未解決」として明記する。推測で補完しない。
   例外は SDK スタイル .vbproj の既定 Compile グロブ (`**/*.vb`) の展開で、展開したことを診断と出力ヘッダーに明記
   (`globMatcher.ts` は `**` / `*` / `?` / `{a,b}` のみ解釈)
-- ディレクトリ走査はしない。例外は設定の `extraRoots` で明示したディレクトリと、generic 構成で extraRoots が無い
-  ときの git の一覧 (`git ls-files --cached --others --exclude-standard`。リポジトリが宣言したもの。設計書 §25.7)。
-  `tazuna init` の「1 段下のフォルダの .sln」探しは初回セットアップだけの例外で、見つけたものは設定の `target` に書く
+- 入れるファイルは、プロジェクトファイルと git の一覧 (`git ls-files --cached --others --exclude-standard`。リポジトリが
+  宣言したもの) から決める。ディレクトリを走査するのは、設定の `extraRoots` で明示したものだけ
 - 壊れた入力でもクラッシュせず、取れた分だけ出す。`<file path>` はルート相対の物理パス・`/` 区切りが既定
   (`--legacy-paths` で旧形式)。Windows パス前提だが相対パス解決は実行環境の区切りへ変換
 - ルート (`pack/rootResolver.ts` の `findRoot`。適用の `infra/root.ts` も同じもの) = `--root` > 入力 (適用は
@@ -111,6 +126,14 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   `protocol.md` は置いたときだけ使う上書き。旧 init が書いたまま手を加えていないもの (BOM・改行コード・末尾の改行を
   そろえた SHA-256 が今の版か PAST_PROTOCOL_SHA256 と一致) は使わず、削除してよいと案内する。古い版に手を加えた
   上書きは警告。`--instruction-file` / `--no-instruction`
+- **ソリューションの構成で 1 つのパックに全体を入れる (v0.46.0)**: ①`targetResolver.ts`: 直下のソリューション (同じ名前なら .slnx) >
+  下のフォルダのソリューション (git の一覧から。複数なら候補を出して止まる) > 見つけたプロジェクトすべて ②`projectLoader.ts`:
+  `.sln` / `.slnx` (slnParser.ts) / プロジェクトファイルを読み、ProjectReference をたどって参照先も足す。Directory.Build.props と
+  Directory.Packages.props の値をビルド環境に足す (上に向かって最初の 1 つ。プロジェクトの値が優先) ③`outerFiles.ts`:
+  プロジェクトファイルに書かれていないファイル (フロント・設定・文書・SQL・SDK スタイルの .csproj) を git の一覧から足す。種類の
+  判定は init と同じ includePlanner.ts をパックのたびに行い、設定に `include` があればそちら。**どのプロジェクトにも入っていない
+  .vb / .cs は入れない** (ビルドされない古いコードや控え。AI が取り違える)・別のソリューションのフォルダも入れない。
+  外したものは件数を端末に出す。プロジェクトファイルを引数で直接指定したときは足さない。テストは tests/pack/outerFiles.test.ts など
 - generic 構成で extraRoots が無いとき (`commands/pack.ts` → `pack-io.ts` の `listGitFiles` →
   `services/extraRootsCollector.ts` の `collectGitFiles`): 既定の除外 (extraRoots と同じ)・バイナリ (拡張子と NUL)・
   ロックファイル・256KB 超・.gitignore / .repomixignore (追跡中でも)・`<docs>` / `<db_schema>` に入るものを除き、
@@ -132,25 +155,21 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   コードの部分 (`process.env.API_KEY` など) は戻す。読み違えの恐れのある行 (1 行で閉じるはずの文字列が閉じない)
   は行全体をリテラルとみなし、範囲を対応づけられなければ汎用テキストの結果のまま (安全側)。部分が伏せ字で区切られた
   ときは、両側を引用符で囲まれているか、単独で汎用テキストとして伏せられる部分だけを伏せたままにする。
-  パックでは .vb 以外の言語の分かるファイルに使う (generic 構成の .vb は汎用テキスト)。失敗レポート・build の
+  パックでは .vb 以外の言語の分かるファイルに使う (generic 構成の .vb は汎用テキスト)。失敗レポートの
   抜粋 (maskLinesForDisplay) は汎用テキストの範囲も合わせた上位集合、照合用の表示 (maskedViews) は両方の伏せ方の分を作る
   (旧 slnmix のパックから写した SEARCH も照合できるように)。tests/mask-language.test.ts にランダムに組んだソースで
   「汎用テキストとして伏せる値は言語ごとの伏せ方でも伏せる」ことの確認がある。字句解析を変えたらこれを通すこと
-- モジュール (`src/pack/`。それぞれ旧 slnmix の CLAUDE.md の説明がそのまま当てはまる。設計書の該当節も参照):
-  `targetResolver.ts` (入力の自動検出。kind: "generic" なら探さない。§19) /
+- モジュール (`src/pack/`。設計書の該当節も参照):
   `initProject.ts` (`tazuna init`。構成の判定 > docs/ > .gitignore (生成物と `.tazuna/`) > `.tazuna/config.json` >
   規約文の案内。対話なし・冪等。§20・§25) / `handoff.ts` (Copilot Chat への受け渡し。`PASTE_LIMIT_CHARS` 以内なら
-  パック全体、超えるなら本文用テキストをクリップボードへ。§21) / `buildErrors.ts` + `msbuildRunner.ts`
-  (`tazuna build`。エラーの抜粋・本文・ログの末尾をパックと同じ規則で伏せる。MSBuild の場所は --msbuild > vswhere >
-  MSBuild 14.0 / 12.0 > .NET Framework 4。起動自体は自動テストなし。§22) / `dbChecks.ts` (`docs/db/schema.md` が
-  あるときだけ `<db_schema>` と手順文の `{{DB_SECTIONS}}`。§23・§24。`tazuna-db schema --data` (旧 ashiato) の出力 (説明の行で見分ける
-  `schemaHasData`) なら手順文 v12 の `DB_SECTIONS_WITH_DATA`。見分ける行の文面は @tazuna/db の schema.ts の dataIntro) / `initConfig.ts` (`--init-config`) /
-  `designerFileFilter.ts` / `procedureFile.ts` + `assets/procedure.ts` (手順文。内蔵文を変えたら `PROCEDURE_VERSION`
-  を上げ `tests/fixtures/pack/procedure/` のスナップショットを更新する。v7 の layout、v6 の `{{TEST_SECTIONS}}`
-  (`autoTests.ts`) は無いときの本文を前の版と同一に保つ) / `docs.ts` + `initDocs.ts` + `assets/docTemplates.ts`
-  (docs/ 連携。設計書 1 行目の状態行 `<!-- slnmix design: status=... -->` だけを読む。§18) /
+  パック全体、超えるなら本文用テキストをクリップボードへ。§21) / `dbSchema.ts` (`docs/db/schema.md` があれば `<db_schema>`。
+  テーブル定義として読ませるだけ) / `initConfig.ts` (`--init-config`) / `designerFileFilter.ts` /
+  `procedureFile.ts` + `assets/procedure.ts` (手順文。下記) / `docs.ts` + `initDocs.ts` + `assets/docTemplates.ts` (docs/ 連携。下記) /
   `services/designerSummary.ts` (UI サマリー。実データで取りこぼしが見つかったらパターンを拡充する。完全な VB 構文解析は
   しない) / `services/contractSummary.ts` (`<contract_summary>`) / `services/repomixExporter.ts` (出力の組み立て)
+- UI サマリーの確認は、Visual Studio が書く形の Designer.vb で行う (コントロールの宣言 `Friend WithEvents` がファイルの**最後**に
+  ある)。0.45.0 までは宣言が先にある手書きのフィクスチャだけで確かめていて、実際のファイルではラベルの文字と入れ子が
+  出ていなかった (v0.46.0 で直した。tests/pack/designerSummary.test.ts)
 - ビルド環境 `<environment>` (手順文 v10、v0.16.0): `vbprojParser.ts` の `readEnvironment` が .vbproj から ToolsVersion・
   TargetFrameworkVersion / TargetFramework(s)・LangVersion・Option 4 種・RootNamespace・ItemGroup の Import・参照
   (名前と版。HintPath・公開キーは載せない) を静的に読み (Condition は評価せず値を出現順に併記)、
@@ -170,87 +189,59 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   適用は create した .cs を最寄りの旧スタイル .csproj に登録 (infra/vbproj.ts は最寄りのプロジェクトファイルのある
   ディレクトリで止まり、別の言語なら other-language)。新規 .cs の手本なしは UTF-8 (BOM あり) / CRLF (BOM の強制は .vb だけ)。
   dotnet SDK を入れられない環境のため C# のビルドは未確認 (サンプルは tests/fixtures/pack/csharp-legacy・csharp-sdk・mixed)
-- 手順文 v10 の「コード中のコメント」(なぜだけ・経緯は changes.md の概要へ・コメントアウトで残さない・既存の修正履歴を
-  手本にしない・変更範囲の食い違うコメントは直す) は、AI 役での v9 / v10 比較 (設計書 §17 の 2026-11-02) を根拠に入れた。
-  修正履歴のコメントが社内規約で必須のプロジェクトは procedure.md で書き換える (PACK.md に案内)
-- 手順文 v13 (v0.28.0、2026-11-21。Cursor の pstack の「人間をボトルネックにしない」から利用者が選んだ): 質問で止めず、
-  最も確からしい読み方で変更を出させ、置いた前提を CHANGES の概要に `前提: ` の行で書かせる (概要はコミットの本文になる)。
-  質問だけで終えてよいのは判断の原則の 4 つの場合だけで、そのときも 1 つずつ推奨の答えを添えさせる。full に「目的」
-  (完了の条件) の節。AI 役での v12 / v13 比較は設計書 §17 の
-  2026-11-21 (曖昧な依頼で v12 は 5 回とも質問で止まり、v13 は 5 回とも適用・ビルドの通る changes.md を出した。「2 回直らなければ 3 回目を重ねず前提を
-  確かめる」は v12 でも 3 回目を重ねず効き目を示せなかったので、利用者と相談して外した)。変える場合も同じ方法 (/mnt/project-files/procedure-v13-eval/ のスクリプト) で比べる
-- 手順文 v14 (v0.29.0、2026-11-21。利用者の「pstack の要素には ashiato が相性が良いのでは」から、役割演技で測ってから決めた):
-  動作検証の節 (docs/db/schema.md があるときだけ) に、DB に書き込む動きを変えるときは頼まれていなくても verify.md を
-  同じ changes.md で出して完了の条件にする (不具合の修正では直す前なら NG になる手順。DB に書き込まない変更は SQL)
-  を足し、見出しの例を「## 1. 受注を登録する」に替えた。v13 でも Opus は 8 回とも出したが Haiku は 4 回中 1 回で、
-  v14 で 12 回とも出した (設計書 §17 の 2026-11-21)。verify.md の書き方は変えていない (ashiato の
-  test/tazuna-procedure.test.ts の写しはそのまま)。比べ方は /mnt/project-files/procedure-v14-eval/ (出た verify.md を
-  SQLite の試験 DB で、AI のコードの動きと元のコードの動きの SQL を流して ashiato verify に通す)
-- 手順文 v23 (v0.44.0、2026-12-13。利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない」「結局、指示しなければ
-  コメントは整理されない」から、利用者が選んだ。前からあるコメントを数えて頼む文を出す `tazuna comments` (tazuna#46) は、頼む手間が
-  残るので閉じた): 「コード中のコメント」で、**今回変えるメソッド** (VB の Sub / Function・プロパティ。直前の説明のコメントと、囲む
-  START / END の印も含む) の変更の経緯・コメントアウトした古いコード・言い直しだけのコメントを、依頼に無くても同じ変更で消させる。
-  食い違うコメントは直すか消す。なぜのコメント (利用者の要望・業務の事情を書いたものを含む) は短くせず文言のまま残す。変えないメソッドと
-  ファイルの先頭の更新履歴には触れない (v22 までは「変更する範囲」の外には同じメソッドの中でも触れさせなかった)。自己検証にも 1 行。
-  AI 役での v22 / v23 比較 (受注入力の FrmOrder.vb。/mnt/project-files/procedure-v23-eval/。設計書 §17 の 2026-12-13): v22 は変えた Sub の
-  コメントアウト・食い違うコメント・経緯を 2 回とも残し、v23 は Opus 4 回・Haiku 4 回とも消して、ほかの Sub と先頭の更新履歴は 8 回とも
-  変えなかった。最初の Haiku はなぜのコメントの要望の部分を削り (→ 文言のまま残すを足した)、コメントの削除を同じファイルの 2 つ目の
-  FILE セクションに書いた (→ 寛容パースでまとめる。下記)。長い Sub を少しだけ変える回は、その Sub のコメントの削除が差分に乗る (利用者に伝えた)
-- 手順文 v24 とモードの自動選択 (v0.44.0、2026-12-13。利用者の「シンプルにしたい。ソースが正で仕様書は追従させて人が読みやすく。開発は
-  パックを渡してやりたいことを伝えるだけ。曖昧な部分を確定するやり取りは今まで通り。極小の変更はそのまま実装してほしい」から、
-  利用者が「設計書なし・先に相談」を選んだ): ①**docs.ts の decideMode**: 作業中の設計書 (draft / ready) が無い・すべて done のときは
-  full で、defaultTask は undefined (パックに `<task>` を入れず、端末に「タスク: なし(やりたいことはチャットに書く)」。依頼はチャットに書く)。
-  以前は design (新しい設計書を作る) だった。`--mode design` だけなら新しい設計書の design (「指定: 新しい設計書を作成」)、`--design <名前>` は
-  今までどおり。draft は design、ready は full + §9 のバッチのタスク。`--mode full / plan / implement` の明示も、作業中の設計書が無ければタスクなし
-  (implementTask)。full の missingDocNotes は「動作確認が取れた回に仕様書を create」「続きを残してチャットを切り替えるときに引継ぎ書を create」
-  ②**判断の原則**: 依頼で決まっていることだけで書ける変更 (文言・原因のはっきりした不具合・値や条件が依頼にある) は質問せずに出す。
-  画面の振る舞い・業務ルール (条件と境目の値・メッセージ・DB に入れる値・エラーのときの動き) を左右することが依頼から決められないときは、
-  変更を出さずに推奨の答えを添えて 1 回にまとめて聞き (v13 の 4 つの場合も同じ)、答えで決まったことは CHANGES の概要に「決定: 」の行。
-  振る舞いを左右しない細かい点は「前提: 」の行。「そのまま実装して」なら聞かずに推奨の答えを前提にする (v13 の「質問で止まらず」は
-  振る舞いの曖昧さでは聞く方へ戻した。設計書が無くなった分、判断を人に返す場所をここに置く)
-  ③**docs 連携の節**: 設計書は使うときだけ (design モードでも作業中の設計書があるときでもなければ作らない)。設計書が無いまま依頼が大きいと
-  分かれば (新しい画面やテーブル・複数の画面・何回かに分ける・決めることが多い)、変更を出さずに設計書を勧める (名前の案・
-  `--mode design --design <名前>` の操作・新しいチャットに貼る依頼の文。勝手には作らず、「このまま進めて」なら設計書なし)。
-  動作確認 OK の回は設計書が無くても仕様書をコードから書き直す (無ければ create)。引継ぎ書は続きの作業が残るときだけ (無ければ継続判定は継続で
-  同じチャットで続けてよい)。引継ぎ推奨の 3 回は仕様書・引継ぎ書だけの changes.md を数えない。
-  AI 役での確かめ (VB の受注入力・設計書なし・/mnt/project-files/procedure-v24-eval/。設計書 §17 の 2026-12-13): 曖昧な依頼で Opus 2・Haiku 2 とも
-  変更の前に推奨つきで聞き (v23 は前提を置いて実装した)、明確な依頼・極小の文言の変更は 4 回ともそのまま出し、大きな依頼 (複数明細) は 2 回とも
-  設計書を勧めた。「推奨どおり」で決定の行つきの変更、「動作確認 OK」で仕様書をコードから作り引継ぎ書は作らなかった (2 回とも docs check 0 件)。
-  Haiku は 1 回、仕様書の CONTENT の END を書き落として RULES.md のセクションが仕様書の中に入った (本文は加工しない方針のため当たる)
-- 手順文 v25 (v0.45.0、2026-12-24): 「対象ファイル」に動きを決める共通のファイルも書かせる・ずれた仕様書を次に仕様書を書く回に一緒に
-  書き直させる・動作確認に触れずに次の依頼が来たら末尾に 1 行だけ伝えさせる・足す ID は最大の番号の次から。確かめは
-  /mnt/project-files/spec-sync-eval/ (設計書 §17 の 2026-12-24)
-- 仕様書とコードのずれ (v0.45.0、2026-12-24。利用者の「docs の追従は意識しなくとも回せるか」から): ①**指紋** core/spec-sync.ts (純粋) と
-  commands/spec-sync.ts (I/O)。codeFingerprint はコメント・空行・字下げ (Python / YAML を除く)・Designer の配置と並び順を無視する。
-  **この決め方を変えると全部の仕様書がずれて見える**ので、変えるときは記録の format を上げる。仕様書を書いた適用 (planSpecLock) が
-  `<仕様書のフォルダ>/.tazuna-spec.json` に書く (履歴・undo・commit の対象。manifest は op "spec-lock"。パックには入れない)。記録の無い仕様書は
-  gitBaselines (仕様書を最後に変えたコミットの blob) と比べ、どちらも無ければ unknown。`docs: 変更なし` の回は、前からそろっていた
-  ファイルだけを進める ②**AI が見たもの** `.tazuna/pack-seen.json` (recordSeen): パックの後に手で直したファイルは、AI の見た中身の指紋を
-  記録してずれとして残す。パックの前からずれていたファイル (stale。そのときの記録の指紋つき) は、CHANGES の概要に名前があるとき
-  (mentionsFile。「影響ファイル」の一覧は数えない) だけそろったとみなし、無ければ kept として知らせる ③**突き合わせ** core/spec-crosscheck.ts
-  (純粋): メッセージ・コントロール名・テーブルと列。文字の比較だけで、誤検知を避けるため分からない書き方は黙って見送る ④`pack --sync`
-  (docs.ts の syncDecision)・watch の `s`。0.42.0 までの章立ての仕様書 (docs.ts の oldLayoutSpecs。使っているひな型の章が足りるものは除く) は、
-  ずれていなくても対象にして今の章立てへ rewrite させる (利用者の「再開時に一発で合わせてくれるのか」から)。すべて知らせるだけ。意味のずれと「対象ファイル」に無いファイルは見つけられない (文書に明記)。
-  形式検証は組み込まない (verify の手順としてのプロパティテストを案内)。テストは tests/spec-sync.test.ts・spec-crosscheck.test.ts
-- 前の版のプロジェクトの再開 (v0.44.0、2026-12-13。利用者の「現状のバージョンで進めていたものを今回の更新したバージョンで完全にそのまま再開
-  できるようにしてほしい」から): 0.42.0 の 9 つの状態を 0.42.0 のコマンドで作って新旧のパックを比べた (設計書 §17 の 2026-12-13)。0.42.0 では
-  完了した設計書も状態行は ready のままで、完了・記録の段は `.tazuna/flow.json` にだけあった。①docs.ts の readLegacyFlowStages / parseLegacyFlowStages
-  (format 1・designs の implemented / done の取り消していない承認だけ。done が勝つ。キーは NFC) を resolveDocs が読み、applyLegacyStages が
-  状態行が ready か無い設計書に当てる: done は status=done として扱い (packDocs・decideMode から外れる)、implemented は DocEntry.legacyStage で
-  decideMode の既定タスクを recordTask (仕様書の書き直しと done。引継ぎ書より先) に。知らせは種類ごとに 1 行 (warning。info は CLI に出ない)。
-  状態行なしの「ready として扱います」の知らせは出さない。draft・done の状態行には当てない ②`tazuna migrate --yes` の 6 番目 (doneStatusStep):
-  完了した設計書の状態行を status=done に (statusLineIndex / doneStatusLine。decodeFile → その行だけ raw: null → encodeDocument なので、
-  ほかの行のバイト列・Shift_JIS・CRLF はそのまま。無ければ先頭に足す)。記録の段の設計書と設定の `flow` は知らせるだけ ③`--mode tests|record` は
-  注記して full (pack.ts) ④core/docs-check.ts の isLegacySpecLayout (前のひな型にだけある章が 2 つ以上) の仕様書は、今のひな型の章が足りないとき
-  章の指摘を legacy-layout の 1 つにまとめる。docs.ts の legacyDocNotes を missingDocNotes が足す (plan 以外): 前の章立ての仕様書は書き直す回に
-  `<template kind="spec">` で rewrite、決まりに `R-3: 中身` の形 (LEGACY_RULE_COMMENT) があれば ID だけに従い決まりを直す ⑤pack.ts の shownElsewhere:
-  init が書いた docs/README.md (isBuiltinDocsReadme: 1 行目 DOCS_README_TITLE。どの版も同じ。0.42.0 までのものには承認の流れが書いてあり AI を
-  迷わせた) を `<file>` に入れない。あわせて allDocs で RULES.md も `<file>` に重ねない (0.35.0 から重なっていた)。承認待ち・テストの段の設計書は
-  実装 (full) に進む (承認が無いので)。前の版の履歴 (manifest の flow) は 0.44.0 の適用とまとめて commit でき、undo もできる。シミュレーションの
-  手順は /tmp を使ったので残っていない (0.42.0 は f862cd2 の worktree で `printf 'y\n' | script -qec "node src/cli.ts flow next" /dev/null`)
+
+### 手順文 (`pack/assets/procedure.ts`) とひな型 (`docTemplates.ts`)
+
+- 文面を変えたら `PROCEDURE_VERSION` を上げ、`tests/fixtures/pack/procedure/` のスナップショットを更新し、**AI 役で前の版と
+  比べてから出す** (v13 からの決まり)。やり方と記録は /mnt/project-files/procedure-v*-eval/ (今の版は procedure-v26-eval/README.md)、
+  版ごとの経緯は設計書 §17。題材は受注入力の VB (Shift_JIS・修正履歴入り) と C# + React のモノレポ。Opus だけでなく Haiku でも見る
+- 手順文 v26 (v0.46.0): ①依頼で決まっている変更は聞かずに出し、振る舞い・業務ルールを左右することが決まらないときだけ、変更を
+  出さずに推奨の答えつきで 1 回にまとめて聞く。答えは CHANGES の概要の「決定: 」、細かい点は「前提: 」の行 (v24) ②**仕様書は
+  コードと同じ changes.md で直す** (無い画面なら作る。振る舞いの変わらない変更は概要に `docs: 変更なし (理由)`)。v25 までの
+  「動作確認 OK と伝えた回に書く」は、利用者が伝え忘れると仕様書ができなかったため ③1 回で終わらない作業だけ作業メモ
+  (`docs/MEMO.md`)。最後の実装を出す changes.md で、理由を仕様書の「判断の記録」へ移してメモを消す (動作確認を待たない。待たせると
+  Haiku が片付けなかった) ④チャットの切り替えは、勧めるときだけ 1 行 (分けた作業のひとまとまりが終わった・同じ修正が 2 回
+  効かない・失敗レポート 2 回・changes.md 5 回ほど) ⑤`<follow_up>` を依頼の変更と一緒に片付ける
+- コメントの決まり (v10・v22・v23。利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない」): 「なぜ」だけを書く・
+  経緯は概要へ・コメントアウトで残さない・業務ルールを実装した所は仕様書の ID だけ (`' R-3`)・**変えるメソッドの中の**経緯・
+  コメントアウト・言い直しは、頼まれなくても同じ変更で消す・なぜのコメントは文言のまま残す・変えないメソッドとファイルの先頭の
+  更新履歴には触れない。tazuna 自身がコメントを消すことはしない。修正履歴のコメントが社内規約で必須なら procedure.md で書き換える
+- 前の版の procedure.md に残る `{{MODE}}` は full、`{{DB_SECTIONS}}`・`{{FLOW_SECTIONS}}` は空文字にする
+- @tazuna/db (旧 ashiato。別のリポジトリ) は、手順文 v21 の動作検証の節の写しをテストに持つ。tazuna は 0.46.0 から AI に
+  その形 (verify.md・checks/*.sql) を出させないが、写しの側は直さなくてよい
 - M365 Copilot Chat の実測 (2026-09-12、設計書 §15.1): 添付ファイル内の指示は「埋め込み指示」として無視され、
   添付の読み取りでは空行・行末空白が落ちる。貼付は約 120K 文字が上限。よって手順文・規約文は本文用テキスト
   (`<出力名>.prompt.md`) で渡す前提 (パック内の埋め込みは貼付運用向けに残す)
+
+### docs/ 連携: 仕様書・作業メモ・決まり
+
+- 正はコード。仕様書 (`docs/spec/`。13 章) は今のコードの説明で、AI がコードから書く。人は仕様書の差分を読んで判断する
+  (承認の手続きは無い)。コードが不具合に見えてもコードのとおりに書き、「未実装・既知の制限」に挙げる。利用者は仕様書を薄くする案を
+  退け、人に分かりやすく厚くすることを求めた (2026-12-12)
+- **前の版の途中から手で直すものなしに続けられること** (利用者の 2026-12-13 の要望。流れを変えるときは毎回確かめる):
+  docs.ts が前の版の設計書 (`docs/design/`。draft / ready) と引継ぎ書 (`docs/HANDOFF.md`) を作業メモとして読む (`legacy`)。
+  済んだ設計書 (状態行 `<!-- slnmix design: status=done -->`、または 0.42.0 までの `.tazuna/flow.json` で完了) はパックに入れない。
+  AI は同じファイルを直し、終わったら設計書を done に、引継ぎ書を消す。設定の `docs.design` / `docs.handoff`、`flow`・`review` が
+  残っていてもよい。前の章立ての仕様書 (oldLayoutSpecs) は次に直す回に今の章立てへ書き直させる。init が書いた docs/README.md は
+  パックに入れない (前の版の流れが書いてあり AI を迷わせる)
+- **指紋** core/spec-sync.ts (純粋) と commands/spec-sync.ts: codeFingerprint はコメント・空行・字下げ (Python / YAML を除く)・
+  Designer の配置と並び順を無視する。**この決め方を変えると全部の仕様書がずれて見える**ので、変えるときは記録の format を上げる。
+  仕様書を書いた適用が `<仕様書のフォルダ>/.tazuna-spec.json` に書く (履歴・undo の対象。manifest は op "spec-lock")。記録の無い
+  仕様書は git (仕様書を最後に変えたコミットの blob) と比べる。`docs: 変更なし` の回は、前からそろっていたファイルだけを進める
+- **AI が見たもの** `.tazuna/pack-seen.json`: パックの後に手で直したファイルは、AI の見た中身の指紋を記録してずれとして残す。
+  パックの前からずれていたファイルは、概要の「照らしたファイル: 」に名前があるときだけそろったとみなす
+- **突き合わせ** core/spec-crosscheck.ts (純粋): 仕様書のメッセージ・コントロール名・イベントハンドラー・テーブルと列がコードに
+  有るか。文字の比較だけで、分からない書き方は黙って見送る (誤検知を避ける)。意味のずれと「対象ファイル」に無いファイルは
+  見つけられない (文書に明記)。形式検証は組み込まない
+- **前の変更の残り** `<follow_up>` (v0.46.0。core/follow-up.ts と commands/follow-up.ts): ずれた仕様書 (パックのたびに求める)・
+  changes.md が変えたのにどの仕様書にも書かれていないコード・足した行の消すべきコメントを、次のパックで AI に伝える。適用の分は
+  `.tazuna/followup.json` (行の中身を含む) に残し、無くなったものはパックのときに外す。AI に 2 回伝えても残ったコメントは
+  残すと決めたものとみなす (`COMMENT_ROUNDS`)。undo で外す
+- **文書の検査** core/docs-check.ts と commands/docs-check-run.ts: 適用の後に、その changes.md が書いた文書の章の抜け・記入例の
+  残り・ID・対象ファイル・突き合わせを知らせる。**すべて知らせるだけ** (止めない)
+- **コメントの検査** core/comment-check.ts (純粋): changes.md が足した・変えた行だけを見て、経緯 (historyReason)・コメントアウト
+  (commentedCodeReason)・ID に続けて書いた業務ルールの中身 (ruleTextReason。docs/ 連携があるときだけ)・Designer の手書きを知らせる。
+  文の中の「変更する」「追加料金」「変更前の」は数えない (説明のコメントと見分けられないため)。言語は source-lexer の言語 + VB + SQL
 
 ### 改名 (petari → tazuna、2026-11-01、v0.15.0)
 
@@ -265,28 +256,14 @@ npm の tazuna は 2026-11-01 時点で空き。
 - 規約文 v5 は 1 行目のツール名だけを変えた版 (本文は v4 と同じ)。v4 のハッシュを PAST_PROTOCOL_SHA256 に足し、
   1 行目の版は新旧どちらの名前でも読む。手順文は 1 行目がツール名から作られるだけなので版は上げていない
 - パックの git の一覧からは `.tazuna/`・`.petari/` を黙って除く (.gitignore に無くても。履歴は前後のファイルの写し)
-- 一時ファイルの接頭辞は tazuna-。差分レポートの掃除は旧版の petari-report-* も対象
+- 一時ファイルの接頭辞は tazuna-
 - `compat/petari/`: npm の petari 0.15.0 (tazuna を呼ぶだけ。引数はそのまま、`-v` は自分の版と呼び先の版を答える。
   依存は tazuna だけ。ビルドなしの JS。テストは tests/compat-petari.test.ts)。tazuna の tarball には入らない
 - 文書のファイル名 (docs/HANDOFF-slnmix-petari-2026-09.md) は他のリポジトリからのリンクを切らないため変えない
-- DB の道具の改名 (v0.41.0 / 2026-11-30、利用者が選んだ): ashiato は @tazuna/db (コマンド `tazuna-db`) に改名した
-  (別のパッケージのまま。DB のドライバー・接続・ブラウザを扱うので tazuna の依存にしない。設計は ashiato リポジトリの
-  docs/security-review.ja.md §10)。brand.ts の `DB_COMMAND` / `DB_PACKAGE` / `FORMER_DB_TOOL_NAME` / `DB_STATE_DIRECTORIES`。
-  手順文 v21 はチャットに示すコマンドを `npx tazuna-db` に (ほかの文は同じ。@tazuna/db の packages/db/test/tazuna-procedure.test.ts
-  の写しと合わせる)。パックの git の一覧からは `.tazuna-db/`・`.ashiato/` (記録は DB の行の値、保存したログインは cookie) を
-  どの階層でも黙って除く (pack-io.ts の withoutOwnFiles)。`tazuna migrate` は ashiato の `npx`・scripts・依存のキー・JS / TS の
-  `import ... from "ashiato/vite"` なども知らせる (書き換えない)。設計書の確かめ方の「ashiato」は DB の確かめ方として読み続ける
-- `tazuna migrate` (v0.40.0 / 2026-11-30、利用者の「slnmix と petari のものをコマンド一発で置き換えたい」から): 旧名のままでも
-  動くことは変えず、そろえたい人が使う。既定は確認だけ (変えるものを並べる)、`--yes` で変える。commands/migrate.ts が
-  ①`slnmix.config.json` → `tazuna.config.json` ②`.gitignore` の旧名の行の後に `.tazuna/` の行 (core/migrate.ts の
-  addStateDirectoryToGitignore。改行コード・BOM はそのまま。**旧名の行は消さない**: .gitignore は git でほかの PC に届くが
-  `.petari/` は作業コピーごとなので、まだ移していない PC で履歴 (コードの写し) が git status に出る。③より先に行う)
-  ③`.petari/` → `.tazuna/` ④手を加えていない
-  `protocol.md` の削除 (builtinProtocolVersionOf) ⑤PC 全体の設定 (infra/config.ts の globalConfigBase) の `petari/config.json` →
-  `tazuna/config.json` を順に行う。新旧の両方があるもの・通常のファイル (ディレクトリ) でないもの (symlink) は変えずに知らせる。
-  `procedure.md` (slnmix の頃に利用者が `--print-procedure` で作ったもの) と、git の一覧のスクリプト・設定・文書に残る
-  `npx slnmix` など (findLegacyMentions。読み替えは互換パッケージと同じ) は知らせるだけで書き換えない。設計書の状態行
-  `<!-- slnmix design: ... -->` は変えない (tazuna がこの形で読む)。テストは tests/migrate.test.ts
+- DB の道具は @tazuna/db (コマンド `tazuna-db`。旧名 ashiato。2026-11-30)。別のパッケージのまま (DB のドライバー・接続・ブラウザを
+  扱うので tazuna の依存にしない)。パックの git の一覧からは `.tazuna-db/`・`.ashiato/` (DB の行の値・保存したログイン) を
+  どの階層でも黙って除く (pack-io.ts の withoutOwnFiles)
+- 旧名のファイル (`slnmix.config.json`・`.petari/`・`protocol.md`) は書き換えずに読む。名前をそろえる手順は WORKFLOW.md にある
 
 ### TypeScript 規約
 
@@ -294,19 +271,14 @@ npm の tazuna は 2026-11-01 時点で空き。
 - strict + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes` + `verbatimModuleSyntax`
 - テストは `tests/**/*.test.ts`。バイナリ前提のフィクスチャ (Shift_JIS 等) は `tests/fixtures/`
 
+
 ### §13 未確定事項の決定 (ユーザー承認済み)
 
 1. `init` は独立コマンド。apply 時は状態ディレクトリ (`.tazuna/`・旧 `.petari/`) 不在なら 1 行案内のみ (処理は止めない)
 2. `--clip-report` は実装する
-3. `historyLimit` の既定は `null` (無制限)。`tazuna list` に合計サイズを表示
-4. `show --changes` で保存済み changes.md の CHANGES セクションを表示 (ステップ 5 で最小実装)
+3. `historyLimit` の既定は `null` (無制限)
 
-## 実装ステップ (§14 準拠) — 全ステップ完了 (2026-08-08)
-
-0. 足場 → 1. パーサ (§3) → 2. マッチング (§6) → 3. エンコーディング保全 (§8) →
-4. apply 本体 + history + 失敗レポート → 5. undo/show/list → 6. protocol → 7. Downloads/クリップボード → 8. init/config
-
-実装中に確定した細部:
+## 適用の細部
 
 - パーサ: `## CHANGES` より前の行は無視 (チャットの前置き混入対策)。同一パスの FILE セクション重複はエラー。
   マーカー行の行末空白は許容。開いたブロック内では FILE 行もマーカー以外はすべて本文 (verbatim)
@@ -444,26 +416,8 @@ npm の tazuna は 2026-11-01 時点で空き。
   対象と同じ名前のファイルが git の一覧 (infra/git.ts の listGitFiles。pack-io.ts から移した。前の条件を満たしたときだけ求める) に無いときだけ。watch は
   当てずレポートも出さず (クリップボードを上書きしない) Downloads に残す (kind "other-repo")。手で実行した tazuna は
   注記してから従来どおりレポートする。同じ名前があればフォルダの書き違いとみなす。create だけのものは見分けない
-- 1 回の適用 = 1 コミット (v0.23.0 / 2026-11-05、利用者が「次の適用の前にコミット」を選んだ): `tazuna commit` と config の
-  `git.commitEachApply` (既定 false)。**当てた直後ではなく、次の changes.md を当てる直前に前回の分をコミットする**
-  (直後にコミットすると git diff が空になり「git diff で確かめてからビルド」の流れが崩れるため)。最後の回は tazuna commit で締める。
-  メッセージは core/commit-message.ts の buildCommitMessage (概要の最初の 1 文が件名、残りが本文、末尾に
-  `Tazuna-History: <id>`。プロンプトは変えていない)。コミットの本体は infra/git.ts の commitPaths (ls-files で追跡中 +
-  ignore されない新規に絞る → 新規だけ git add → status で変更が無ければ nothing → `commit --only --no-verify -F -`)。
-  **フックは動かさない** (`-c core.hooksPath=<存在しない一時ディレクトリ>` + `--no-verify`。確かめる前の changes.md が
-  .husky/ などを書き換えていても動かさない)、`GIT_LITERAL_PATHSPECS=1`、メッセージは標準入力。結線は
-  commands/commit-apply.ts (lookupPendingCommit / commitPending)。manifest に適用時の `gitHead` (rev-parse。毎回記録、
-  コミットが無ければ null) と `committed` を足し、自動のコミットは HEAD が動いていれば (利用者が自分でコミットした・
-  ブランチを変えた) 見送る。manifest のパスは invalidPathReason で検証する。コミットできなければ次を当てない
-  (ApplyOutcomeKind "commit-failed"。watch は Downloads に残す)。コミット済みの履歴は undo しない (git revert を案内)。
-  push・stash・ブランチ操作はしない (エージェントの領域に踏み込まない線引き)。テストは tests/commit.test.ts
-- 件名と差分の案内 (v0.24.0 / 2026-11-06、watch で開発を始めた利用者の「コミットメッセージを考えるのと、差分の見方で
-  迷う」から): ①規約文 v6 で概要の 1 行目を 40 文字以内の変更の要約 (「〜を追加」) にさせ、buildCommitMessage は
-  「**変更概要**」「変更概要: 」などの見出し (SUMMARY_LABEL) を件名から外す ②適用の結果の一覧にファイルごとの
-  増減の行数 (lineChangeLabel。core/diff.ts の countLineChanges) を出し、案内を「VS Code のソース管理、または tazuna show」に
-  ③Windows で vscodeCommand が既定の "code" なら show が既定のインストール先の Code.exe を探す (findWindowsVscode。
-  環境変数はドライブからの絶対パスだけ)。Code.exe は VS Code が開いていないと本体として動き続けるため、切り離して起動する
-  (launchDetached。待つと show が VS Code を閉じるまで終わらない)。Windows の実機では未確認。テストは tests/diff-guide.test.ts
+- 件名 (規約文 v6): 概要の 1 行目は 40 文字以内の変更の要約 (「〜を追加」)。利用者がそのままコミットの件名に使える
+- 適用の結果の一覧にファイルごとの増減の行数 (core/diff.ts の countLineChanges。diffLines が打ち切ったら出さない)
 - watch は同じダウンロードフォルダに 1 つだけ (v0.26.0 / 2026-11-14、同じプロジェクトの 2 か所で watch を起動して
   1 つの changes.md が両方に当たった利用者の事例から): infra/watch-lock.ts。watch は始めるときに一時フォルダの
   `tazuna-watch-<sha256(uid + Downloads の realpath (win32 / darwin は小文字))の 16 桁>.json` へ印 (token・pid・root・startedAt)
@@ -481,149 +435,14 @@ npm の tazuna は 2026-11-01 時点で空き。
   `[root, "--root", root]`)・`c` 前回のパックで貼るものをもう一度コピー (commands/watch-pack.ts。ルートの repomix-output.xml と
   .prompt.md を読み、planHandoff で pack と同じものを決める。本文用テキストはパックの更新時刻 - 2 秒より古ければ前の回のものとして
   使わない。パックの後に当てた回数 (countAppliesSince。manifest は非信頼入力として形を確かめる) があれば作り直しを促す)・
-  `b` ビルド (buildCommand。案内は findTargetQuietly で .sln / .vbproj / .csproj が見つかるときだけ。利用者が選んだ。**適用の後に
-  自動でビルドはしない**)・`h` 一覧。キーの一覧は開始時と、結果のたびに 1 行 (describeWatchGuide) で出す (利用者の希望)。
-  **raw モードにしない** (core/watch-keys.ts の冒頭): Ctrl+C がキー入力になってパック・クリップボード・MSBuild の同期処理の
+  `h` 一覧。0.45.0 までの b / v / s は、無くなったことと代わりを知らせる (REMOVED_KEYS)。キーの一覧は開始時と、結果のたびに 1 行 (describeWatchGuide) で出す (利用者の希望)。
+  **raw モードにしない** (core/watch-keys.ts の冒頭): Ctrl+C がキー入力になってパック・クリップボードの同期処理の
   途中で止められなくなる・Git Bash (mintty) で読めない・誤って画面に貼り付けた文章の中の 1 文字に反応するため。readline を
   terminal: false で使い (infra/watch-keys.ts)、50 ミリ秒以内にまとめて届いた行を 1 回の入力とみなして、内容のある行が 2 行以上なら
   貼り付けとして何もしない。NFKC で全角 (IME がオンのときの ｐ)・大文字をそろえる。コマンドは観測の間に順に行い (適用の最中に
   打ったものはその後。同じものは 1 回にまとめる)、打つと観測の待ちを切り上げる。標準入力は cli が `input: process.stdin` で渡し、
-  指定がなければ読まない (テストで実行機の標準入力を読まないように。pack / build / writeClipboard / buildAvailable もテスト用に
+  指定がなければ読まない (テストで実行機の標準入力を読まないように。pack / writeClipboard もテスト用に
   差し替えられる)。Windows の実機では未確認 (コンソールの行入力・IME・Ctrl+C)。テストは tests/watch-keys.test.ts
-- watch の p で設計書を番号で選ぶ (v0.42.0 / 2026-12-07、利用者の「途中段階の design があるとパック化できない。watch の p でも
-  選べると助かる」から): 引数なしの tazuna pack は draft の設計書が 2 件以上あると `--design <名前>` を求めて止まる。docs.ts の
-  decideMode はそのエラーに候補 (choices: what + designs。ambiguous) を添え (文面は同じ)、p は先に commands/watch-pack.ts の
-  findPackChoices (resolveDocs + decideMode。pack と同じ決め方) で確かめ、候補があれば番号付きで出して次に打った 1 行
-  (core/watch-keys.ts の pickWatchChoice: 番号 (全角も)・名前。ほかは選ばずにやめる) で選んだ設計書を `--design <名前>` で
-  packCommand に渡す (packCommand は同期のままにするため、パックの途中で聞かずに前に確かめる。設計書の読み直しは 1 回増える)。
-  watch の「次の 1 行」の答え (pendingAnswer) は WatchInput を受け取る形 (nextLine)。0.42.0 の n (承認を待つ設計書を選ぶ) は
-  0.43.0 で開発の流れと一緒に無くし、n は無くなったと知らせるだけ。テストは tests/watch-choose.test.ts (設計書の並びは
-  localeCompare なので、ja のロケールでは漢字の順が変わる。番号を決め打ちしない)
-- まとめてコミット (v0.25.0 / 2026-11-06、利用者が「実装と docs の整理が別の changes.md・別のコミットになる」点から選んだ):
-  infra/history.ts の findUncommittedApplies が、直近の適用から遡って同じ gitHead の未コミットの履歴を集める (コミット済み・
-  HEAD が違う・HEAD の記録がない履歴の手前で止める。記録のない古い履歴まで遡ると、とうにコミットしたファイルの関係のない
-  手修正を入れるため)。commit-apply.ts の PendingCommit は ids / label を持ち、buildBatchCommitMessage (件名は最初の回、本文は
-  各回の件名の箇条書き、トレーラーは各回) でまとめる。`tazuna commit -m` は withSubject で件名だけを替える。自動のコミット
-  (commitEachApply) も同じ探し方 (設定ありなら前の回はコミット済みなので 1 回分になる)。
-  公開前の別視点のレビューで直したもの: 書いたファイルがどれも HEAD と同じ回 (VS Code の「変更を破棄」で戻した) は
-  2 回以上のときに外す (infra/git.ts の changedPaths。外さないと取り消した回の件名がコミットの件名になり、設定ありでは
-  "nothing" の回が次の回とまとまった。`--untracked-files=all` で利用者の status.showUntrackedFiles によらず作ったファイルも見る。
-  git status はリポジトリの最上位からのパスなので `rev-parse --show-prefix` の分を外す)。commitPaths は git の一覧を manifest の
-  パスと名前の一致で絞る (onlyNamed。manifest に `.` を書くと未追跡のファイルまで git add した。0.23.0 から)。manifest のパスは
-  posix.normalize で git の返す形にそろえ (`./a.txt`)、大文字小文字は core.ignorecase のときだけ同一視する。
-  pruneHistory はまだコミットしていない回を消さない。countLineChanges は diffLines が打ち切ったとき null (行数を出さない)
-- `tazuna verify` (v0.30.0 / 2026-11-28、利用者の「人がコードを全部読まずに品質を上司に示したい」から。設計は
-  Claude Docs の「検証レポートの設計」の段 1。ashiato verify の組み込みは未着手 (ashiato verify は人が画面を操作する対話型で、
-  watch の入力との取り合いと結果の読み方を決めてから):
-  PC ごとの設定 (globalConfigPath の `verify`。infra/config.ts の readGlobalVerify) に書いた手順 (core/verify-config.ts。
-  `builtin: "msbuild"` か command + args。projects の root で切り替え) を順に走らせ、`.tazuna/reports/<日時>.json` と `.md` に記録する
-  (infra/verify.ts)。**手順はリポジトリの設定・状態ディレクトリの config.json からは読まない** (changes.md で書き換えられる場所に
-  走らせるコマンドを置かない。プロジェクトの設定に verify があれば案内だけ出す)。設定が無ければ .sln / .vbproj / .csproj が
-  見つかる所でビルドだけ。command はコマンド名か絶対パス (相対・UNC・.ps1 / .js / .py などを拒否)。Windows の .cmd / .bat は
-  npm / npx (node の隣の npm-cli.js) と cmd-shim の入口 (中の JS を同じ node で) だけ起動し、ほかは拒否 (シェルを通さない。
-  infra/verify-process.ts の resolveStepCommand。拡張子は PATHEXT にあるものだけを拡張子とみなす)。標準入力は ignore、出力は行ごとに
-  UTF-8 → Shift_JIS で読み term.ts で表示。時間の上限 (既定 1800 秒) と Ctrl+C は子プロセスごと止める (Windows は taskkill /T、
-  5 秒後に /F)。失敗したら後の手順は not-run。
-  ①**走らせる前の確認** (core/verify-gate.ts の isDefinitionFile。ファイル名だけで決める: MSBuild の定義・package.json・テストの設定・
-  スクリプト・CI・`node_modules/` の中 (.gitignore で git の差分に出ないため、適用が書いたときだけ見つかる)) + 手順の引数・コマンドが
-  指すルートの中のファイル。比べる元は HEAD (git status + cat-file blob) と、前回の検証の記録より後の適用が書いたもの (履歴の before。
-  commitEachApply で定義の変更が先にコミットされても見落とさない)。差分 (renderUnifiedDiff) を見せて y で OK、OK は
-  approvals.json に パス + sha256 + 人 (git の user.name か OS のユーザー名) で残し、同じ中身は聞き直さない。標準入力が端末でなければ
-  確かめるものがあるとき走らせない。watch の `v` は次の入力行で答える (y / yes だけ OK)
-  ②**結果** (core/verify-results.ts。core から pack/xmlReader.ts を import する唯一の所。純粋): JUnit XML・TRX・Playwright の JSON・CTRF・
-  e2e の report.json。結果のファイルは root の中の通常のファイル・64MB 以下・手順の開始 - 2 秒より新しいものだけ。exit 0 でも
-  失敗があれば failed、0 件は注記
-  ③**AI に渡す文面**: 失敗の文面 (buildStepFailureText) は**全体を** maskCredentials (strict) で伏せる (コマンドラインに秘密が
-  入り得るため。記録の command も伏せる)。msbuild の失敗は build と同じ composeBuildErrorReport。通ったときも短い報告をコピー
-  ④**コミットへの記録**: 走らせる前に HEAD との差分のファイルの sha256 を取り (takeSnapshot。.tazuna/・.petari/ は除く)、
-  lookupPendingCommit が verifiedTrailerFor でコミットするファイルと突き合わせて `Tazuna-Verified:` を足す (matched: 手順ごとの
-  `key=ok|通過/件数|ng(...)|-|stopped` + files=<12 桁> + report=<id>。通らなかった回は先頭に failed / stopped。中身が違えば stale、
-  記録が無ければ none)。**このリポジトリに記録が 1 つも無ければ書かない** (従来のコミットのテストと出力を変えない)。
-  検証の最中にファイルが変わったら changedDuringRun に残す。記録は改ざんを防がない (PC の利用者は書き換えられる。
-  SECURITY-REVIEW §10)。
-  ⑤**人が確かめる印** (core/verify-flags.ts の findReviewFlags。HEAD との差の行だけを見る。字下げ・移動だけの行は数えない):
-  tests (テストのファイルの削除・Assert / expect などの行やテストの宣言の削除・書き換え・skip / only / Ignore の追加・verify.md の
-  期待の削除)・db (足した行の SQL の書き込み。複数語の形は大小を問わず、1 語は大文字だけ (VB の文字列の連結で行が分かれても拾う)・
-  ExecuteNonQuery など)・ops (Process.Start・Shell・削除・通信・レジストリ・接続文字列)・review (tazuna.config.json の
-  `review.paths` / `review.words`。チームで共有する規則なのでリポジトリの設定に置く。変えると定義の変更として走らせる前に見せる)・
-  untested (results のある手順があるのに、コードだけ変えてテストも verify.md も変えていない)。db / ops はテストと文書を見ない。
-  **ops だけは走らせる前に** 定義の変更と一緒に見せて y を待つ (テストから呼ばれると走らせた時点で動くため)。ほかは通った後に
-  見せて承認を聞き、断れば未承認のまま記録する。承認は approvals.json に kind "review" + 印の指紋 (種類・パス・理由・行の中身。
-  行番号は入れない) で残し、同じ中身は聞き直さない。表示・記録の行は maskCredentials で伏せる (レポートを上司に渡すため)。
-  コミットには `Tazuna-Approved: defs=N db=N … report=<id> by=名前` (未承認があれば `pending <未承認の数> report=<id>`)。
-  ⑥`git.requireVerified` (.tazuna/config.json。既定 false): lookupPendingCommit が unverifiedReason (none / stale / 通っていない /
-  未承認) なら kind "unverified" を返し、tazuna commit は exit 1、自動コミットは commit-failed で次を当てない。
-  Windows の実機では未確認 (.cmd の解決・taskkill・MSBuild の出力の cp932)。テストは tests/verify.test.ts
-- **ソースを正にする (v0.43.0 / 2026-12-12)。0.31.0〜0.42.0 の開発の流れ (前提 → テスト → 実装 → 記録の段と承認) を無くした**:
-  利用者が VB.NET の実務で 0.42.0 を使い、「AI チャット且つテストツールが潤沢にはない vb.net では前の方が開発は進めやすかった」
-  「承認を挟む割には、テストはスルーしなければいけない」「ただ開発が遅くなるだけ」から、3 案 (ソースを正にする / 0.31 より前に戻す /
-  承認 1 回の軽い流れ) を示して利用者が選び、「残さず置き換えたい」とした (設計メモ https://claude.ai/artifact/U8nV6Rw9sCpKgfjS2ZZ8st。
-  設計書 §17 の 2026-12-12。段と承認の実装の細部は v0.42.0 の CLAUDE.md と git の履歴を参照)。
-  ①**考え方**: 正はコード。仕様書は今のコードが何をしているかを、コードを読まない人 (利用者・上司・次の担当・次のチャットの AI) に説明する
-  文書で、バッチの動作確認が取れた回に AI が今のコードから書き直す (振る舞いの変わらない変更は CHANGES の概要に `docs: 変更なし (理由)`)。
-  人は仕様書の差分を読んで判断する (承認の手続きは無い)。コードが設計と違う・不具合に見えるときもコードのとおりに書き、「未実装・既知の制限」に
-  挙げて確かめる。設計と相談のやり方 (design モード・実装中に AI と議論) は変えない (利用者の「従来のやり方は全然問題なし」)。
-  利用者は仕様書を薄くする案を退け、人に分かりやすく厚くすることを求めた
-  ②**手順文 v22・ひな型 v9** (assets/procedure.ts・assets/docTemplates.ts): PROCEDURE_MODES は full / plan / implement / design。
-  tests / record モードと `{{FLOW_SECTIONS}}` を外した (0.42.0 以前の procedure.md に残る `{{FLOW_SECTIONS}}` は空文字にする)。
-  docs 連携の節に「仕様書をコードから書く」(動作確認が取れた回・コードのとおり・既知の制限・判断の記録・ID のコメントとテストの名前)。
-  **業務ルールを実装した所のコメントは ID だけ** (`' R-3`。ルールの中身 (条件・値・メッセージ) と理由は仕様書の ID の行と判断の記録へ。
-  利用者の「ソースを唯一の正にする以上、必要以上のコメントは残したくない」から、マージの前に利用者が選んだ。コメントに中身を写すと、
-  コードと食い違ったときに仕様書の差分を読む人に誤りが見えにくくなる)。
-  仕様書のひな型は 13 章 (概要・用語・画面構成・操作と処理の流れ・業務ルールと例・DB の読み書き・エラー時とメッセージ一覧・操作の場面・
-  未実装と既知の制限・判断の記録・テスト・更新履歴・対象ファイル)。設計書は今回の変更 1 回分の依頼と判断のメモで、§1-3 に
-  「仕様書の変わる所 (今 → 変更後)」。確かめ方・区分の列は無くした
-  ③**設計書の done** (pack/docs.ts): 状態行 `status=done` を読む (parseDesignStatus)。最後のバッチの回に AI が判断の理由を仕様書の
-  「判断の記録」へ移して done にする。done の設計書はパック (`<docs>`。packDocs) にもモードの自動選択 (decideMode) にも入れない
-  (古い設計がコードと食い違ったまま AI に届かないため)。すべて done なら設計書なしの full (0.44.0 から。それまでは新しい設計書を作る design)。
-  `--mode design --design <名前>` で開き直せる。docs check は done の設計書の大きさを見ない (CheckedDoc.closed)
-  ④**消したもの・残す互換**: core/flow.ts・flow-tests.ts・flow-results.ts・flow-gate.ts、commands/flow.ts、infra/flow.ts と、そのテスト。
-  `tazuna flow` (どのサブコマンドも) と watch の `n` は無くなったと知らせて終了コード 0 (cli.ts の FLOW_REMOVED_NOTE)。`--quick` は
-  `--mode full` と同じ (注記を出す)、`--adopt` はエラー (`--mode tests|record` は 0.44.0 から full と同じ。下の「前の版のプロジェクトの再開」)。
-  `.tazuna/flow.json` は書かず消さない (0.44.0 から完了・記録の段の設計書を見分けるためだけに読む)。
-  設定ファイルの `flow` (厳しさ) は警告して無視 (pack/slnmixConfig.ts)。適用の段の検査・厳格で当てない動き・コミットの `Tazuna-Flow:` は無い。
-  古い manifest の flow・verify の記録の flow は読み飛ばす (infra/verify.ts の validateRecord が消す)。verify はテスト 1 件ずつの結果・
-  ID ごとの判定を記録しない (ビルド・テスト・印・カバレッジ・Tazuna-Verified / Approved は同じ)
-  ⑤**文書の検査** (`tazuna docs check`。commands/docs.ts → docs-check-run.ts の lookupDocs / runDocsCheck → core/docs-check.ts の checkDocs。
-  純粋。**すべて知らせるだけ** (warning。終了コードは 0、docs/ 連携が無いときだけ 1)): 仕様書・引継ぎ書・決まり (RULES.md) の章
-  (ひな型の `## ` の見出し。missing-chapter / empty-chapter。「該当なし」は空でない)、記入指示 (template-comment)・記入例 (placeholder)、
-  大きさ (too-large)、仕様書の ID (core/id-table.ts で表の最初の列が R-n / S-n / `R-1 例2` の行を読む) ごとにテストか「テスト」の章の行
-  (spec-untested。自動テストを使っている仕様書だけ: 「テスト」の章のテストの列か、ID を指すテストのファイル。verify.md と手動確認だけなら求めない)、どこにも無い ID を指すテスト・テストの章の行 (unknown-ref / spec-test-unknown)、
-  対象ファイル (§13) が無い (missing-target。existsInRoot は lstat だけ)、理由のコメントが廃止・無い ID を指す (comment-retired /
-  comment-unknown。設計書にも仕様書にも ID が無いリポジトリでは見ない)。ID を指すテスト (core/id-refs.ts の findIdReferences) は git の一覧の
-  isTestPath と `*.verify.md` から、`S-3` / `S3_` の形と直後の `例2` を読む (0.32.0〜の flow-tests.ts から名前を拾う部分だけを残した)。
-  設計書と仕様書の突き合わせ (0.35.0〜の記録の段の検査) は外した (仕様書はコードから書くため)。適用の後 (noteAppliedDocs) は、その changes.md が
-  書いた文書の指摘と、書いたコードのコメントが指す ID を知らせる。テストは tests/docs-check.test.ts
-  ⑥**コメントの検査** (core/comment-check.ts。純粋。v0.37.0 から。0.43.0 で止める動きを無くし、知らせるだけ): 言語 (commentLanguageOf:
-  source-lexer の言語 + VB (.vb .bas .cls .frm .ctl .vbs) + SQL) ごとに行のコメント (lineComments。VB は文字列の外の `'`・‘’・文頭の REM、
-  `'''` は説明。SQL は `--` と `/* */`。ほかは source-lexer の commentRegions) を読み、changes.md が足した・変えた行 (addedLineIndexes:
-  diffLines の ins から、空行と、消した行と同じ文字の行 (字下げ・移動だけ) を除く) だけを見る。historyReason = 日付 + 変更の種類 /
-  作成日・更新日の印 / 日付 + 短い残り / 先頭の日付 + 担当者らしい語 / ADD・MOD などの英字の印 / 範囲の印 (START・END・▼▲・ここから) /
-  括弧の印 / 変更履歴の見出し / 文末の「〜しました・〜した」/「済み」で終わる / 文頭の「以前は・旧処理」/「から…に変更」/ 英語の
-  was changed・bug fix など / チケット番号 + 対応。**文の中の「変更する」「追加料金」「変更前の」は数えない** (説明のコメントと
-  見分けられないため)。commentedCodeReason = 言語ごとの形 (代入・呼び出し・制御構文・`;` で終わる文・`{` / `}`・SQL の大文字の
-  キーワード) で、英語の 3 語以上の文・日本語は強い形のときだけ、TODO / eslint / @ などの指示は除く。説明のコメントと行末のコメントは
-  コメントアウトとみなさない。Designer.vb / .cs (isDesignerPath) は、コメントの外のコードが制御構文・ラムダ・AddHandler などなら designer。
-  ruleTextReason = 先頭の ID (`R-3`・`R-10・R-11`・`R-1 例2`) に続けて `:` か空白の後に中身を書いたコメント (rule-text「業務ルールの中身」)。
-  ID だけ (isIdOnlyComment) と文の中の ID (`数量 (R-9)`) は数えない。docs/ 連携のあるプロジェクト (docs-check-run.ts の hasDocsConfig。
-  設定だけを読む) のときだけ見る (checkComments の ruleIds。ID の無いプロジェクトの「R-1」は別の意味かもしれないため)。順は経緯 → 業務ルールの中身 →
-  コメントアウト → designer。findCommentIdRefs は ID だけのコメントも先頭の ID として読む (comment-unknown / comment-retired)。
-  適用 (commands/apply.ts の commentFilesOf: 消すもの・読めないもの・1 MiB 超は見ない) は当てた結果の後に行番号つきで知らせる。
-  行は maskCredentials (strict) で伏せる。verify の記録に足した行のうちコメントの割合 (commentStats)。テストは tests/comment-check.test.ts
-  ⑦**変えた行とテスト** (v0.38.0。verify のまま残す): verify の手順 (PC ごとの設定) に `coverage` (文字列か配列、10 個まで。
-  invalidPathReason で確かめ、msbuild の手順には書けない。手順の key は RESERVED_KEYS を避けて振り直す) を書くと、手順が通った後に
-  カバレッジのファイルを読み (commands/verify.ts の readCoverageFiles。結果のファイルと同じ条件。グロブは symlink をたどらず 8 階層・
-  5,000 件・20 ファイルまで)、core/coverage.ts (純粋) で突き合わせる。parseCoverage: lcov・Cobertura・Clover・JaCoCo・Go (XML は木を作らない
-  タグの走査 xmlTags)。resolveCoverage: 絶対パスはルート (と realpath) からの相対、Cobertura は source + filename、相対は cwd → ルート、
-  Go の import パスは後ろの一致で一意のときだけ。changedLineCoverage: HEAD との差の addedLineIndexes から、コメントだけの行と文字・数字の無い行を
-  除いて数える (measured / not-loaded / unmeasured)。動かなかった行は 1 ファイル 50 行まで伏せて記録。印は ReviewKind "uncovered"
-  (ファイルごとに 1 つ。理由に数を入れない)。coverage.files があり unmeasured が無ければ "untested" を外す。Tazuna-Verified: に
-  `cov=<動いた>/<実行される行>`・`nocov=<測っていない言語のファイル数>`。ツールの実際の出力は tests/fixtures/coverage/ (JaCoCo は書式の
-  説明から作ったもの。.NET Framework の VB は未確認)。テストは tests/coverage.test.ts
-  ⑧**確かめ**: 手順文 v22 は VB.NET のサンプル (tests/fixtures/pack/solution) で AI 役に確かめる (設計書 §17 の 2026-12-12。
-  記録は /mnt/project-files/source-as-truth-eval/。AI のコードの誤り (`qty < 0`) を入れた「動作確認 OK」の回で、Opus は 2 回ともコードのとおりに書いて
-  既知の制限に挙げた。Haiku の見逃しから「仕様書を書く前に変えたコードの式を設計書に照らす。読むのは式そのもの」を足した。ID だけのコメントは
-  実装の回で確かめ (runs-id-comment/)、前の手順文の回答は中身を写したコメント 3 行 → Opus 2 回・Haiku 1 回・前の RULES.md を残した Opus 1 回とも 0)。後の段: 2・3 (ずれの検出と突き合わせ) は 0.45.0 で実装、4 (0.46.0) `tazuna docs show` (HTML) と Designer.vb の配置 (0.44.0 に手順文 v23 が入ったので 1 つずつ後ろへ)
 
 ### 伏せ字 [MASKED] の扱い (2026-10-31, v0.14.0)
 
@@ -632,7 +451,7 @@ slnmix のマスク機能の確認 (2026-10-31) で、AI の SEARCH に `[MASKED
 rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消すことを再現した (ユーザー承認の上で修正)。
 
 - core/mask.ts の maskCredentials は、v0.14.0 では slnmix の credentialMasker.ts の写しだった。v0.15.0 の統合で
-  1 本に戻し、パック・build・適用で同じものを使う (旧 slnmix のテストは tests/pack/credentialMasker.test.ts)
+  1 本に戻し、パックと適用で同じものを使う (旧 slnmix のテストは tests/pack/credentialMasker.test.ts)
 - 伏せた表示は**行の数と位置を保つ**。行ごとに伏せる・全体の行数だけ揃える方式は、複数行にまたがる値
   (行継続の代入・複数行の属性値) の漏れと、秘密鍵の BEGIN / END 行の書き換え・行のずれを起こした
   (2026-10-31 の別視点レビューで再現)。そこで maskCredentials を**ファイル全体**にかけ、結果を [MASKED] で
@@ -800,7 +619,7 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
 
 - 信頼境界: changes.md (AI/クリップボード由来) と、リポジトリ同梱され得る
   `.tazuna/` (旧 `.petari/`。config.json / manifest.json) は**非信頼入力**として扱う
-- パス検証 (`invalidPathReason`) は apply だけでなく **undo / show でも manifest のパスに適用**する
+- パス検証 (`invalidPathReason`) は apply だけでなく **undo でも manifest のパスに適用**する
 - 書き込み系は `isInsideRoot` (最も近い実在祖先ディレクトリの realpath がルート配下か) で
   **symlink ディレクトリ経由のルート外書き込みを拒否**。undo は対象が symlink 化されていても拒否
 - パス規則: 絶対パス・UNC・ドライブレター・`..`・`~`・`:` (ADS)・Windows 予約デバイス名を拒否
@@ -809,8 +628,7 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   `core.fsmonitor` を書くと次の適用の `git status` がそのコマンドを実行すること、`.git` の中の変更は git diff に出ないことを
   再現した (watch は確認なし)。git は `-c core.fsmonitor=false` + `GIT_OPTIONAL_LOCKS=0` で呼ぶ (infra/git.ts。
   `--no-optional-locks` は git 2.15 未満で使えないため環境変数)。git の子プロセスを足すときも同じ指定を使う。
-  git に書き込むのは tazuna commit / git.commitEachApply のコミットだけ (フックを止める。上記「1 回の適用 = 1 コミット」)
-- `vscodeCommand` はコマンド名か絶対パスのみ (相対パス拒否 — リポジトリ内スクリプトの実行防止)
+  git には書き込まない (v0.46.0)
 - 端末出力は `src/infra/term.ts` の `out`/`err` を必ず使う (C0/C1 制御文字を除去。
   ANSI エスケープ注入対策)。`process.stdout.write` 直書きは protocol (信頼済み同梱テキスト) のみ可。
   強調表示は同ファイルの `outEmphasis` (本文サニタイズ後に term.ts 内のリテラル定数の
@@ -818,151 +636,27 @@ rewrite / REPLACE が `[MASKED]` をそのまま書いて実際の値を消す�
   ターミナルのタイトル (`setTerminalTitle`) とベル (`ringBell`) も同じ方式 (シーケンスはリテラル定数、本文はサニタイズ後)
 - 子プロセスは常に execFile/spawn の配列引数 (シェル非経由)。PowerShell へ渡すパスは
   単一引用符 + `''` エスケープ
-- 再監査 (2 回目) での追加: vscodeCommand の UNC 拒否 / 予約名判定は末尾ドット・空白を
+- 再監査 (2 回目) での追加: 予約名判定は末尾ドット・空白を
   除去してから照合 / サニタイズに双方向制御文字 (Trojan Source) を追加 /
   config 値の実行時検証 (`validateConfig`)
-- 許容済みの残リスク: 検証と書き込みの間の TOCTOU (単独利用 CLI のため)、
-  vscodeCommand の絶対パス指定 (正規ユースのため許可。攻撃には事前のローカル侵害が必要)
-
-### ブラウザ差分レポートのセキュリティ設計 (2026-08-12、v0.13.0 で閲覧専用に縮小)
-
-- VS Code が無いときの `show` は自己完結 HTML (core/diff-html.ts) を一時ファイルに書いて
-  既定ブラウザで開くだけ。JS ゼロ・外部リソースゼロ・インライン CSS のみで、meta CSP は
-  `default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'`。
-  未変更範囲の折りたたみも <details> (JS 不要)。補間はすべて escapeHtml、表示テキストは
-  双方向制御文字 (Trojan Source) を除去
-- v0.4.0〜v0.12.0 にあったブラウザ編集 (127.0.0.1 の編集サーバー + 同梱 Monaco Editor) は
-  v0.13.0 で削除 (上記「同梱サードパーティなし」)。実装の経緯 (トークン照合・CSP・
-  Monaco 0.56 の日本語 NLS ハング・textarea の加工禁止など) は v0.12.0 以前の
-  CLAUDE.md / git 履歴を参照
-- VS Code 不在判定は ENOENT に加え **EINVAL** (CVE-2024-27980 対応後の Node は
-  .cmd/.bat をシェル非経由で spawn できない)。それ以外の起動失敗は従来通り exit 1。
-  `--edit` は VS Code 不在でもブラウザへ落とさず exit 1 (git の差分とエディタで直す案内)
-- 静的レポートの一時 HTML (tmpdir の tazuna-report-*。旧版の petari-report-* も掃除する) はコード平文を含むため、
-  次回 show 実行時に 1 時間より古いものを自動削除 (閲覧中かもしれない直近分は残す。
-  対象は接頭辞一致のディレクトリのみ、symlink は Dirent 判定で除外)
-- infra/browser.ts (open / xdg-open / Start-Process) は自動テストなし
-  (clipboard.ts と同じく実機確認)
+- 許容済みの残リスク: 検証と書き込みの間の TOCTOU (単独利用 CLI のため)
 
 ## メモ
 
-- npm へ publish 済み (v0.1.0: 2026-08-08 / v0.2.0: 2026-08-11 規約文 v2 / v0.3.0: 2026-08-11 冪等性対応 /
-  v0.4.0: 2026-08-12 ブラウザ差分ビュー — Monaco 同梱で tarball 5.7MB に増加 /
-  v0.4.1: 2026-08-12 一時レポートの自動掃除 /
-  v0.5.0: 2026-08-22 寛容パース + 規約文 v3 + 失敗レポート自動コピー /
-  v0.6.0: 2026-08-25 失敗レポートの診断拡充 /
-  v0.7.0: 2026-08-25 空行診断 — ギャップ許容アラインメント + 修正ヒント + init の removeEmptyLines 検知 /
-  v0.8.0: 2026-08-30 空行差無視マッチ — SEARCH マッチング 4 段目 blank-insensitive + 結果表示の注記 + レポート文言の追従 /
-  v0.9.0: 2026-09-12 slnmix 設計書 §11 — create した .vb の .vbproj 自動登録 + newFile.encoding "auto" + 規約文 v4。
-  **ただし v0.9.0 の tarball は dist/ が v0.8.0 のままの不良パッケージ** (下記) /
-  v0.9.1: 2026-09-14 v0.9.0 の再公開 + prepublishOnly 追加 /
-  v0.10.0: 2026-09-29 二重適用の防止 / v0.11.0: 2026-10-11 init --no-repomix (slnmix init 用) /
-  v0.12.0: 2026-10-11 petari watch /
-  v0.13.0: 2026-10-28 ブラウザ編集 (Monaco 同梱) を削除 — パッケージ展開後 24.8MB → 約 0.3MB。
-  あわせて macOS / Linux で npx petari が何もせず終わる不具合 (bin の symlink 起動) を修正。
-  **ただし v0.13.0 の tarball には削除したソースの古いビルド (dist/infra/diff-server.js 等 3 件) が
-  残っている** (下記。どこからも import されないため動作には影響なし) /
-  v0.13.1: 2026-10-29 build が dist/ を消してから tsc するよう修正した再公開 /
-  v0.14.0: 2026-10-31 伏せ字 [MASKED] の扱い — 失敗レポートの抜粋を伏せる + 伏せ字の行の照合と元の値への復元 /
-  v0.15.0: 2026-11-01 slnmix の統合 (pack / build / init の一本化・規約文の内蔵・設定ファイル名とルートの統一) +
-  言語汎用化 (git の一覧・言語ごとの伏せ方) + **tazuna への改名** (npm のパッケージ名も tazuna。petari 0.15.0 は
-  `compat/petari/` の互換パッケージ)。2026-11-02 公開 (tazuna 0.15.0 → petari 0.15.0 → slnmix 0.23.0 の順。petari と slnmix は同日に `npm deprecate`) /
-  v0.16.0: 2026-11-02 手順文 v10 (コード中のコメントの方針・自己検証の表の列の差し替え) + パックの `<environment>`
-  (.vbproj のビルド環境)。2026-11-02 公開 /
-  v0.16.1: 2026-11-02 Shift_JIS のファイルへの「〜」(U+301C) などの JIS と CP932 で対応表の違う 7 文字を
-  CP932 の側にそろえて照合・書き込み (以前は変換できないエラーで止まった)。公開せず 0.17.0 に含めた /
-  v0.17.0: 2026-11-02 C# の .csproj (パックの論理構成・Designer.cs の UI サマリーとイベント・C# の `<environment>`・
-  手順文 v11・旧スタイル .csproj への登録) + 0.16.1 の修正。2026-11-02 公開 /
-  v0.18.0: 2026-11-02 init が実際にあるファイルの拡張子を見て generic 構成の `include` / `exclude` を書く
-  (vendor・圧縮済み・生成コード・鍵・データを入れない) + git の外の Python などの extraRoots。2026-11-02 公開 /
-  v0.19.0: 2026-11-02 人が決めた短いパスワードの伏せ方 (YAML の `キー: 値`・Oracle のログオン・SQL の IDENTIFIED BY・
-  PHP / Ruby の `=>` など)。2026-11-02 公開 /
-  v0.20.0: 2026-11-03 VB 以外のコードの形 (setter・既定値・比較・定番の関数の位置の引数) とコマンド (curl・
-  ConvertTo-SecureString・Invoke-Sqlcmd・sqlcmd /P・net.exe use)・Gradle・<param>・Settings.Designer.cs の伏せ方。
-  2026-11-03 公開 /
-  v0.21.0: 2026-11-03 手順文 v12 (docs/db/schema.md が ashiato schema --data の出力なら、データの姿を先に使わせ、
-  同じことを確かめる SQL を出させない。ashiato 0.3.0 と組む)。2026-11-03 公開 /
-  v0.22.0: 2026-11-04 watch の往復を楽にする (結果をタイトルと結果の行で知らせる (ベルは --bell)、当てなかった Downloads の
-  changes.md を unapplied/ へ片付ける、別のリポジトリ向けらしいものを当てない)。2026-11-04 公開 /
-  v0.22.1: 2026-11-04 changes.md で .git と状態ディレクトリを変更させない + git を読み取りだけで呼ぶ (セキュリティ修正)。
-  2026-11-04 公開 /
-  v0.23.0: 2026-11-05 1 回の適用 = 1 コミット (`tazuna commit` + `git.commitEachApply`。次の適用の直前に前回の分をコミット)。
-  2026-11-05 公開 /
-  v0.24.0: 2026-11-06 規約文 v6 (概要の 1 行目をコミットの件名に) + 適用の結果に増減の行数 + Windows の show が Code.exe を探す。
-  v0.25.0: 2026-11-06 tazuna commit が前回のコミットの後の適用をまとめて 1 コミットに + `-m` で件名を替える。
-  v0.26.0: 2026-11-14 watch は同じダウンロードフォルダに 1 つだけ (後から始めた watch に切り替わり、前の watch は終了する)。
-  v0.27.0: 2026-11-21 watch の画面で p Enter でパック、c Enter で前回のパックで貼るものをもう一度コピー、b Enter でビルド。
-  v0.28.0: 2026-11-21 手順文 v13 (質問で止めず前提を書く・質問には推奨の答え・目的と完了の条件)。
-  v0.29.0: 2026-11-21 手順文 v14 (DB に書き込む変更では、頼まれていなくても verify.md を出して完了の条件にする)。
-  v0.30.0: 2026-11-28 tazuna verify (PC ごとの設定のビルド・テストを走らせて記録し、人が確かめる所に印を付けて承認を聞き、
-  コミットに Tazuna-Verified: / Tazuna-Approved: を書く。watch の v。git.requireVerified)。
-  v0.31.0: 2026-11-28 開発の流れの段階 1 (設計書の業務ルール R-n・操作の場面 S-n と確かめ方、`tazuna flow next` で前提を承認するまで
-  実装に進まない、手順文 v15・ひな型 v5、コミットに Tazuna-Flow:)。
-  v0.32.0: 2026-11-29 開発の流れの段階 2a (テストの段: AI が ID ごとのテストを書き、人が対応表を承認してから実装、`tazuna flow back`、
-  当てる前の段の検査 (記録 / 標準)、`pack --quick`、手順文 v16、Tazuna-Flow に stage / tests / outside)。
-  v0.33.0: 2026-11-29 開発の流れの段階 2b (verify がテストの結果を業務ルール・場面の ID ごとにまとめ、テストの段では今のコードで
-  落ちること、実装の段では通ることを確かめる。テストの承認に結果を出し、Tazuna-Flow に red、レポートに ID ごとの結果の表)。
-  v0.34.0: 2026-11-29 開発の流れの段階 2c (設計書の業務ルールに具体的な値の例 (「R-1 例2」の行) を書かせて人が承認し、テストは例ごと。
-  手順文 v17・ひな型 v6。厳しさが標準なら例の無いルールの前提を承認しない)。
-  v0.35.0: 2026-11-29 開発の流れの段階 3a (実装を済みにした設計書は記録の段: AI が業務ルール・場面・例を同じ ID のまま仕様書へ移し、
-  テストと対象ファイルの章・引継ぎ書・決まり (RULES.md) を書く。`tazuna docs check` で文書を検査し、`flow next` で完了。手順文 v18・ひな型 v7)。
-  v0.36.0: 2026-11-29 途中で業務ルール・場面を足す・変える (どの段からでも設計書だけの changes.md を当て、承認し直すと足した・変えた ID の
-  テストだけを書く。前からある ID の承認済みのテストは確かめ直さない。手順文 v19)。
-  v0.37.0: 2026-11-29 開発の流れの段階 3b (当てるときに足した行のコメント (変更の経緯・コメントアウトしたコード・Designer の手書き) を検査して
-  知らせ、厳しさ「厳格」なら文書の検査の指摘とあわせて当てずにレポートを返す。厳格の flow next は確かめるもの (!) が残れば進めない。docs check が
-  廃止・無い ID を指すコメントを挙げ、verify の報告に足したコメントの割合)。
-  v0.38.0: 2026-11-29 開発の流れの段階 3c (verify の手順に coverage を書くと、AI が足した・変えた行のうちどのテストも通らなかった行を人の確認に出す。
-  lcov・Cobertura・Clover・JaCoCo・Go。コミットに cov= / nocov=、厳格の flow next は未承認の人の確認が残れば実装を済みにしない)。
-  v0.39.0: 2026-11-29 開発の流れの段階 4 (設計書の業務ルール・場面に区分 (新規・変更・現状)。現状の ID のテストはテストの段でも今のコードで通るのが正しい。
-  `pack --adopt <名前>` で途中から入れる、`tazuna flow adopt` で今の状態と勧める順。手順文 v20・ひな型 v8。コミットに pinned=)。
-  v0.40.0: 2026-11-30 `tazuna migrate` (旧名の slnmix.config.json・.petari/・.gitignore の行・手を加えていない protocol.md・
-  PC 全体の設定を tazuna の名前にそろえる。既定は確認だけ、--yes で変える)。
-  v0.41.0: 2026-11-30 ashiato の改名 (@tazuna/db・コマンド tazuna-db) に合わせる (手順文 v21 のコマンド、パックから .tazuna-db/・
-  .ashiato/ を除く、migrate が ashiato の名残も知らせる)。@tazuna/db 0.4.0 を公開してから公開する。
-  v0.42.0: 2026-12-07 watch の p で、対象の設計書が決まらない (draft や前提が未承認の設計書が複数ある) ときに候補を番号付きで出し、
-  番号 Enter で選んだ設計書のパックを作る。n も承認を待つ設計書が複数なら番号で選ぶ。
-  v0.43.0: 2026-12-12 ソースを正にする (開発の流れの段と承認・`tazuna flow`・watch の n・tests / record モード・`--adopt` を無くし、
-  仕様書はバッチの動作確認が取れた回に AI が今のコードから書き直す。人は仕様書の差分で判断する。手順文 v22・ひな型 v9 (仕様書 13 章)。
-  済んだ (done) 設計書はパックに入れない。`tazuna docs check` とコメントの検査は知らせるだけ。業務ルールのコメントは ID だけ)。
-  v0.44.0: 2026-12-13 手順文 v23 (AI が変えるメソッドの中の修正履歴・コメントアウト・言い直しだけのコメントを、頼まなくても同じ回で消す。
-  なぜのコメントは文言のまま残し、変えないメソッドには触れない) + 寛容パースで同じファイルの replace セクションをまとめる +
-  手順文 v24 (設計書なしで、パックを貼ってやりたいことを伝えるだけ。曖昧な振る舞いは先に推奨つきで聞き、決まっている変更はそのまま出す。
-  大きな変更は設計書を勧める。設計書が無い・すべて済んだときのパックは full) + 0.42.0 までの流れで進めていたプロジェクトをそのまま再開できる
-  (完了・記録の段の設計書を flow.json から見分ける、`tazuna migrate` が状態行をそろえる、`--mode tests|record` は full)。
-  v0.45.0: 2026-12-24 仕様書とコードのずれの検出 (指紋の記録・docs check の突き合わせ・パックの注記・`pack --sync`・watch の s。手順文 v25)。
+- npm の版 (くわしい中身は設計書 §17 と GitHub の PR): 0.1.0〜0.14.0 は petari (適用だけ)。0.15.0 (2026-11-01) で slnmix と統合し
+  tazuna に改名。0.16.0〜0.21.0 手順文 v10〜v12・C#・init の拡張子の判定・伏せ方。0.22.0〜0.27.0 watch (知らせ・片付け・1 つだけ・
+  キー)・git のコミット。0.28.0〜0.30.0 手順文 v13・v14・verify。0.31.0〜0.42.0 開発の流れ (段と承認)・migrate・docs check。
+  0.43.0 (2026-12-12) ソースを正にする (段と承認を無くす)。0.44.0 手順文 v23・v24。0.45.0 仕様書とコードのずれの検出。
+  **0.46.0 (2026-12-27) 上の「範囲」に絞る**
   リポジトリ: https://github.com/ishibashi0112/tazuna (旧 https://github.com/ishibashi0112/petari。GitHub が転送する)
   リリース手順: version を上げて `pnpm publish` (`prepublishOnly` が typecheck → test → build を実行。認証はユーザー)
-- **publish 事故と再発防止 (2026-09-14)**: v0.9.0 は `package.json` の version だけ 0.9.0 で、
-  同梱 dist/ が v0.8.0 のビルド (PROTOCOL_VERSION=3、vbproj / new-file-style 系のファイルが欠落)
-  だった。原因は petari に `prepublishOnly` がなく、`pnpm publish` が**ディスク上の dist/ を
-  そのまま**固めたこと (slnmix には元からあり無事だった)。対策として
-  `"prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"` を追加。
-  npm は同一バージョンの上書きを許さないため v0.9.1 として再公開し、v0.9.0 は
-  `npm deprecate` で使わないよう案内する。**publish 後は必ず
-  `npm pack <name>@<version>` で中身 (版数・新規ファイルの有無) を検証すること**
-- **削除したソースの古いビルドの混入 (2026-10-29)**: v0.13.0 の tarball に、v0.13.0 で消した
-  diff-server / editor-html / edit の古い .js が入っていた (43 件。正しくは 40 件)。tsc は
-  ソースを消しても出力済みの .js を消さず、`files: ["dist"]` がそれを拾うため。動作には
-  影響しないが、待ち受けサーバーのコードが tarball に残ると導入審査の説明 (待ち受けなし) と
-  食い違う。対策として `build` の先頭で dist/ を消す (依存を増やさないよう `node -e` の
-  fs.rmSync)。ソースを消すリリースでは、publish 後の `npm pack` でファイル数も確かめる
-- 大きい変更の後は fallow (`npx -y fallow security` / `npx -y fallow`) で確認を取る運用
-  (2026-08-08 初回実行: 実害指摘ゼロ。clipboard.ts の spawn 指摘は誤検知と検証済み。
-  2026-08-12 ブラウザ差分ビュー追加後: diff-server.ts の writeHead 指摘 (CWE-113) は
-  ヘッダ値がリテラル定数・自前生成乱数 (hex/base64 で CR/LF を含み得ない)・検証済み整数
-  のみのため誤検知と検証済み。JS 解禁後の再実行でも同族のみ。
-  2026-08-25 失敗レポート診断拡充後の再実行: 既知の誤検知 2 族 (clipboard spawn /
-  diff-server writeHead) のみで、新規コード (nearest/report/applier) への指摘なし。
-  同日の空行診断 (アラインメント化) + init の removeEmptyLines 検知追加後の再実行も同結果。
-  2026-08-30 blank-insensitive マッチ追加後の再実行も既知の誤検知 2 族のみで同結果。
-  2026-09-12 .vbproj 自動登録 + newFile auto 追加後の再実行: diff-server writeHead の既知
-  誤検知のみで、新規コード (vbproj / new-file-style / vbproj-register) への指摘なし。
-  2026-10-28 v0.13.0 (ブラウザ編集の削除) 後の再実行: diff-server.ts の削除で writeHead の
-  誤検知族は消え、clipboard spawn の既知誤検知のみ。2026-10-31 v0.14.0 (伏せ字の扱い) 後の再実行も
-  clipboard spawn の既知誤検知のみで、新規コード (mask / applier の変更) への指摘なし)
-- クリップボード実装 (pbcopy/pbpaste, PowerShell) とブラウザ起動 (infra/browser.ts) は
+- **publish の事故と再発防止**: v0.9.0 は dist/ が前の版のまま公開され (2026-09-14。→ `prepublishOnly` で毎回ビルドする)、
+  v0.13.0 は消したソースの古い .js が残っていた (2026-10-29。→ `build` の先頭で dist/ を消す)。**publish 後は必ず
+  `npm pack <name>@<version>` で中身 (版数・ファイル数・新規ファイルの有無) を確かめる**
+- 大きい変更の後は fallow (`npx -y fallow security` / `npx -y fallow`) で確認を取る運用。既知の誤検知は clipboard.ts の spawn
+- クリップボード実装 (pbcopy/pbpaste, PowerShell) は
   自動テストなし (実機確認のみ)。Windows 実機での Get-Clipboard / reg query /
-  Known Folder / Start-Process の動作確認が未了
+  Known Folder の動作確認が未了
 - 規約文はパックの末尾に `<instruction>` タグで囲んで連結する (旧 slnmix v0.7.0〜。v0.15.0 から内蔵の
   規約文を直接使う)。このため
   **規約文に `<instruction>` という文字列を含めない** (protocol.ts の docstring にも明記)。
