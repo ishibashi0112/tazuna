@@ -77,12 +77,6 @@ export function projectFilesLabel(languages: Iterable<ProjectLanguage>): string 
   return (list.length === 0 ? ["vb" as const] : list).map((language) => LANGUAGES[language].projectExtension).join(" / ");
 }
 
-/** 含まれる言語の表示名("Visual Basic" / "C#" / "Visual Basic / C#")。言語が無いときは VB */
-export function languageNamesLabel(languages: Iterable<ProjectLanguage>): string {
-  const list = ordered(languages);
-  return (list.length === 0 ? ["vb" as const] : list).map((language) => LANGUAGES[language].displayName).join(" / ");
-}
-
 /** ファイル名が Designer ファイル(X.Designer.vb / X.Designer.cs)なら、その言語 */
 export function designerLanguageOf(fileName: string): ProjectLanguage | undefined {
   const lower = fileName.toLowerCase();

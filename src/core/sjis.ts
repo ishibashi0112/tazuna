@@ -85,11 +85,6 @@ export function sjisEncode(text: string): SjisEncodeResult {
   return { bytes: Uint8Array.from(out), unencodable: [...bad] };
 }
 
-/** text に Shift_JIS へ変換できない文字が含まれるか (検証用・§8) */
-export function sjisUnencodable(text: string): string[] {
-  return sjisEncode(text).unencodable;
-}
-
 /**
  * JIS X 0208 の同じ文字に、Unicode への対応表によって別のコードポイントが当てられているもの。
  * キーは JIS の対応表 (macOS・JIS X 0213・EUC-JP の多くの実装など) の側、値は Windows の Shift_JIS (CP932)

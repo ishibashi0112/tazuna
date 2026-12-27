@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -58,10 +57,6 @@ export function writeBytes(absPath: string, bytes: Uint8Array): void {
 
 export function deleteFile(absPath: string): void {
   unlinkSync(absPath);
-}
-
-export function fileExists(absPath: string): boolean {
-  return existsSync(absPath);
 }
 
 export function sha256(bytes: Uint8Array): string {
