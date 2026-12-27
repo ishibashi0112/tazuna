@@ -7,7 +7,7 @@
  * - SEARCH の [MASKED] を「伏せた後の実ファイル」と照合する (伏せ字の行も変更できる)
  * - 書き込む行の [MASKED] を元の値に戻す。戻せなければ書かずに止める
  *
- * 伏せる処理 (maskCredentials) はパック・tazuna build のエラーの文面・適用の失敗レポートで共通の 1 本
+ * 伏せる処理 (maskCredentials) はパックと適用の失敗レポートで共通の 1 本
  * (0.15.0 の統合で slnmix の credentialMasker.ts の写しから 1 つに戻した。設計書 §25)。旧 slnmix のパック
  * (言語ごとの伏せ方の前の版) から写した SEARCH も照合できるよう、照合用の表示は旧版の伏せ方の分も作る。
  * I/O を持たない純粋ロジック。
@@ -2510,7 +2510,7 @@ function maskLanguageSource(content: string, strict: boolean, language: SourceLa
 }
 
 // ---------------------------------------------------------------------------
-// 伏せた表示 (行の位置を保つ)。tazuna build のエラーの抜粋と失敗レポートの抜粋で使う
+// 伏せた表示 (行の位置を保つ)。失敗レポートの抜粋で使う
 // ---------------------------------------------------------------------------
 
 /** パックで置き換える伏せ字 */
@@ -2672,25 +2672,15 @@ export interface MaskLinesOptions {
   path: string;
   /** 高エントロピー文字列も伏せるか (省略時は true) */
   strict?: boolean;
-  /**
-   * VB のソースとして伏せるか。パックでの伏せ方が分かっているとき (tazuna build) に指定する。
-   * 省略時は拡張子から、パックが取り得る伏せ方をすべて使う (.vb は VB / 汎用テキストの両方)
-   */
-  vbSource?: boolean;
 }
 
-/** 抜粋で伏せる範囲 (どの伏せ方でも伏せる範囲を合わせたもの)。対応づけられない伏せ方があれば null */
+/** 抜粋で伏せる範囲 (パックが取り得るどの伏せ方でも伏せる範囲を合わせたもの)。対応づけられない伏せ方があれば null */
 function displaySpans(text: string, options: MaskLinesOptions): MaskSpan[] | null {
   const all: MaskSpan[] = [];
   // 厳格モードの結果は厳格でない結果を含むとは限らない(トークンの形式の判定の順番など)ため、
   // strict のときは両方の範囲を伏せる
   const stricts = (options.strict ?? true) ? [true, false] : [false];
-  const vbSource = options.vbSource;
-  const modes =
-    vbSource === undefined
-      ? maskModes(options.path, stricts)
-      : stricts.map((strict) => ({ vbSource, strict, path: options.path }));
-  for (const mode of modes) {
+  for (const mode of maskModes(options.path, stricts)) {
     const spans = maskedSpans(text, mode);
     if (spans === null) return null;
     // 伏せた範囲が多いファイル (大きな埋め込み画像など) で引数の上限を超えないよう 1 つずつ足す
@@ -2713,31 +2703,13 @@ export function maskLinesForDisplay(lines: string[], options: MaskLinesOptions):
   return linesFromSpans(lines, text, spans).map((l) => l.text);
 }
 
-/**
- * 抜粋 (maskLinesForDisplay) で伏せる元の値 (行ごとに分け、前後の空白を除き、重複なし)。抜粋の外の
- * 文面 (ビルドエラーの本文など) に同じ値が出たときに伏せるため。対応づけられない伏せ方があれば null
- */
-export function maskedValuesForDisplay(lines: string[], options: MaskLinesOptions): string[] | null {
-  const text = lines.join("\n");
-  const spans = displaySpans(text, options);
-  if (spans === null) return null;
-  const values = new Set<string>();
-  for (const span of spans) {
-    for (const part of text.slice(span.start, span.end).split("\n")) {
-      const value = part.trim();
-      if (value !== "" && value !== MASK) values.add(value);
-    }
-  }
-  return [...values];
-}
-
 // ---------------------------------------------------------------------------
 // 適用側の扱い (伏せ字の行の照合と復元)
 // ---------------------------------------------------------------------------
 
 /**
- * 照合と伏せ字の復元に使う伏せた表示。パックが取り得る伏せ方ごとと、失敗レポート・
- * ビルドエラーの抜粋 (maskLinesForDisplay) と同じ合わせ方のもの (抜粋から写した SEARCH 用) を作る。
+ * 照合と伏せ字の復元に使う伏せた表示。パックが取り得る伏せ方ごとと、失敗レポート
+ * の抜粋 (maskLinesForDisplay) と同じ合わせ方のもの (抜粋から写した SEARCH 用) を作る。
  * 同じ表示になるものは 1 つにまとめ、対応づけられない伏せ方は含めない
  */
 export function maskedViews(lines: string[], path: string): MaskedLine[][] {

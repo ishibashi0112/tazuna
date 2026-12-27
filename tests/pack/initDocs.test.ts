@@ -43,21 +43,20 @@ function rel(fs: FakeFs, kind: "files" | "dirs"): string[] {
 }
 
 suite("initDocs", () => {
-  test("何もない状態: config を作り、docs/design と docs/spec と README を作る", () => {
+  test("何もない状態: config を作り、docs/spec と README を作る(作業メモ・決まりは AI が書く)", () => {
     const fs = fakeFs();
     const result = initDocs(ROOT, fs.deps);
     assert.deepStrictEqual(result.errors, []);
     assert.deepStrictEqual(result.kept, []);
     assert.deepStrictEqual(result.created, [
       "tazuna.config.json",
-      "docs/design/",
       "docs/spec/",
       "docs/README.md",
     ]);
-    assert.deepStrictEqual(rel(fs, "dirs"), ["docs/design", "docs/spec"]);
+    assert.deepStrictEqual(rel(fs, "dirs"), ["docs/spec"]);
     assert.deepStrictEqual(
       JSON.parse(fs.files.get(path.join(ROOT, "tazuna.config.json"))!),
-      { docs: { design: "docs/design", spec: "docs/spec", handoff: "docs/HANDOFF.md" } },
+      { docs: { spec: "docs/spec", memo: "docs/MEMO.md" } },
     );
     assert.strictEqual(fs.files.get(path.join(ROOT, "docs", "README.md")), DOCS_README);
   });
@@ -71,7 +70,7 @@ suite("initDocs", () => {
     assert.strictEqual(result.created[0], "slnmix.config.json (docs 設定を追記)");
     const parsed = JSON.parse(fs.files.get(path.join(ROOT, "slnmix.config.json"))!) as Record<string, unknown>;
     assert.deepStrictEqual(parsed["extraRoots"], [{ path: "apps/web", kind: "web" }]);
-    assert.deepStrictEqual(parsed["docs"], { design: "docs/design", spec: "docs/spec", handoff: "docs/HANDOFF.md" });
+    assert.deepStrictEqual(parsed["docs"], { spec: "docs/spec", memo: "docs/MEMO.md" });
   });
 
   test("2 回目は何も変えない(冪等)", () => {
@@ -82,19 +81,18 @@ suite("initDocs", () => {
     assert.deepStrictEqual(result.created, []);
     assert.deepStrictEqual(result.kept, [
       "tazuna.config.json (docs 設定済み)",
-      "docs/design/",
       "docs/spec/",
       "docs/README.md",
     ]);
     assert.deepStrictEqual([...fs.files.entries()], [...before.entries()]);
   });
 
-  test("docs 設定が独自の配置なら、その配置でディレクトリを作る", () => {
+  test("docs 設定が独自の配置(前の版の design / handoff つきも)なら、その配置でディレクトリを作る", () => {
     const fs = fakeFs({
       "slnmix.config.json": '{ "docs": { "design": "doc/design", "spec": "doc/spec", "handoff": "doc/H.md" } }',
     });
     const result = initDocs(ROOT, fs.deps);
-    assert.deepStrictEqual(result.created, ["doc/design/", "doc/spec/", "doc/README.md"]);
+    assert.deepStrictEqual(result.created, ["doc/spec/", "doc/README.md"]);
   });
 
   test("壊れた config は上書きせずエラーで止まる(ディレクトリも作らない)", () => {

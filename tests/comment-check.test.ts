@@ -1,20 +1,16 @@
 /**
- * コードのコメントの検査 (v0.37.0。変更の経緯・コメントアウトしたコード・Designer の手書き)、ID のコメント
- * (docs check)、verify の足したコメントの数。0.43.0 で厳しさ「厳格」を無くし、当てた後に知らせるだけにした
+ * コードのコメントの検査 (v0.37.0。変更の経緯・コメントアウトしたコード・Designer の手書き) と、ID のコメント
+ * (文書の検査)。当てた後に知らせ、残ったものは次のパックで AI に伝える (tests/follow-up.test.ts)
  */
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
-import { docsCommand } from "../src/commands/docs.ts";
 import {
   addedLineIndexes,
   checkComments,
   commentedCodeReason,
-  commentStats,
-  describeCommentStats,
   findCommentIdRefs,
   historyReason,
   isIdOnlyComment,
@@ -23,8 +19,6 @@ import {
   type CommentLanguage,
 } from "../src/core/comment-check.ts";
 import { checkDocs } from "../src/core/docs-check.ts";
-import { buildReportMarkdown, RECORD_FORMAT, type VerifyRecord } from "../src/core/verify-report.ts";
-import { validateRecord } from "../src/infra/verify.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
 
@@ -226,15 +220,6 @@ describe("足した・変えた行だけを見る (checkComments)", () => {
       ["designer", 7],
     ]);
   });
-
-  it("足したコメントの数 (verify の報告)", () => {
-    const stats = commentStats([
-      { path: "a.ts", before: ["x();"], after: ["x();", "// 理由", "y(); // 2024/01/05 修正", "// z();", "z2();", "w();"] },
-      { path: "a.md", before: null, after: ["# 見出し"] },
-    ]);
-    expect(stats).toEqual({ lines: 5, comments: 3, history: 1, commentedCode: 1 });
-    expect(describeCommentStats(stats)).toBe("足した行 5 のうちコメント 3 行 (60.0%)・変更の経緯 1・コメントアウトしたコード 1");
-  });
 });
 
 describe("業務ルールのコメントは ID だけ (手順文 v22)", () => {
@@ -264,7 +249,7 @@ describe("業務ルールのコメントは ID だけ (手順文 v22)", () => {
   });
 });
 
-describe("ID のコメント (findCommentIdRefs と docs check)", () => {
+describe("ID のコメント (findCommentIdRefs と文書の検査)", () => {
   it("コメントの中の R-n / S-n だけ。ID だけのコメントと「R-3: 」で始まる書き方を見分ける", () => {
     const refs = findCommentIdRefs("a.vb", ['s = "R-1"', "x = 1 ' R-3: 締めた月は直せない", "' S-2 の画面から呼ぶ (R-10.5 は版数)", "x = 2 ' R-4", "' R-5・R-6"]);
     expect(refs.map((r) => [r.id, r.line, r.leading])).toEqual([
@@ -306,45 +291,15 @@ describe("ID のコメント (findCommentIdRefs と docs check)", () => {
     expect(result.issues).toEqual([]);
   });
 
-  it("設計書の廃止も見る", () => {
-    const design = doc("| ID | ルール |", "|---|---|", "| R-1 | 廃止 (締めた月) |", "| R-2 | 上限 |");
+  it("作業メモの廃止も見る", () => {
+    const memo = doc("| ID | ルール |", "|---|---|", "| R-1 | 廃止 (締めた月) |", "| R-2 | 上限 |");
     const comments = findCommentIdRefs("src/a.ts", ["// R-1: 締めた月"]);
-    const result = checkDocs({ docs: [{ kind: "design", path: "docs/design/a.md", content: design }], templates: {}, refs: [], exists: () => true, comments });
+    const result = checkDocs({ docs: [{ kind: "memo", path: "docs/MEMO.md", content: memo }], templates: {}, refs: [], exists: () => true, comments });
     expect(result.issues.filter((i) => i.code === "comment-retired").map((i) => i.message)).toEqual([
-      expect.stringContaining("(docs/design/a.md)"),
+      expect.stringContaining("(docs/MEMO.md)"),
     ]);
   });
 });
-
-describe("verify の記録の足したコメント", () => {
-  const record = (comments: unknown): Record<string, unknown> => ({
-    format: RECORD_FORMAT,
-    id: "r1",
-    startedAt: "2026-11-29T00:00:00.000Z",
-    finishedAt: "2026-11-29T00:00:01.000Z",
-    tool: "tazuna 0.37.0",
-    git: null,
-    history: null,
-    files: [],
-    lines: null,
-    changedDuringRun: [],
-    definitions: [],
-    steps: [],
-    outcome: "passed",
-    review: null,
-    ...(comments === undefined ? {} : { comments }),
-  });
-  it("レポートの変更の行の下に出す。形の違う記録は外す", () => {
-    const stats = { lines: 40, comments: 4, history: 0, commentedCode: 0 };
-    expect(buildReportMarkdown(record(stats) as unknown as VerifyRecord)).toContain("コメント: 足した行 40 のうちコメント 4 行 (10.0%)");
-    expect(buildReportMarkdown(record(undefined) as unknown as VerifyRecord)).not.toContain("コメント:");
-    expect(validateRecord(record(stats), "r1")?.comments).toEqual(stats);
-    expect(validateRecord(record({ lines: "x" }), "r1")).not.toBeNull();
-    expect(validateRecord(record({ lines: "x" }), "r1")?.comments).toBeUndefined();
-  });
-});
-
-const hasGit = spawnSync("git", ["--version"]).status === 0;
 
 describe("当てるときの検査", () => {
   let output: string[];
@@ -416,7 +371,7 @@ describe("当てるときの検査", () => {
     const file = changes(["### FILE: src/order.ts (replace)", "<<<<<<< SEARCH", "  return q;", "=======", "  // R-9", "  return q + 500;", ">>>>>>> REPLACE", ""]);
     expect(await applyCommand([file, "--root", root, "--yes"])).toBe(0);
     const shown = output.join("");
-    expect(shown).toContain("コメントが指す R-9 は、設計書にも仕様書にもありません");
+    expect(shown).toContain("コメントが指す R-9 は、仕様書にも作業メモにもありません");
     expect(shown).not.toContain("業務ルールの中身");
   });
 
@@ -434,25 +389,18 @@ describe("当てるときの検査", () => {
     expect(output.join("")).not.toContain("業務ルールの中身");
   });
 
-  it.skipIf(!hasGit)("docs check: 廃止の ID を指すコメントを挙げる (git の一覧のコード。テストのファイルは見ない)", async () => {
+  it("書いたコードのコメントが廃止の ID を指していれば知らせる (テストのファイルは見ない)", async () => {
     const spec = doc("# 受注 仕様書", "", "| ID | ルール | 根拠 |", "|---|---|---|", "| R-1 | 廃止 (送料は 1 件ごと) | 設計書 |", "");
-    const root = project({ docs: true }, {
-      "docs/spec/受注.md": spec,
-      "src/ship.ts": "// R-1: 送料は 1 件ごと\nexport const a = 1;\n",
-      "tests/ship.test.ts": "// R-1: 送料\n",
-    });
-    expect(spawnSync("git", ["init", "-q", "."], { cwd: root }).status).toBe(0);
-    output = [];
-    process.chdir(root);
-    try {
-      await docsCommand(["check", "--root", root]);
-    } finally {
-      process.chdir(tmpdir());
-    }
-    const shown = output.join("");
-    expect(shown).toContain("src/ship.ts");
-    expect(shown).toContain("コメントが指す R-1 は廃止です");
-    expect(shown).not.toContain("tests/ship.test.ts");
+    const root = project({ docs: true }, { "docs/spec/受注.md": spec });
+    const file = changes(
+      ["### FILE: src/ship.ts (create)", "<<<<<<< CONTENT", "// R-1", "export const a = 1;", ">>>>>>> END", ""],
+      ["### FILE: tests/ship.test.ts (create)", "<<<<<<< CONTENT", "// R-1", ">>>>>>> END", ""],
+    );
+    expect(await applyCommand([file, "--root", root, "--yes"])).toBe(0);
+    const checked = output.join("");
+    const notes = checked.slice(checked.indexOf("文書の検査"));
+    expect(notes).toContain("src/ship.ts");
+    expect(notes).toContain("コメントが指す R-1 は廃止です");
+    expect(notes).not.toContain("tests/ship.test.ts");
   });
 });
-

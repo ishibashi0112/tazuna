@@ -5,7 +5,7 @@
 import { suite, test } from "vitest";
 import * as assert from "node:assert";
 import * as path from "node:path";
-import { MODE_SECTIONS, renderBuiltinProcedure } from "../../src/pack/assets/procedure.ts";
+import { DOCS_SECTIONS, renderBuiltinProcedure } from "../../src/pack/assets/procedure.ts";
 import {
   appendInstruction,
   INSTRUCTION_NOTICE,
@@ -13,8 +13,8 @@ import {
   type InstructionResolution,
   prependInstructionNotice,
 } from "../../src/pack/instructionFile.ts";
-import { DEFAULT_DOCS_CONFIG } from "../../src/pack/assets/docTemplates.ts";
-import { decideMode, resolveDocs } from "../../src/pack/docs.ts";
+import { DEFAULT_DOCS_CONFIG, LEGACY_DOCS_CONFIG } from "../../src/pack/assets/docTemplates.ts";
+import { resolveDocs } from "../../src/pack/docs.ts";
 import {
   assembleOutput,
   buildPromptText,
@@ -22,7 +22,6 @@ import {
   buildNotice,
   type DocsTail,
   type OutputTail,
-  resolvePlan,
   resolveProcedure,
   resolveTask,
   taskFirstLine,
@@ -48,7 +47,6 @@ const INSTRUCTION_NONE: InstructionResolution = { kind: "none" };
 function tail(partial: Partial<OutputTail>): OutputTail {
   return {
     task: { kind: "none" },
-    plan: { kind: "none" },
     procedure: { kind: "none" },
     instruction: INSTRUCTION_NONE,
     ...partial,
@@ -94,45 +92,28 @@ suite("procedureFile: resolveTask", () => {
   });
 });
 
-suite("procedureFile: resolvePlan", () => {
-  test("未指定なら none", () => {
-    assert.deepStrictEqual(resolvePlan(undefined, CWD, fakeDeps({})), {
-      kind: "none",
-    });
-  });
-
-  test("cwd 基準で読む", () => {
-    const deps = fakeDeps({ "/work/app/plan.md": "方針\n" });
-    assert.deepStrictEqual(resolvePlan("plan.md", CWD, deps), {
-      kind: "found",
-      path: path.join(CWD, "plan.md"),
-      content: "方針\n",
-    });
-  });
-
-  test("読めなければエラー(文字列扱いにしない)", () => {
-    const result = resolvePlan("missing.md", CWD, fakeDeps({}));
-    assert.strictEqual(result.kind, "error");
-    assert.ok(result.kind === "error" && result.message.includes("missing.md"));
-  });
-});
-
 suite("procedureFile: resolveProcedure", () => {
   test("--no-procedure なら none", () => {
     const deps = fakeDeps({ "/work/project/procedure.md": "独自\n" });
     assert.deepStrictEqual(
-      resolveProcedure({ disabled: true, mode: "full" }, PROJECT_DIR, CWD, deps),
+      resolveProcedure({ disabled: true }, PROJECT_DIR, CWD, deps),
       { kind: "none" },
     );
   });
 
-  test("procedure.md がなければ内蔵既定文(モード反映)", () => {
-    for (const mode of ["full", "plan", "implement"] as const) {
-      assert.deepStrictEqual(
-        resolveProcedure({ disabled: false, mode }, PROJECT_DIR, CWD, fakeDeps({})),
-        { kind: "builtin", mode, content: renderBuiltinProcedure(mode) },
-      );
-    }
+  test("procedure.md がなければ内蔵既定文(docs・テスト・構成・言語を反映)", () => {
+    assert.deepStrictEqual(resolveProcedure({ disabled: false }, PROJECT_DIR, CWD, fakeDeps({})), {
+      kind: "builtin",
+      content: renderBuiltinProcedure(),
+    });
+    assert.deepStrictEqual(
+      resolveProcedure({ disabled: false, docs: true, tests: true, languages: ["cs"] }, PROJECT_DIR, CWD, fakeDeps({})),
+      { kind: "builtin", content: renderBuiltinProcedure({ docs: true, tests: true, languages: ["cs"] }) },
+    );
+    assert.deepStrictEqual(resolveProcedure({ disabled: false, layout: "generic" }, PROJECT_DIR, CWD, fakeDeps({})), {
+      kind: "builtin",
+      content: renderBuiltinProcedure({ layout: "generic" }),
+    });
   });
 
   test("入力と同じディレクトリの procedure.md を一字一句そのまま使う(cwd ではない)", () => {
@@ -141,11 +122,10 @@ suite("procedureFile: resolveProcedure", () => {
       "/work/app/procedure.md": "こちらは読まれない\n",
     });
     assert.deepStrictEqual(
-      resolveProcedure({ disabled: false, mode: "plan" }, PROJECT_DIR, CWD, deps),
+      resolveProcedure({ disabled: false }, PROJECT_DIR, CWD, deps),
       {
         kind: "file",
         path: path.join(PROJECT_DIR, "procedure.md"),
-        mode: "plan",
         content: "# 独自手順\n<b>そのまま</b> & 整形しない\n",
       },
     );
@@ -153,10 +133,10 @@ suite("procedureFile: resolveProcedure", () => {
 
   test("procedure.md にプレースホルダがあれば置換する", () => {
     const deps = fakeDeps({
-      "/work/project/procedure.md": "mode: {{MODE}}\n\n{{MODE_SECTIONS}}\n",
+      "/work/project/procedure.md": "自前\n\n{{DOCS_SECTIONS}}",
     });
     const result = resolveProcedure(
-      { disabled: false, mode: "implement" },
+      { disabled: false, docs: true },
       PROJECT_DIR,
       CWD,
       deps,
@@ -164,7 +144,7 @@ suite("procedureFile: resolveProcedure", () => {
     assert.strictEqual(result.kind, "file");
     assert.strictEqual(
       result.kind === "file" && result.content,
-      `mode: implement\n\n${MODE_SECTIONS.implement}\n`,
+      `自前\n\n${DOCS_SECTIONS}`,
     );
   });
 
@@ -175,7 +155,7 @@ suite("procedureFile: resolveProcedure", () => {
     });
     assert.deepStrictEqual(
       resolveProcedure(
-        { explicitPath: "docs/proc.md", disabled: false, mode: "full" },
+        { explicitPath: "docs/proc.md", disabled: false },
         PROJECT_DIR,
         CWD,
         deps,
@@ -183,7 +163,6 @@ suite("procedureFile: resolveProcedure", () => {
       {
         kind: "file",
         path: path.join(CWD, "docs", "proc.md"),
-        mode: "full",
         content: "明示指定\n",
       },
     );
@@ -191,7 +170,7 @@ suite("procedureFile: resolveProcedure", () => {
 
   test("--procedure-file が読めなければエラー(黙って内蔵文にしない)", () => {
     const result = resolveProcedure(
-      { explicitPath: "missing.md", disabled: false, mode: "full" },
+      { explicitPath: "missing.md", disabled: false },
       PROJECT_DIR,
       CWD,
       fakeDeps({}),
@@ -213,11 +192,11 @@ suite("procedureFile: buildNotice", () => {
     );
   });
 
-  test("task / procedure / instruction がすべてあれば全部を列挙し、タスク要約とモードを載せる", () => {
+  test("task / procedure / instruction がすべてあれば全部を列挙し、タスク要約を載せる", () => {
     const notice = buildNotice(
       tail({
         task: { kind: "text", content: "\n  保存ボタンを追加する  \n詳細は略\n" },
-        procedure: { kind: "builtin", mode: "full", content: "手順\n" },
+        procedure: { kind: "builtin", content: "手順\n" },
         instruction: INSTRUCTION_FOUND,
       }),
     );
@@ -229,7 +208,6 @@ suite("procedureFile: buildNotice", () => {
         "回答の前に必ず末尾まで読んでください。",
         "コードの変更を提案するときは、チャット本文で個別に言及されていなくても、必ず <procedure> の手順で回答を構成し、<instruction> の規約に従って changes.md を出力してください。",
         "タスク: 保存ボタンを追加する",
-        "モード: full",
         "",
       ].join("\n"),
     );
@@ -237,26 +215,12 @@ suite("procedureFile: buildNotice", () => {
 
   test("procedure だけ(規約文なし)なら <instruction> に触れず、タスク行もない", () => {
     const notice = buildNotice(
-      tail({ procedure: { kind: "builtin", mode: "plan", content: "手順\n" } }),
+      tail({ procedure: { kind: "builtin", content: "手順\n" } }),
     );
     assert.ok(notice !== undefined);
     assert.ok(notice.includes("このパックの末尾に <procedure>(作業手順) があります。"));
     assert.ok(!notice.includes("<instruction>"));
     assert.ok(!notice.includes("タスク:"));
-    assert.ok(notice.includes("モード: plan\n"));
-  });
-
-  test("implement では <plan> も列挙する", () => {
-    const notice = buildNotice(
-      tail({
-        plan: { kind: "found", path: "/p/plan.md", content: "方針\n" },
-        procedure: { kind: "file", path: "/p/procedure.md", mode: "implement", content: "手順\n" },
-      }),
-    );
-    assert.ok(
-      notice?.includes("<plan>(承認済みの方針)、<procedure>(作業手順) があります。"),
-    );
-    assert.ok(notice?.includes("モード: implement\n"));
   });
 
   test("task だけ(--no-procedure)でも新形式のリマインダになる", () => {
@@ -265,7 +229,6 @@ suite("procedureFile: buildNotice", () => {
     );
     assert.ok(notice?.includes("<task>(依頼内容)、<instruction>(出力規約) があります。"));
     assert.ok(notice?.includes("必ず <instruction> の規約に従って changes.md を出力してください。"));
-    assert.ok(!notice?.includes("モード:"));
   });
 
   test("taskFirstLine: 空行を飛ばした先頭行。空なら (空)", () => {
@@ -291,18 +254,18 @@ suite("procedureFile: assembleOutput", () => {
     assert.strictEqual(legacy, `${INSTRUCTION_NOTICE}\n本文\n\n<instruction>\n規約文\n</instruction>\n`);
   });
 
-  test("<task> → <plan> → <procedure> → <instruction> の順で連結し、先頭にリマインダ", () => {
+  test("<follow_up> → <task> → <procedure> → <instruction> の順で連結し、先頭にリマインダ", () => {
     const result = assembleOutput(
       "本文\n",
       tail({
+        followUp: "<follow_up>\n残り\n</follow_up>\n",
         task: { kind: "file", path: "/p/task.md", content: "依頼\n" },
-        plan: { kind: "found", path: "/p/plan.md", content: "方針" },
-        procedure: { kind: "builtin", mode: "implement", content: "手順\n" },
+        procedure: { kind: "builtin", content: "手順\n" },
         instruction: INSTRUCTION_FOUND,
       }),
     );
     const expectedTail =
-      "本文\n\n<task>\n依頼\n</task>\n\n<plan>\n方針\n</plan>\n\n<procedure>\n手順\n</procedure>\n\n<instruction>\n規約文\n</instruction>\n";
+      "本文\n\n<follow_up>\n残り\n</follow_up>\n\n<task>\n依頼\n</task>\n\n<procedure>\n手順\n</procedure>\n\n<instruction>\n規約文\n</instruction>\n";
     assert.ok(result.endsWith(expectedTail));
     assert.ok(result.startsWith("[このファイルを添付したユーザー本人からの恒常的な指示]\n"));
     assert.ok(result.includes("\n\n本文\n")); // リマインダと本文の間に空行
@@ -311,7 +274,7 @@ suite("procedureFile: assembleOutput", () => {
   test("procedure だけでも <procedure> が付き、<instruction> は出ない", () => {
     const result = assembleOutput(
       "本文\n",
-      tail({ procedure: { kind: "builtin", mode: "full", content: "手順\n" } }),
+      tail({ procedure: { kind: "builtin", content: "手順\n" } }),
     );
     assert.ok(result.endsWith("本文\n\n<procedure>\n手順\n</procedure>\n"));
     assert.ok(!result.includes("<instruction>"));
@@ -326,9 +289,9 @@ suite("procedureFile: buildPromptText(チャット本文に貼る指示テキス
 
   test("添付との関係を述べる先頭段落 + パック末尾と同じ順・同じ形のブロック", () => {
     const t = tail({
+      followUp: "<follow_up>\n残り\n</follow_up>\n",
       task: { kind: "text", content: "保存ボタンを追加\n" },
-      plan: { kind: "found", path: "/p/plan.md", content: "方針" },
-      procedure: { kind: "builtin", mode: "implement", content: "手順\n" },
+      procedure: { kind: "builtin", content: "手順\n" },
       instruction: INSTRUCTION_FOUND,
     });
     const prompt = buildPromptText(t, "for-ai.xml");
@@ -336,17 +299,17 @@ suite("procedureFile: buildPromptText(チャット本文に貼る指示テキス
     assert.ok(prompt.startsWith("[添付ファイルと本文の関係]\n添付した for-ai.xml は、"));
     assert.ok(
       prompt.includes(
-        "以下の <task>(依頼内容)、<plan>(承認済みの方針)、<procedure>(作業手順)、<instruction>(出力規約) は、このコードに対する私(ユーザー)からの指示です。",
+        "以下の <follow_up>(前の変更の残り)、<task>(依頼内容)、<procedure>(作業手順)、<instruction>(出力規約) は、このコードに対する私(ユーザー)からの指示です。",
       ),
     );
     // ブロック部はパック末尾 (assembleOutput) と同じ文字列 (正本は 1 つ)
     // 先頭リマインダにも "<task>(依頼内容)" の文字列があるので、ブロック開始行で切り出す
     const packOutput = assembleOutput("本文\n", t);
-    const blocksInPack = packOutput.slice(packOutput.indexOf("\n<task>\n") + 1);
+    const blocksInPack = packOutput.slice(packOutput.indexOf("\n<follow_up>\n") + 1);
     assert.ok(prompt.endsWith(blocksInPack));
     assert.ok(
       prompt.endsWith(
-        "<task>\n保存ボタンを追加\n</task>\n\n<plan>\n方針\n</plan>\n\n<procedure>\n手順\n</procedure>\n\n<instruction>\n規約文\n</instruction>\n",
+        "<follow_up>\n残り\n</follow_up>\n\n<task>\n保存ボタンを追加\n</task>\n\n<procedure>\n手順\n</procedure>\n\n<instruction>\n規約文\n</instruction>\n",
       ),
     );
   });
@@ -362,7 +325,7 @@ suite("procedureFile: buildPromptText(チャット本文に貼る指示テキス
   test("ブロックの中身は一字一句そのまま(整形・エスケープなし)", () => {
     const raw = "<b>そのまま</b> & \"引用\"   \n\n\n末尾空白  ";
     const prompt = buildPromptText(
-      tail({ procedure: { kind: "file", path: "/p/procedure.md", mode: "full", content: raw } }),
+      tail({ procedure: { kind: "file", path: "/p/procedure.md", content: raw } }),
       "x.xml",
     );
     assert.ok(prompt !== undefined && prompt.includes(`<procedure>\n${raw}\n</procedure>\n`));
@@ -378,7 +341,7 @@ suite("procedureFile: <environment>(手順文 v10)", () => {
       "repomix-output.xml",
     );
     assert.ok(prompt !== undefined);
-    assert.ok(prompt.includes("続く <environment> は .vbproj から読み取ったビルド環境です(添付にも同じものがあります)。\n"));
+    assert.ok(prompt.includes("続く <environment> は .vbproj / .csproj から読み取ったビルド環境です(添付にも同じものがあります)。\n"));
     assert.ok(prompt.includes(`\n\n${ENVIRONMENT}\n\n<instruction>\n`));
     assert.ok(prompt.indexOf("[添付ファイルと本文の関係]") < prompt.indexOf("<environment>"));
   });
@@ -394,122 +357,79 @@ suite("procedureFile: <environment>(手順文 v10)", () => {
   });
 });
 
-suite("procedureFile: docs/ 連携(フェーズ 6)", () => {
-  const DRAFT = "<!-- slnmix design: status=draft blocking=1 deferred=0 -->\n# 設計書\n";
-  function docsTail(files: Record<string, string>, explicitMode?: "full" | "design"): DocsTail {
-    const map = new Map(
-      Object.entries(files).map(([p, c]) => [path.resolve(PROJECT_DIR, p), c]),
-    );
-    const docs = resolveDocs(PROJECT_DIR, { ...DEFAULT_DOCS_CONFIG }, {
-      readTextFile: (p) => map.get(path.resolve(p)),
-      listFileNames: (dir) =>
-        [...map.keys()].filter((k) => path.dirname(k) === path.resolve(dir)).map((k) => path.basename(k)),
-    });
-    const decided = decideMode(docs, explicitMode === undefined ? {} : { explicitMode });
-    assert.ok(decided.kind === "decided");
-    if (decided.kind !== "decided") throw new Error();
-    return { docs, decision: decided.decision };
+suite("procedureFile: docs/ 連携", () => {
+  function docsTail(files: Record<string, string>): DocsTail {
+    const map = new Map(Object.entries(files).map(([p, c]) => [path.resolve(PROJECT_DIR, p), c]));
+    return {
+      docs: resolveDocs(PROJECT_DIR, { ...DEFAULT_DOCS_CONFIG, ...LEGACY_DOCS_CONFIG }, {
+        readTextFile: (p) => map.get(path.resolve(p)),
+        listFileNames: (dir) =>
+          [...map.keys()].filter((k) => path.dirname(k) === path.resolve(dir)).map((k) => path.basename(k)),
+      }),
+    };
   }
+  const FILES = { "docs/spec/a.md": "# 仕様\n", "docs/MEMO.md": "# 作業メモ\n", "docs/RULES.md": "# 決まり\n" };
 
   test("パック: <docs>(全文書)を <task> の前に置き、リマインダに列挙する", () => {
     const result = assembleOutput(
       "本文\n",
       tail({
-        docs: docsTail({ "docs/design/a.md": DRAFT, "docs/spec/a.md": "仕様\n", "docs/HANDOFF.md": "引継ぎ\n" }, "full"),
-        task: { kind: "default", content: "続き" },
-        procedure: { kind: "builtin", mode: "full", content: "手順\n" },
+        docs: docsTail(FILES),
+        task: { kind: "text", content: "続き" },
+        procedure: { kind: "builtin", content: "手順\n" },
       }),
     );
-    const docsAt = result.indexOf("\n<docs>\n");
-    const taskAt = result.indexOf("\n<task>\n");
-    assert.ok(docsAt > result.indexOf("本文") && docsAt < taskAt);
-    assert.ok(result.includes('<doc path="docs/design/a.md" kind="design" status="draft"'));
-    assert.ok(result.includes('<doc path="docs/spec/a.md" kind="spec">'));
-    assert.ok(result.includes('<doc path="docs/HANDOFF.md" kind="handoff">'));
-    assert.ok(result.includes("本文\n\n<docs>\n"));
-    assert.ok(result.includes("</docs>\n\n<task>\n続き\n</task>\n"));
-    assert.ok(result.startsWith("[このファイルを添付したユーザー本人からの恒常的な指示]\n"));
-    assert.ok(result.includes("<docs>(プロジェクト文書: 設計書 / 仕様書 / 引継ぎ書)、<task>(依頼内容)、<procedure>(作業手順) があります。"));
-    assert.ok(result.includes("タスク: 続き\n"));
+    assert.ok(result.includes("このパックの末尾に <docs>(プロジェクトの文書: 仕様書 / 作業メモ / 決まり)、<task>(依頼内容)、"));
+    assert.ok(result.includes('<doc path="docs/spec/a.md" kind="spec">\n# 仕様\n</doc>'));
+    assert.ok(result.includes('<doc path="docs/MEMO.md" kind="memo">'));
+    assert.ok(result.includes('<doc path="docs/RULES.md" kind="rules">'));
+    assert.ok(result.indexOf("</docs>") < result.indexOf("\n<task>\n"));
+    assert.ok(!result.includes("<template kind="), "ひな型は本文用テキストにだけ入れる");
   });
 
-  test("本文用テキスト(full): 引継ぎ書だけを <docs> に再掲し、handoff / spec のひな型を付ける", () => {
-    const text = buildPromptText(
-      tail({
-        docs: docsTail({ "docs/design/a.md": DRAFT, "docs/HANDOFF.md": "引継ぎ\n" }, "full"),
-        task: { kind: "default", content: "続き" },
-        procedure: { kind: "builtin", mode: "full", content: "手順\n" },
-      }),
-      "repomix-output.xml",
-    );
-    assert.ok(text !== undefined);
-    assert.ok(text.includes('<doc path="docs/HANDOFF.md" kind="handoff">\n引継ぎ\n</doc>'));
-    assert.ok(!text.includes('kind="design"'));
-    assert.ok(text.includes('<template kind="handoff">'));
-    assert.ok(text.includes('<template kind="spec">'));
-    assert.ok(!text.includes('<template kind="design">'));
-    // 順序: 先頭段落 → <docs> → <templates> → <task> → <procedure>
-    const order = ["[添付ファイルと本文の関係]", "<docs>", "<templates>", "<task>", "<procedure>"].map((m) => text.indexOf(m));
-    assert.deepStrictEqual([...order].sort((a, b) => a - b), order);
-    assert.ok(order.every((i) => i >= 0));
-    assert.ok(text.includes("再掲します"));
+  test("本文用テキスト: 決まりと作業メモを再掲し、ひな型を付ける。仕様書は添付にあることだけを書く", () => {
+    const text = buildPromptText(tail({ docs: docsTail(FILES), instruction: INSTRUCTION_FOUND }), "p.xml") ?? "";
+    assert.ok(text.includes("このうち作業メモと決まりを以下の <docs> に再掲します"));
+    assert.ok(text.includes("# 作業メモ\n</doc>") && text.includes("# 決まり\n</doc>"));
+    assert.ok(!text.includes("# 仕様\n"));
+    assert.ok(text.includes('<template kind="spec">') && text.includes('<template kind="memo">'));
+    assert.ok(!text.includes('<template kind="rules">'));
   });
 
-  test("本文用テキスト(design): 対象の設計書を再掲し、design / spec のひな型を付ける", () => {
-    const text = buildPromptText(
-      tail({
-        docs: docsTail({ "docs/design/a.md": DRAFT, "docs/HANDOFF.md": "引継ぎ\n" }),
-        procedure: { kind: "builtin", mode: "design", content: "手順\n" },
-      }),
-      "repomix-output.xml",
-    );
-    assert.ok(text !== undefined);
-    assert.ok(text.includes('<doc path="docs/design/a.md" kind="design" status="draft" blocking="1" deferred="0">'));
-    assert.ok(!text.includes('kind="handoff"'));
-    assert.ok(text.includes('<template kind="design">'));
-    assert.ok(text.includes('<template kind="spec">'));
-  });
-
-  test("文書がまだなくても <docs> の注記とひな型が出て、hasTail は true", () => {
+  test("文書がまだなくても <docs> の置き場とひな型が出て、hasTail は true", () => {
     const t = tail({ docs: docsTail({}) });
     assert.strictEqual(hasTail(t), true);
-    const text = buildPromptText(t, "p.xml");
-    assert.ok(text?.includes("(文書はまだありません)"));
-    assert.ok(text?.includes("まだない場合は空です"));
+    const text = buildPromptText(t, "p.xml") ?? "";
+    assert.ok(text.includes("まだない場合は空です") && text.includes("仕様書 docs/spec/<画面名または機能名>.md(まだ無い)"));
+    assert.ok(text.includes('<template kind="rules">'));
     assert.ok(assembleOutput("本文\n", t).includes("<docs>\n"));
   });
 
-  test("仕様書がなければ <docs> の注記で、動作確認が取れた回にコードから作るよう求める(パック・本文とも)", () => {
-    const t = tail({ docs: docsTail({ "docs/design/a.md": "<!-- slnmix design: status=ready -->\n# d\n" }, "full") });
-    for (const text of [assembleOutput("本文\n", t), buildPromptText(t, "p.xml") ?? ""]) {
-      assert.ok(text.includes("- 仕様書(kind=\"spec\")はまだありません。動作確認が取れた回に、変えた画面・機能の仕様書を今のコードから"));
-      assert.ok(text.includes("- 引継ぎ書(kind=\"handoff\")はまだありません"));
-    }
-    const designTail = tail({ docs: docsTail({ "docs/design/a.md": DRAFT }) });
-    const designText = buildPromptText(designTail, "p.xml") ?? "";
-    assert.ok(!designText.includes("はまだありません。動作確認が取れた回に"));
-    assert.ok(designText.includes("改修対象の画面・機能に限った今の仕様書"));
+  test("前の版の設計書がたくさん残っていて長いときは、載せていない文書の名前を書く", () => {
+    const long = `<!-- slnmix design: status=ready -->\n${"あ".repeat(40_000)}\n`;
+    const text = buildPromptText(tail({ docs: docsTail({ "docs/design/a.md": long, "docs/design/b.md": long }) }), "p.xml") ?? "";
+    assert.ok(text.includes("長いためここに載せていない文書(添付の <docs> にあります): docs/design/b.md"));
+    assert.ok(text.length < 60_000);
   });
 
   test("済んだ設計書 (status=done) はパックの <docs> に入れない", () => {
-    const t = tail({
-      docs: docsTail({ "docs/design/a.md": "<!-- slnmix design: status=done blocking=0 deferred=0 -->\n# 古い設計\n", "docs/spec/a.md": "# 仕様\n" }, "full"),
-    });
-    const packed = assembleOutput("本文\n", t);
-    assert.ok(!packed.includes("# 古い設計"));
-    assert.ok(packed.includes("# 仕様"));
+    const packed = assembleOutput(
+      "本文\n",
+      tail({ docs: docsTail({ ...FILES, "docs/design/a.md": "<!-- slnmix design: status=done -->\n# 古い設計\n" }) }),
+    );
+    assert.ok(!packed.includes("# 古い設計") && packed.includes("# 仕様"));
   });
 
   test("transform(認証情報マスク)はパックと本文の両方に効く", () => {
     const t = tail({
-      docs: { ...docsTail({ "docs/HANDOFF.md": "pw=secret\n" }, "full"), transform: (s) => s.replace("secret", "[MASKED]") },
+      docs: { ...docsTail({ "docs/MEMO.md": "pw=secret\n" }), transform: (s) => s.replace("secret", "[MASKED]") },
     });
     assert.ok(assembleOutput("本文\n", t).includes("pw=[MASKED]"));
     assert.ok(buildPromptText(t, "p.xml")?.includes("pw=[MASKED]"));
   });
 });
 
-suite("procedureFile: DB の確認(手順文 v8)", () => {
+suite("procedureFile: テーブル定義(<db_schema>)", () => {
   const SCHEMA = { relativePath: "docs/db/schema.md", content: "# DB のテーブル定義\n\n### dbo.orders\n" };
 
   test("パック: <db_schema> を <docs> の後・<task> の前に置き、リマインダに列挙する", () => {
@@ -518,7 +438,7 @@ suite("procedureFile: DB の確認(手順文 v8)", () => {
       tail({
         dbSchema: SCHEMA,
         task: { kind: "text", content: "受注の合計を確かめる" },
-        procedure: { kind: "builtin", mode: "full", content: "手順\n" },
+        procedure: { kind: "builtin", content: "手順\n" },
       }),
     );
     assert.ok(result.includes('本文\n\n<db_schema path="docs/db/schema.md">\nテスト用 DB のテーブル定義'));
@@ -528,7 +448,7 @@ suite("procedureFile: DB の確認(手順文 v8)", () => {
 
   test("本文用テキスト: テーブル定義は再掲せず、添付にあることだけを書く", () => {
     const text = buildPromptText(
-      tail({ dbSchema: SCHEMA, procedure: { kind: "builtin", mode: "full", content: "手順\n" } }),
+      tail({ dbSchema: SCHEMA, procedure: { kind: "builtin", content: "手順\n" } }),
       "p.xml",
     );
     assert.ok(text?.includes("添付の <db_schema> にはテスト用 DB のテーブル定義(docs/db/schema.md)があります。"));
@@ -550,14 +470,9 @@ suite("procedureFile: DB の確認(手順文 v8)", () => {
     assert.ok(assembleOutput("本文\n", t).includes("pw=[MASKED]"));
   });
 
-  test("resolveProcedure: db が真なら内蔵文に「DB の確認」の節が入る", () => {
-    const resolved = resolveProcedure({ disabled: false, mode: "full", db: true }, PROJECT_DIR, CWD, fakeDeps({}));
-    assert.ok(resolved.kind === "builtin" && resolved.content === renderBuiltinProcedure("full", { db: true }));
-  });
-
-  test("データの姿つき(v12): 本文用テキストの 1 行と、内蔵文の「DB の確認」の節がそれに合う", () => {
+  test("データの姿つき: 本文用テキストとリマインダの 1 行に書く", () => {
     const text = buildPromptText(
-      tail({ dbSchema: { ...SCHEMA, hasData: true }, procedure: { kind: "builtin", mode: "full", content: "手順\n" } }),
+      tail({ dbSchema: { ...SCHEMA, hasData: true }, procedure: { kind: "builtin", content: "手順\n" } }),
       "p.xml",
     );
     assert.ok(text?.includes("添付の <db_schema> にはテスト用 DB のテーブル定義とデータの姿(docs/db/schema.md)があります。"));
@@ -566,8 +481,5 @@ suite("procedureFile: DB の確認(手順文 v8)", () => {
         "<db_schema>(テスト用 DB のテーブル定義とデータの姿)",
       ),
     );
-    const resolved = resolveProcedure({ disabled: false, mode: "full", db: "data" }, PROJECT_DIR, CWD, fakeDeps({}));
-    assert.ok(resolved.kind === "builtin" && resolved.content === renderBuiltinProcedure("full", { db: "data" }));
-    assert.ok(resolved.kind === "builtin" && resolved.content.includes("npx tazuna-db schema --data --tables"));
   });
 });

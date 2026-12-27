@@ -19,7 +19,7 @@
 
 import * as path from "node:path";
 import { TOOL_NAME } from "../brand.ts";
-import { DEFAULT_DOCS_CONFIG } from "./assets/docTemplates.ts";
+import { DEFAULT_DOCS_CONFIG, LEGACY_DOCS_CONFIG } from "./assets/docTemplates.ts";
 import { normalizeGlobPath } from "./globMatcher.ts";
 import type { ParseDiagnostic } from "./types.ts";
 
@@ -78,15 +78,17 @@ export interface ExtraRootConfig {
 }
 
 /**
- * docs/ 連携(フェーズ 6)。設計書・仕様書・引継ぎ書の置き場(ルート相対)。
+ * docs/ 連携。仕様書・作業メモの置き場(ルート相対)。
  * `"docs": true` で既定の配置、オブジェクトで個別指定。なければ連携なし
  */
 export interface DocsConfig {
-  /** 設計書のディレクトリ(直下の *.md をすべて設計書とみなす) */
-  design: string;
   /** 仕様書のディレクトリ(直下の *.md をすべて仕様書とみなす) */
   spec: string;
-  /** 引継ぎ書のファイル(1 ファイル固定) */
+  /** 作業メモのファイル(1 ファイル固定。プロジェクトの決まり RULES.md も同じディレクトリに置く) */
+  memo: string;
+  /** 0.45.0 までの設計書のディレクトリ(直下の *.md を作業メモとして読む。新しくは作らない) */
+  design: string;
+  /** 0.45.0 までの引継ぎ書のファイル(あれば作業メモとして読む。新しくは作らない) */
   handoff: string;
 }
 
@@ -312,7 +314,7 @@ function parseDocsConfig(
     return undefined;
   }
   if (value === true) {
-    return { ...DEFAULT_DOCS_CONFIG };
+    return { ...DEFAULT_DOCS_CONFIG, ...LEGACY_DOCS_CONFIG };
   }
   if (!isRecord(value)) {
     diagnostics.push({
@@ -321,30 +323,37 @@ function parseDocsConfig(
     });
     return undefined;
   }
-  const pick = (key: keyof DocsConfig): string => {
+  const pick = (key: keyof DocsConfig, fallback: string): string => {
     const raw = value[key];
     if (raw === undefined) {
-      return DEFAULT_DOCS_CONFIG[key];
+      return fallback;
     }
     const text = asString(raw);
     if (text === undefined || text.trim() === "") {
       diagnostics.push({
         severity: "warning",
-        message: `${fileName}: docs.${key} は文字列で指定してください(既定 ${DEFAULT_DOCS_CONFIG[key]} を使います)`,
+        message: `${fileName}: docs.${key} は文字列で指定してください(既定 ${fallback} を使います)`,
       });
-      return DEFAULT_DOCS_CONFIG[key];
+      return fallback;
     }
     const normalized = normalizeRootRelative(text);
     if (normalized === "" || normalized.startsWith("../") || path.isAbsolute(text)) {
       diagnostics.push({
         severity: "warning",
-        message: `${fileName}: docs.${key} はルート配下の相対パスで指定してください: ${text}(既定 ${DEFAULT_DOCS_CONFIG[key]} を使います)`,
+        message: `${fileName}: docs.${key} はルート配下の相対パスで指定してください: ${text}(既定 ${fallback} を使います)`,
       });
-      return DEFAULT_DOCS_CONFIG[key];
+      return fallback;
     }
     return normalized;
   };
-  return { design: pick("design"), spec: pick("spec"), handoff: pick("handoff") };
+  // 作業メモは、書かれていなければ 0.45.0 までの引継ぎ書と同じディレクトリに置く (決まり RULES.md もそこにあるため)
+  const handoff = pick("handoff", LEGACY_DOCS_CONFIG.handoff);
+  return {
+    spec: pick("spec", DEFAULT_DOCS_CONFIG.spec),
+    memo: pick("memo", path.posix.join(path.posix.dirname(handoff), path.posix.basename(DEFAULT_DOCS_CONFIG.memo))),
+    design: pick("design", LEGACY_DOCS_CONFIG.design),
+    handoff,
+  };
 }
 
 /** トップレベルの include / exclude(git が管理しているファイルの絞り込み) */

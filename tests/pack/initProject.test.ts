@@ -89,7 +89,7 @@ function readJson(fs: FakeFs, relative: string, base: string = REPO): unknown {
   return JSON.parse(text);
 }
 
-const DOCS_CONFIG = { design: "docs/design", spec: "docs/spec", handoff: "docs/HANDOFF.md" };
+const DOCS_CONFIG = { spec: "docs/spec", memo: "docs/MEMO.md" };
 
 suite("initProject", () => {
   test("直下に .sln があれば target は書かず、docs / .gitignore / .tazuna/ までまとめて行う", () => {
@@ -97,7 +97,7 @@ suite("initProject", () => {
     const result = initProject(REPO, fs.deps);
     assert.deepStrictEqual(result, { exitCode: 0, layout: "solution" });
     assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), { docs: DOCS_CONFIG });
-    assert.ok(fs.dirs.has(path.join(REPO, "docs", "design")));
+    assert.ok(!fs.dirs.has(path.join(REPO, "docs", "design")));
     assert.ok(fs.dirs.has(path.join(REPO, "docs", "spec")));
     assert.ok(fs.files.has(path.join(REPO, "docs", "README.md")));
     assert.strictEqual(
@@ -113,7 +113,8 @@ suite("initProject", () => {
     assert.ok(fs.logs.some((line) => line.includes("セットアップ完了")));
     assert.ok(fs.logs.some((line) => line.includes("npx tazuna pack")));
     // VB.NET の構成ではビルドのコマンドも案内する
-    assert.ok(fs.logs.some((line) => line.includes("npx tazuna build")));
+    assert.ok(fs.logs.some((line) => line.includes("npx tazuna watch")));
+    assert.ok(!fs.logs.some((line) => /tazuna (?:build|commit|verify|show|list)/.test(line)));
     assert.ok(fs.logs.some((line) => line.startsWith("tazuna.config.json・docs/ は git にコミット")));
   });
 
@@ -195,7 +196,6 @@ suite("initProject", () => {
     const fs = fakeFs([".git/", "lib2/", "package.json"]);
     const result = initProject(REPO, fs.deps);
     assert.deepStrictEqual(result, { exitCode: 0, layout: "generic" });
-    assert.ok(!fs.logs.some((line) => line.includes("npx tazuna build")));
     assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), { kind: "generic", docs: DOCS_CONFIG });
     assert.ok(fs.logs.some((line) => line.includes("git が管理しているファイルを対象にする")));
     assert.ok(fs.logs.some((line) => line.includes(".repomixignore")));
@@ -230,7 +230,6 @@ suite("initProject", () => {
     const result = initProject(REPO, fs.deps);
     assert.deepStrictEqual(result, { exitCode: 0, layout: "generic" });
     // generic では MSBuild のビルドを案内しない
-    assert.ok(!fs.logs.some((line) => line.includes("npx tazuna build")));
     assert.deepStrictEqual(readJson(fs, "tazuna.config.json"), {
       kind: "generic",
       extraRoots: [

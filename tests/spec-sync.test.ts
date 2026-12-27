@@ -1,5 +1,5 @@
 /**
- * 仕様書とコードのずれの検出 (v0.45.0): 指紋・記録 (core/spec-sync.ts) と、適用・巻き戻し・コミット・パック・docs check での動き。
+ * 仕様書とコードのずれの検出 (v0.45.0): 指紋・記録 (core/spec-sync.ts) と、適用・巻き戻し・パック・文書の検査での動き。
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,11 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
-import { commitCommand } from "../src/commands/commit.ts";
-import { docsCommand } from "../src/commands/docs.ts";
+import { lookupDocs, lookupStaleSpecs, runDocsCheck } from "../src/commands/docs-check-run.ts";
 import { packCommand } from "../src/commands/pack.ts";
-import { findSpecSyncStatus } from "../src/commands/watch-pack.ts";
 import { undoCommand } from "../src/commands/undo.ts";
+import { describeDocsIssues } from "../src/core/docs-check.ts";
 import { codeFingerprint, declaresDocsUnchanged, describeStaleFiles, mentionsFile, parseSpecLock, renderSpecLock, staleFiles } from "../src/core/spec-sync.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
@@ -73,7 +72,7 @@ describe("記録 (.tazuna-spec.json)", () => {
   });
 });
 
-describe("適用・パック・docs check での動き", () => {
+describe("適用・パック・文書の検査での動き", () => {
   let output: string[];
   beforeEach(() => {
     output = [];
@@ -131,7 +130,15 @@ describe("適用・パック・docs check での動き", () => {
   }
   const create = (path: string, text: string): string => doc(`### FILE: ${path} (create)`, "<<<<<<< CONTENT", text.replace(/\n$/, ""), ">>>>>>> END", "");
   const replace = (path: string, from: string, to: string): string => doc(`### FILE: ${path} (replace)`, "<<<<<<< SEARCH", from, "=======", to, ">>>>>>> REPLACE", "");
-  const stale = async (root: string): Promise<string[] | undefined> => (await findSpecSyncStatus(root))?.stale;
+  const lookup = (root: string) => {
+    const found = lookupDocs(root);
+    if (found.kind !== "found") throw new Error(found.message);
+    return found;
+  };
+  /** コードに追いついていない仕様書の名前 */
+  const stale = (root: string): string[] => lookupStaleSpecs(root, lookup(root).docs).stale.map((s) => s.path.replace(/^.*\/|\.md$/g, ""));
+  /** 文書の検査の指摘 */
+  const docsCheck = (root: string): string => describeDocsIssues(runDocsCheck(root, lookup(root)).result.issues).join("\n");
   const pack = (root: string, ...args: string[]): number => packCommand([root, "--no-clip", ...args]);
   const promptOf = (root: string): string => readFileSync(join(root, "repomix-output.prompt.md"), "utf8");
 
@@ -140,22 +147,21 @@ describe("適用・パック・docs check での動き", () => {
     expect(await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC))).toBe(0);
     expect(printed()).toContain("仕様書とコードの対応を記録");
     expect([...parseSpecLock(readFileSync(join(root, LOCK), "utf8"))!.get("受注入力.md")!.keys()]).toEqual(["src/Common.vb", "src/Order.vb"]);
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
 
     writeFileSync(join(root, "src/Order.vb"), CODE.replace("' 数量を確かめる", "' R-1"));
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
 
     expect(await apply(root, drop, "0 も通す", replace("src/Order.vb", "    If qty <= 0 Then Return", "    If qty < 0 Then Return"))).toBe(0);
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     printed();
-    expect(await docsCommand(["check", "--root", root])).toBe(0);
-    expect(printed()).toContain("この仕様書の後にコードが変わっています: src/Order.vb");
+    expect(docsCheck(root)).toContain("この仕様書の後にコードが変わっています: src/Order.vb");
 
     expect(await apply(root, drop, "仕様書を直す", replace(SPEC_PATH, "受注を登録する", "受注を登録する (数量 0 も)"))).toBe(0);
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
   });
 
-  it("記録は仕様書と一緒に巻き戻り、コミットに入る", async () => {
+  it("記録は仕様書と一緒に巻き戻る", async () => {
     const { root, drop } = setup();
     await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC));
     expect(await undoCommand(["--root", root, "--yes"])).toBe(0);
@@ -164,39 +170,36 @@ describe("適用・パック・docs check での動き", () => {
 
     await apply(root, drop, "仕様書 2", create(SPEC_PATH, SPEC));
     const before = readFileSync(join(root, LOCK), "utf8");
-    expect(await commitCommand(["--root", root])).toBe(0);
-    expect(git(root, "-c", "core.quotepath=false", "show", "--name-only", "--format=").trim().split("\n").sort()).toEqual([LOCK, SPEC_PATH].sort());
-    expect(git(root, "status", "--porcelain")).toBe("");
 
     await apply(root, drop, "コード", replace("src/Order.vb", "    If qty <= 0 Then Return", "    If qty < 0 Then Return"));
     await apply(root, drop, "仕様書を直す", replace(SPEC_PATH, "受注を登録する", "受注を登録する。"));
     expect(readFileSync(join(root, LOCK), "utf8")).not.toBe(before);
     expect(await undoCommand(["--root", root, "--yes"])).toBe(0);
     expect(readFileSync(join(root, LOCK), "utf8")).toBe(before);
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
   });
 
   it("「docs: 変更なし」の変更は、前からそろっていたファイルだけを進める", async () => {
     const { root, drop } = setup();
     await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC));
     await apply(root, drop, "名前の整理\n\ndocs: 変更なし (名前の整理だけ)", replace("src/Common.vb", "Function Tax()", "Function CalcTax()"));
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
     // 手で直して仕様書とずれたファイルは、その後の「変更なし」でもずれたまま
     writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
     await apply(root, drop, "整理\n\ndocs: 変更なし (整理)", replace("src/Order.vb", "Sub Save()", "Sub SaveOrder()"));
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
   });
 
   it("記録の無い仕様書 (0.44.0 まで) は、仕様書を最後に変えたコミットのコードと比べる", async () => {
     const { root } = setup({ spec: true });
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
     writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     git(root, "commit", "-qam", "手で直す");
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     // 仕様書に未コミットの変更があれば、いつのコードから書いたか分からないので言わない
     writeFileSync(join(root, SPEC_PATH), `${SPEC}追記\n`);
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
   });
 
   it("パックを作った後に手で直したファイルは AI が見ていないので、仕様書を書いてもずれとして残す", async () => {
@@ -204,12 +207,12 @@ describe("適用・パック・docs check での動き", () => {
     expect(pack(root)).toBe(0);
     writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
     await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC));
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     expect(pack(root)).toBe(0);
     await apply(root, drop, "仕様書を直す", replace(SPEC_PATH, "受注を登録する", "受注を登録する。"));
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     await apply(root, drop, "仕様書を直す\n照らしたファイル: Order.vb", replace(SPEC_PATH, "受注を登録する。", "受注を登録する画面"));
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
   });
 
   it("パックの前からずれていたファイルは、照らしたと書かれたものだけをそろったとみなす", async () => {
@@ -222,14 +225,14 @@ describe("適用・パック・docs check での動き", () => {
     // このチャットで変えた Order.vb は書かれていなくてもそろい、前からずれていた Common.vb は残る (影響ファイルの一覧は数えない)
     await apply(root, drop, "仕様書を直す\n\n影響ファイル:\n- src/Common.vb", replace(SPEC_PATH, "受注を登録する", "受注を登録する。"));
     expect(printed()).toContain("仕様書のずれとして残しました: src/Common.vb");
-    expect(await stale(root)).toEqual(["受注入力"]);
+    expect(stale(root)).toEqual(["受注入力"]);
     await apply(root, drop, "仕様書を直す\n照らしたファイル: src/Common.vb", replace(SPEC_PATH, "受注を登録する。", "受注を登録する画面"));
     expect(printed()).not.toContain("ずれとして残しました");
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
     // そろった後にもう一度変えた分は、同じチャットの変更として扱う
     await apply(root, drop, "税を変える", replace("src/Common.vb", "  Return 1", "  Return 2"));
     await apply(root, drop, "仕様書を直す", replace(SPEC_PATH, "受注を登録する画面", "受注を登録する"));
-    expect(await stale(root)).toEqual([]);
+    expect(stale(root)).toEqual([]);
   });
 
   it("ファイルの名前は、別の名前の一部では数えない", () => {
@@ -242,8 +245,7 @@ describe("適用・パック・docs check での動き", () => {
     const { root } = setup({ spec: true });
     writeFileSync(join(root, LOCK), "<<<<<<< HEAD\n");
     writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
-    await docsCommand(["check", "--root", root]);
-    const text = printed();
+    const text = docsCheck(root);
     expect(text).toContain("対応の記録を読めません");
     expect(text).toContain("この仕様書の後にコードが変わっています");
   });
@@ -256,84 +258,39 @@ describe("適用・パック・docs check での動き", () => {
   });
 
   describe("tazuna pack", () => {
-    it("ずれた仕様書を <docs> の注記と端末で知らせ、記録のファイルはパックに入れない", async () => {
+    it("ずれた仕様書を <follow_up> と端末で知らせ、記録のファイルはパックに入れない。次に仕様書を直すと消える", async () => {
       const { root, drop } = setup();
       await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC));
       expect(pack(root)).toBe(0);
-      expect(promptOf(root)).not.toContain("書いた後にコードが変わっています。記述が");
+      expect(promptOf(root)).not.toContain("<follow_up>\n");
       writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
       printed();
       expect(pack(root)).toBe(0);
-      expect(printed()).toContain("仕様書: 書いた後にコードが変わったもの 1 件(受注入力.md: src/Order.vb)");
-      expect(promptOf(root)).toContain("記述が古いことがあるので、コードの方を読んでください: docs/spec/受注入力.md(変わったファイル: src/Order.vb)");
+      expect(printed()).toContain("前の変更の残り: コードに追いついていない仕様書 1 件");
       const xml = readFileSync(join(root, "repomix-output.xml"), "utf8");
+      for (const text of [promptOf(root), xml]) {
+        expect(text).toContain("## コードに追いついていない仕様書");
+        expect(text).toContain("- docs/spec/受注入力.md — 変わったファイル: src/Order.vb");
+      }
       expect(xml).not.toContain(".tazuna-spec.json");
-      expect(xml).toContain("記述が古いことがあるので");
+      await apply(root, drop, "仕様書を直す\n照らしたファイル: Order.vb", replace(SPEC_PATH, "受注を登録する", "受注を登録する画面"));
+      expect(pack(root)).toBe(0);
+      expect(promptOf(root)).not.toContain("<follow_up>\n");
     });
 
-    it("--sync は変わった仕様書だけを書き直す依頼にする (コードは変えない・引継ぎ書は入れない)", async () => {
-      const { root, drop } = setup();
-      await apply(root, drop, "仕様書", create(SPEC_PATH, SPEC), create("docs/spec/在庫.md", SPEC.replaceAll("受注", "在庫").replace("src/Order.vb", "src/None.vb")));
-      writeFileSync(join(root, "docs/HANDOFF.md"), "# 引継ぎ書\n");
-      printed();
-      expect(pack(root, "--sync")).toBe(0);
-      expect(printed()).toContain("仕様書 2 件は、書いた後にコードが変わっていません(パックは作っていません)");
-      expect(existsSync(join(root, "repomix-output.xml"))).toBe(false);
-
-      writeFileSync(join(root, "src/Order.vb"), CODE.replace("<= 0", "< 0"));
-      expect(pack(root, "--sync")).toBe(0);
-      expect(printed()).toContain("タスク: 仕様書をコードに合わせる(docs/spec/受注入力.md)");
-      const prompt = promptOf(root);
-      expect(prompt).toContain("仕様書を今のコードに合わせる。コードは変えない");
-      expect(prompt).toContain('<doc path="docs/spec/受注入力.md" kind="spec">');
-      expect(prompt).not.toContain('<doc path="docs/spec/在庫.md"');
-      expect(prompt).not.toContain('<doc path="docs/HANDOFF.md"');
-      expect(prompt).not.toContain('<template kind="handoff">\n');
-
-      expect(pack(root, "--sync", "--spec", "在庫")).toBe(0);
-      expect(promptOf(root)).toContain("- docs/spec/在庫.md");
-    });
-
-    it("--sync は、コードが変わっていなくても前の版 (0.42.0 まで) の章立ての仕様書を今の章立てに書き直す依頼にする", async () => {
+    it("前の版 (0.42.0 まで) の章立ての仕様書は、次に直すときに今の章立てへ書き直すよう注記する", async () => {
       const { root, drop } = setup();
       const old = SPEC.replace("## 13. 対象ファイル", "## 3. 画面と操作\n\n保存ボタン\n\n## 4. 機能一覧\n\n保存\n\n## 13. 対象ファイル");
       await apply(root, drop, "仕様書", create(SPEC_PATH, old), create("docs/spec/在庫.md", SPEC));
-      git(root, "add", ".");
-      git(root, "commit", "-q", "-m", "spec");
-      expect(await findSpecSyncStatus(root)).toEqual({ stale: [], oldLayout: ["受注入力"] });
-      printed();
       expect(pack(root)).toBe(0);
-      expect(printed()).toContain("仕様書: 前の版の章立てのもの 1 件(受注入力.md)");
-
-      expect(pack(root, "--sync")).toBe(0);
-      expect(printed()).toContain("タスク: 仕様書をコードに合わせる(docs/spec/受注入力.md)");
       const prompt = promptOf(root);
-      expect(prompt).toContain("  - 前の版のひな型の章立て。今回、今の章立てに書き直す");
-      expect(prompt).toContain('<template kind="spec"> の章立てで全体を rewrite する');
-      expect(prompt).not.toContain("この仕様書を書き直す回(動作確認が取れた回)に");
-      expect(prompt).toContain('<template kind="spec">\n');
-
-      // 今の章立ての仕様書だけなら、章立ての依頼は入らない
-      expect(pack(root, "--sync", "--spec", "在庫")).toBe(0);
-      expect(promptOf(root)).not.toContain("今回、今の章立てに書き直す");
-
+      expect(prompt).toContain("仕様書 docs/spec/受注入力.md は前の版 (0.42.0 まで) のひな型の章立てです");
+      expect(prompt).not.toContain("仕様書 docs/spec/在庫.md は前の版");
       // プロジェクトのひな型が前の章立てなら、古いとはみなさない
       mkdirSync(join(root, "docs/templates"), { recursive: true });
       writeFileSync(join(root, "docs/templates/spec.md"), old);
-      printed();
-      expect(pack(root, "--sync")).toBe(0);
-      expect(printed()).toContain("パックは作っていません");
-    });
-
-    it("--sync の打ち間違い", () => {
-      const { root } = setup({ spec: true });
-      expect(pack(root, "--sync", "--spec", "無い")).toBe(1);
-      expect(printed()).toContain("--spec に一致する仕様書がありません: 無い(ある仕様書: 受注入力)");
-      expect(pack(root, "--spec", "受注入力")).toBe(1);
-      expect(pack(root, "--sync", "--mode", "design")).toBe(1);
-      expect(printed()).toContain("--mode と一緒に使えません");
-      expect(pack(setup().root, "--sync")).toBe(1);
-      expect(printed()).toContain("仕様書がまだありません");
+      expect(pack(root)).toBe(0);
+      expect(promptOf(root)).not.toContain("(0.42.0 まで) のひな型の章立てです");
     });
   });
 });

@@ -15,7 +15,6 @@ import {
   type NewFileResolver,
   type Plan,
 } from "../core/applier.ts";
-import { buildCommitMessage } from "../core/commit-message.ts";
 import { countLineChanges } from "../core/diff.ts";
 import { decodeFile } from "../core/encoding.ts";
 import { changeSetFingerprint } from "../core/fingerprint.ts";
@@ -39,7 +38,7 @@ import {
 } from "../infra/downloads.ts";
 import { deleteFile, isInsideRoot, readFileState, sha256, writeBytes } from "../infra/files.ts";
 import { stateDir } from "../infra/history.ts";
-import { gitDirtyFiles, gitHeadCommit, listGitFiles } from "../infra/git.ts";
+import { gitDirtyFiles, listGitFiles } from "../infra/git.ts";
 import { collectStyleSampleGroups } from "../infra/new-file-style.ts";
 import { err, out, outEmphasis } from "../infra/term.ts";
 import {
@@ -53,9 +52,7 @@ import {
 } from "../infra/history.ts";
 import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
-import { commitPending, lookupPendingCommit, shortSha, type PendingLookup } from "./commit-apply.ts";
-import { noteAppliedDocs } from "./docs.ts";
-import { hasDocsConfig } from "./docs-check-run.ts";
+import { hasDocsConfig, noteAppliedDocs } from "./docs-check-run.ts";
 import {
   checkComments,
   COMMENT_FIXES,
@@ -64,6 +61,7 @@ import {
 } from "../core/comment-check.ts";
 import { maskCredentials } from "../core/mask.ts";
 import { decodeSourceBuffer } from "../pack/services/repomixExporter.ts";
+import { noteFollowUp } from "./follow-up.ts";
 import { noteSeenChanges, planSpecLock, type SpecLockInput, type SpecLockPlan, type SpecLockWrite } from "./spec-sync.ts";
 import { formatVbprojPlan, planVbprojRegistrations, type VbprojPlan } from "./vbproj-register.ts";
 
@@ -148,8 +146,7 @@ export interface DetectedChanges {
  * 適用 1 回の結果の種類 (tazuna watch が結果の通知と changes.md の片付けに使う・§4.7)
  * - applied: 書き込んだ / already-applied: すべて適用済みで書き込みなし / failed: 構文エラー・検証の失敗で何も書かない /
  *   duplicate: 適用済みの changes.md で、なお書き込みが起きるため止めた / other-repo: 別のリポジトリ向けらしく当てなかった
- *   (watch のみ) / commit-failed: 当てる前の前回の分のコミット (git.commitEachApply) に失敗したため当てなかった /
- *   dry-run / aborted: 確認で中止 / unreadable: 入力を読めない・見つからない
+ *   (watch のみ) / dry-run / aborted: 確認で中止 / unreadable: 入力を読めない・見つからない
  */
 export type ApplyOutcomeKind =
   | "applied"
@@ -157,7 +154,6 @@ export type ApplyOutcomeKind =
   | "failed"
   | "duplicate"
   | "other-repo"
-  | "commit-failed"
   | "dry-run"
   | "aborted"
   | "unreadable";
@@ -480,29 +476,10 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
       return done("duplicate", 1);
     }
   }
-  // 1 回の適用 = 1 コミット (config git.commitEachApply): 当てる直前に前回の適用の分をコミットする
-  const commitLookup: PendingLookup | null = config.git.commitEachApply
-    ? lookupPendingCommit(root, { requireSameHead: true, requireVerified: config.git.requireVerified })
-    : null;
-  const printCommitPlan = (): void => {
-    if (commitLookup === null || commitLookup.kind === "none") return;
-    if (commitLookup.kind === "skip") {
-      out(`コミット: ${commitLookup.reason}`);
-      return;
-    }
-    if (commitLookup.kind === "unverified") {
-      out(`コミット: 前回の適用 (${commitLookup.unverified.label}) は、検証していないためコミットしません (${commitLookup.unverified.reason})`);
-      return;
-    }
-    const p = commitLookup.pending;
-    out(`コミット: 当てる前に、前回の適用 (${p.label}・${p.paths.length} ファイル) を「${p.subject}」でコミットします`);
-  };
-
   if (values["dry-run"]) {
     out(`dry-run: 適用予定 ${applicable.length} ファイル (書き込みなし)`);
     printPreview(applicable);
     printExtras();
-    printCommitPlan();
     for (const line of commentLines) out(line);
     printAlreadyApplied(plan.outcomes);
     const dryRunNote = buildBlankInsensitiveNote(plan.outcomes);
@@ -529,7 +506,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   if (plan.failures.length > 0) {
     out(`  (検証失敗 ${plan.failures.length} 件は --partial によりスキップ)`);
   }
-  printCommitPlan();
   const dirty = await gitDirtyFiles(root);
   if (dirty !== null && dirty.length > 0) {
     out(`警告: Git 作業ツリーに未コミットの変更が ${dirty.length} 件あります`);
@@ -541,34 +517,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     }
   }
 
-  if (commitLookup?.kind === "unverified") {
-    // git.requireVerified: 検証していない前回の分をコミットせずに次を当てると、2 回分が 1 つのコミットになる
-    const u = commitLookup.unverified;
-    err(`${TOOL_NAME}: 前回の適用 (${u.label}) を検証していないため、コミットせず、この changes.md も当てていません:`);
-    err(`  ${u.reason}`);
-    err(`  ${TOOL_NAME} verify で検証してから、もう一度当ててください (設定の git.requireVerified)`);
-    return done("commit-failed", 1);
-  }
-  if (commitLookup?.kind === "pending") {
-    const p = commitLookup.pending;
-    const r = commitPending(root, p, new Date());
-    if (r.kind === "committed") {
-      out(`前回の適用 (${p.label}) をコミットしました: ${shortSha(r.sha)} ${p.subject}`);
-      if (p.verified !== null) out(`  ${p.verified}`);
-    } else if (r.kind === "nothing") {
-      out(`前回の適用 (${p.label}) のファイルには変更が無いため、コミットしませんでした`);
-    } else if (r.kind === "not-repo") {
-      err(`${TOOL_NAME}: 前回の適用をコミットできません (${r.message})。コミットせずに当てます`);
-    } else {
-      // 1 回 1 コミットを崩さないよう、前回の分をコミットできないうちは次を当てない
-      err(`${TOOL_NAME}: 前回の適用 (${p.label}) をコミットできなかったため、この changes.md は当てていません:`);
-      for (const line of r.message.split("\n")) err(`  ${line}`);
-      err(`  git の問題を直してから、もう一度当ててください (前回の分だけを先にコミットするなら ${TOOL_NAME} commit)`);
-      return done("commit-failed", 1);
-    }
-  }
-
-  // 仕様書とコードの対応の記録 (仕様書を書いた回・「docs: 変更なし」の回だけ。v0.45.0)。履歴・undo・コミットの対象
+  // 仕様書とコードの対応の記録 (仕様書を書いた回・「docs: 変更なし」の回だけ。v0.45.0)。履歴・undo の対象
   const codeChanges = applicable.map((o) => ({
     path: o.change.path,
     before: states.get(o.change.path)?.bytes ?? null,
@@ -671,8 +620,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     });
   }
   noteSeenChanges(root, codeChanges);
-  // 適用したときの HEAD (次の適用の前の自動コミットで、その間に利用者がコミットしたかを見分ける)
-  const gitHead = gitHeadCommit(root);
   const manifest: Manifest = {
     id,
     appliedAt: new Date().toISOString(),
@@ -680,7 +627,6 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     partial: values.partial,
     source,
     changesFingerprint: fingerprint,
-    ...(gitHead !== undefined ? { gitHead } : {}),
     files: entries,
   };
   finishHistory(root, id, manifest, after);
@@ -710,8 +656,15 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   // 文書の検査: この changes.md が書いた文書と、書いたコードのコメントが指す ID の指摘 (止めない)
   try {
     for (const line of noteAppliedDocs(root, applicable.map((o) => o.change.path))) out(line);
+    const notes = noteFollowUp(root, {
+      header: changeSet.header,
+      written: applicable.filter((o) => o.change.op !== "delete").map((o) => o.change.path),
+      unchanged: unchangedPaths(plan.outcomes),
+      comments: commentIssues,
+    });
+    for (const line of notes) out(line);
   } catch {
-    // 検査できなくても適用の結果は変えない
+    // 検査・記録できなくても適用の結果は変えない
   }
   if (plan.failures.length > 0) {
     out(`スキップした失敗 ${plan.failures.length} 件のレポート:`);
@@ -733,17 +686,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   }
 
   out("");
-  out(
-    `差分を確認してからビルドしてください (VS Code のソース管理、または \`${TOOL_NAME} show\`)。` +
-      `巻き戻しは \`${TOOL_NAME} undo\` です。`,
-  );
-  if (config.git.commitEachApply) {
-    const next = buildCommitMessage(changeSet.header, id, applicable.length);
-    out(
-      `コミット: 次の changes.md を当てる前に「${next.subject}」でコミットします ` +
-        `(区切りで締めるときは ${TOOL_NAME} commit。メッセージを変えたいときは、その前にご自身でコミットしてください)`,
-    );
-  }
+  out(`差分は VS Code のソース管理 (git diff) で確かめられます。戻すときは \`${TOOL_NAME} undo\` です。`);
   return done("applied", 0, applicable.length);
 }
 
@@ -769,7 +712,7 @@ const keptStaleLines = (plan: SpecLockPlan | null): string[] =>
     ? []
     : [
         `  ! 仕様書のずれとして残しました: ${plan.kept.join("、")} (前からコードが変わっていましたが、仕様書と照らしたと概要に書かれていません。` +
-          "AI に「このファイルも仕様書と照らして」と頼むか、tazuna pack --sync)",
+          "次のパックで AI に伝えます)",
       ];
 
 /** 読めないもの (バイナリ・UTF-16 など) は null */
@@ -791,7 +734,7 @@ function docsLinked(root: string): boolean {
   }
 }
 
-/** コメントの検査で見るファイルの大きさの上限 (verify の印と同じ) */
+/** コメントの検査で見るファイルの大きさの上限 */
 const COMMENT_FILE_MAX_BYTES = 1024 * 1024;
 
 /** 書き込むファイルの変更前と変更後の行 (消すもの・読めないもの・大きいものは見ない) */
@@ -811,7 +754,7 @@ function commentFilesOf(applicable: readonly FileOutcome[], states: ReadonlyMap<
 
 const splitLines = (text: string): string[] => text.split(/\r\n|\n|\r/);
 
-/** 端末とレポートに出す行の伏せ方 (verify の印と同じ) */
+/** 端末に出す行の伏せ方 */
 const maskLine = (text: string): string => maskCredentials(text, { vbSource: false, strict: true }).content;
 
 /** リポジトリのファイル名 (小文字) の集合。git のリポジトリでなければ null (別のリポジトリ向けの判定をしない) */

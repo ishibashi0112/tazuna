@@ -487,51 +487,6 @@ export function checkComments(files: readonly CommentFile[], options: CheckComme
   return issues;
 }
 
-export interface CommentStats {
-  /** 足した・変えた行 (空行を除く。コメントを読める言語のファイルだけ) */
-  lines: number;
-  /** そのうちコメントのある行 */
-  comments: number;
-  /** 変更の経緯の行 */
-  history: number;
-  /** コメントアウトしたコードの行 */
-  commentedCode: number;
-}
-
-/** 足した行のコメントの数 (verify の報告。procedure-v10-eval の count-comments.mjs と同じ考え方) */
-export function commentStats(files: readonly CommentFile[]): CommentStats {
-  const stats: CommentStats = { lines: 0, comments: 0, history: 0, commentedCode: 0 };
-  for (const file of files) {
-    if (file.after === null) continue;
-    const language = commentLanguageOf(file.path);
-    if (language === undefined) continue;
-    const added = addedLineIndexes(file.before, file.after);
-    if (added.length === 0) continue;
-    const comments = lineComments(file.path, file.after);
-    for (const index of added) {
-      stats.lines += 1;
-      const comment = comments[index] ?? null;
-      if (comment === null || comment.text === "") continue;
-      stats.comments += 1;
-      if (historyReason(comment.text) !== null) stats.history += 1;
-      else if (comment.whole && !comment.doc && commentedCodeReason(comment.text, language) !== null) stats.commentedCode += 1;
-    }
-  }
-  return stats;
-}
-
-/** 「12.5%」(行が無ければ「-」) */
-export const commentRatio = (stats: CommentStats): string =>
-  stats.lines === 0 ? "-" : `${((stats.comments / stats.lines) * 100).toFixed(1)}%`;
-
-/** verify の報告の 1 行 */
-export function describeCommentStats(stats: CommentStats): string {
-  const parts = [`足した行 ${stats.lines} のうちコメント ${stats.comments} 行 (${commentRatio(stats)})`];
-  if (stats.history > 0) parts.push(`変更の経緯 ${stats.history}`);
-  if (stats.commentedCode > 0) parts.push(`コメントアウトしたコード ${stats.commentedCode}`);
-  return parts.join("・");
-}
-
 // ---- 表示とレポート ----
 
 const LINE_TEXT_MAX = 160;
@@ -579,7 +534,7 @@ export function describeCommentIssues(issues: readonly CommentIssue[], maskLine:
   return lines;
 }
 
-// ---- ID を指すコメント (tazuna docs check) ----
+// ---- ID を指すコメント (docs-check.ts) ----
 
 export interface CommentIdRef {
   id: string;

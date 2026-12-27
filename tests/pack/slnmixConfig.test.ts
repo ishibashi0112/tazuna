@@ -205,14 +205,15 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
       fakeDeps({ "slnmix.config.json": '{ "docs": true }' }),
     );
     assert.deepStrictEqual(config.docs, {
-      design: "docs/design",
       spec: "docs/spec",
+      memo: "docs/MEMO.md",
+      design: "docs/design",
       handoff: "docs/HANDOFF.md",
     });
     assert.deepStrictEqual(diagnostics, []);
   });
 
-  test("オブジェクトは各キーを既定に重ね、区切りを正規化する", () => {
+  test("オブジェクトは各キーを既定に重ね、区切りを正規化する。前の版の設定なら作業メモは引継ぎ書と同じ場所", () => {
     const { config } = loadSlnmixConfig(
       ROOT,
       fakeDeps({ "slnmix.config.json": '{ "docs": { "design": "./doc/設計/", "handoff": "doc/H.md" } }' }),
@@ -220,6 +221,7 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
     assert.deepStrictEqual(config.docs, {
       design: "doc/設計",
       spec: "docs/spec",
+      memo: "doc/MEMO.md",
       handoff: "doc/H.md",
     });
   });
@@ -230,8 +232,9 @@ suite("slnmixConfig: docs(フェーズ 6)", () => {
       fakeDeps({ "slnmix.config.json": '{ "docs": { "design": "../x", "spec": 1 } }' }),
     );
     assert.deepStrictEqual(config.docs, {
-      design: "docs/design",
       spec: "docs/spec",
+      memo: "docs/MEMO.md",
+      design: "docs/design",
       handoff: "docs/HANDOFF.md",
     });
     assert.strictEqual(diagnostics.length, 2);

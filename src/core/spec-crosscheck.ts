@@ -234,7 +234,7 @@ export function crosscheckSpecs(input: CrosscheckInput): DocsIssue[] {
 
   for (const spec of input.specs) {
     const warn = (code: DocsIssueCode, line: number | null, message: string): void => {
-      issues.push({ severity: "warning", code, path: spec.path, line, message });
+      issues.push({ code, path: spec.path, line, message });
     };
     const tables = readSpecTables(spec.content);
     const chapters = new Set(readSpecProse(spec.content).map((p) => p.chapter));

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCommand } from "../src/commands/apply.ts";
-import { invalidVscodeCommandReason, showCommand } from "../src/commands/show.ts";
 import { undoCommand } from "../src/commands/undo.ts";
 import { invalidPathReason } from "../src/core/applier.ts";
 import { isInsideRoot } from "../src/infra/files.ts";
@@ -243,30 +242,19 @@ describe("undo は改ざんされた manifest を拒否する (指摘 1)", () =>
   });
 });
 
-describe("vscodeCommand の形式制限 (指摘 3)", () => {
-  it("相対パス・UNC を拒否し、コマンド名と絶対パスを許可する", () => {
-    expect(invalidVscodeCommandReason("./evil.sh")).not.toBeNull();
-    expect(invalidVscodeCommandReason("scripts\\evil.cmd")).not.toBeNull();
-    expect(invalidVscodeCommandReason("\\\\server\\share\\evil.exe")).not.toBeNull();
-    expect(invalidVscodeCommandReason("//server/share/evil")).not.toBeNull();
-    expect(invalidVscodeCommandReason("")).not.toBeNull();
-    expect(invalidVscodeCommandReason("code")).toBeNull();
-    expect(invalidVscodeCommandReason("code-insiders")).toBeNull();
-    expect(invalidVscodeCommandReason("/usr/local/bin/code")).toBeNull();
-  });
-
-  it("show は不正な vscodeCommand を実行前に拒否する", async () => {
-    const root = mkdtempSync(join(tmpdir(), "tazuna-sec-show-"));
+describe("前の版の設定 (vscodeCommand・git・verify)", () => {
+  it("残っていてもエラーにせず、使わない (コマンドを走らせる項目は無い)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "tazuna-sec-oldcfg-"));
+    mkdirSync(join(root, ".tazuna"));
+    writeFileSync(
+      join(root, ".tazuna", "config.json"),
+      JSON.stringify({ vscodeCommand: "./evil.sh", git: { commitEachApply: true, requireVerified: true }, verify: { steps: [{ command: "./evil.sh" }] } }),
+      "utf8",
+    );
     writeFileSync(join(root, "a.txt"), "hello\n");
     const changesPath = join(root, "changes.md");
     writeFileSync(changesPath, simpleChanges("a.txt"), "utf8");
     expect(await applyCommand([changesPath, "--root", root, "--yes"])).toBe(0);
-    writeFileSync(
-      join(root, ".tazuna", "config.json"),
-      JSON.stringify({ vscodeCommand: "./evil.sh" }),
-      "utf8",
-    );
-    expect(await showCommand(["--root", root])).toBe(1);
   });
 });
 

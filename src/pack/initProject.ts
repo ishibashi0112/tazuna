@@ -33,7 +33,7 @@ import {
 } from "./initConfig.ts";
 import { PACK_OVERHEAD_CHARS, PASTE_LIMIT_CHARS } from "./handoff.ts";
 import { initDocs, type InitDocsDeps } from "./initDocs.ts";
-import { BUILD_COMMAND, PACK_COMMAND, TOOL_NAME, stateDirectoryName } from "../brand.ts";
+import { PACK_COMMAND, TOOL_NAME, stateDirectoryName } from "../brand.ts";
 import { CONFIG_TEMPLATE } from "../infra/config.ts";
 import { describeInstruction, resolveInstructionFile } from "./instructionFile.ts";
 import {
@@ -379,13 +379,11 @@ export function initProject(rootDir: string, deps: InitProjectDeps): InitProject
 
   const command = (text: string): string => `  ${`npx ${text}`.padEnd(19)}`;
   deps.log("");
-  deps.log("セットアップ完了。以後は次の 2 つだけです:");
-  deps.log(`${command(PACK_COMMAND)}Copilot Chat に貼るものをクリップボードに入れる(本文に貼って送信)`);
-  deps.log(`${command(`${TOOL_NAME} watch`)}別の端末で起動したままにすると、ダウンロードした changes.md を自動で適用`);
-  deps.log(`${" ".repeat(21)}(起動しないときは、ダウンロードのたびに npx ${TOOL_NAME})`);
-  if (layout.layout === "solution") {
-    deps.log(`  ビルドは npx ${BUILD_COMMAND} で。失敗するとエラーと周辺のコードがクリップボードに入ります`);
-  }
+  deps.log("セットアップ完了。以後は次の 1 つを起動しておくだけです:");
+  deps.log(`${command(`${TOOL_NAME} watch`)}p を打って Enter でパックを作り、貼るものをクリップボードに入れる`);
+  deps.log(`${" ".repeat(21)}→ Copilot Chat に貼り、やりたいことを書いて送信`);
+  deps.log(`${" ".repeat(21)}→ 返ってきた changes.md をダウンロードすると自動で適用(仕様書も一緒に直ります)`);
+  deps.log(`  起動しないときは、npx ${PACK_COMMAND} でパックを作り、ダウンロードのたびに npx ${TOOL_NAME} で適用します。`);
   deps.log(
     `${configFileNameIn(rootDir, deps.isFile)}・docs/ は git にコミットしてください(${stateDirectory}/ は PC ごとの設定と適用の履歴なのでコミットしません)。`,
   );

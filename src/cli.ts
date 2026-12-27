@@ -2,11 +2,23 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { FLOW_COMMAND, PACK_COMMAND, TOOL_NAME } from "./brand.ts";
+import { PACK_COMMAND, TOOL_NAME } from "./brand.ts";
 import { err as errLine } from "./infra/term.ts";
 
-const SUBCOMMANDS = ["pack", "build", "verify", "flow", "docs", "undo", "show", "list", "protocol", "init", "watch", "commit", "migrate"] as const;
+const SUBCOMMANDS = ["init", "pack", "watch", "undo", "protocol"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number] | "apply";
+
+/** 0.46.0 までに無くしたコマンドと、代わりの方法 (前の版の打ち方を changes.md のファイル名と取り違えずに知らせる) */
+const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
+  build: "Visual Studio でビルドし、エラーの一覧をチャットに貼ってください",
+  verify: "ビルドやテストは、使っているツールでそのまま走らせてください",
+  commit: "VS Code のソース管理か git commit を使ってください",
+  show: "差分は VS Code のソース管理 (git diff) で見られます",
+  list: `適用の履歴は .${TOOL_NAME}/history/ にあります。直前の適用は ${TOOL_NAME} undo で戻せます`,
+  docs: "文書の検査は、changes.md を当てたときに自動で行います",
+  flow: `承認は要りません。${PACK_COMMAND} で作ったパックを渡し、やりたいことを伝えてください`,
+  migrate: "旧名 (slnmix / petari) のファイルは、名前を変えずにそのまま使えます",
+};
 
 function version(): string {
   const pkgPath = join(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
@@ -14,7 +26,11 @@ function version(): string {
 }
 
 const T = TOOL_NAME;
-const HELP = `${T} — AI チャットでの開発を、コードベースを渡す → 返答を当てる → ビルドする の流れで支える
+const HELP = `${T} — AI チャットに、プロジェクトの全体像を 1 ファイルで渡し、返ってきた changes.md をコードに当てる
+
+使い方:
+  1. ${T} pack でパックを作り、AI チャットに貼って、やりたいことを書く
+  2. AI が出した changes.md をダウンロードし、${T} で当てる (${T} watch を動かしておけば自動)
 
 Usage:
   ${T} init           プロジェクト初回セットアップ (リポジトリ直下で一回だけ。何度実行しても同じ結果)
@@ -23,46 +39,21 @@ Usage:
   ${T} [path]         changes.md を適用 (省略時: Downloads から自動検出)
   ${T} watch          Downloads を見張り、届いた changes.md を確認なしで適用
                         (Ctrl+C で終了)。画面で p を打って Enter でパック、c で前回の
-                        パックで貼るものをもう一度コピー、b でビルド、v で検証、n で前提・
-                        テストの承認、h で一覧
-  ${T} undo [ID]      履歴を巻き戻す (ID 省略時: 直近)
-  ${T} show [ID]      履歴の差分を表示 (VS Code / ブラウザ)。--edit で手修正 (VS Code)
-  ${T} list           履歴の一覧を表示
-  ${T} commit         前回のコミットの後に当てた分 (tazuna が書いたファイルだけ) を、changes.md の概要で
-                        1 つにまとめてコミット (push はしない)。-m "件名" で件名を替える。設定の
-                        git.commitEachApply を有効にすると、次の適用の前に 1 回ずつ自動で行う
-  ${T} build [入力]   MSBuild でビルドし、失敗したらエラーと周辺のコードをクリップボードへ
-  ${T} verify         PC ごとの設定に書いた検証 (ビルド・テストなど) を順に走らせ、結果を
-                        .tazuna/reports/ に記録 (コミットに Tazuna-Verified: が残る)。ビルド・
-                        テストの定義の変更と外へ出る / 消す操作は、見て OK するまで走らせない。
-                        通った後、テストを弱める変更・DB への書き込みなど人が見る所を出して
-                        承認を聞く (Tazuna-Approved:)。--dry-run で確認だけ
-  ${T} docs check     docs/ の文書を検査する (ひな型の章・記入指示の残り・大きさ・仕様書の業務ルールと
-                        場面の ID とテストのつながり・対象ファイル・ID のコメント)
+                        パックで貼るものをもう一度コピー、h で一覧
+  ${T} undo [ID]      適用を戻す (ID 省略時: 直近。続けて実行すると 1 回ずつ前へ戻る)
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
-  ${T} migrate        旧名 (slnmix / petari) のファイルを tazuna の名前にそろえる (slnmix.config.json・
-                        .petari/・手を加えていない protocol.md・PC ごとの設定)。既定は確認だけで、--yes で変える
 
 Options:
   -h, --help            ヘルプを表示
   -v, --version         バージョンを表示
 `;
 
-/** tazuna flow を打ったときの案内 (0.43.0 で開発の流れの段と承認を無くした) */
-export const FLOW_REMOVED_NOTE = `${FLOW_COMMAND} (開発の流れの段と承認) は ${TOOL_NAME} 0.43.0 で無くなりました。承認は要りません。
-  設計書が ready になれば ${PACK_COMMAND} で実装に進み、動作確認が取れた回に AI が仕様書をコードから書き直します。
-  最後のバッチの回に AI が設計書を status=done にし、done の設計書はパックに入らなくなります。
-  前の版で完了した設計書・実装まで済んだ設計書は .tazuna/flow.json から見分けて、続きから進めます
-  (${TOOL_NAME} migrate --yes で完了した設計書の状態行を status=done にそろえるまでは、flow.json を消さないでください)。
-  流れは docs/WORKFLOW.md を見てください。
-`;
-
 export async function main(argv: string[]): Promise<number> {
   // pnpm run は "--" をそのまま渡してくる (npm と異なり消費しない) ため先頭の区切りを除く
   if (argv[0] === "--") argv = argv.slice(1);
-  // pack と migrate はそれぞれのオプション一覧を出す
-  const ownHelp = argv[0] === "pack" || argv[0] === "migrate";
+  // pack は自分のオプション一覧を出す
+  const ownHelp = argv[0] === "pack";
   if (!ownHelp && (argv.includes("-h") || argv.includes("--help"))) {
     process.stdout.write(HELP);
     return 0;
@@ -73,6 +64,11 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const first = argv[0];
+  // 同じ名前のファイルを当てたいときは ./build のように書ける
+  if (first !== undefined && Object.hasOwn(REMOVED_COMMANDS, first)) {
+    errLine(`${T} ${first} は ${T} 0.46.0 で無くなりました。${REMOVED_COMMANDS[first] ?? ""}`);
+    return 1;
+  }
   const sub: Subcommand =
     first !== undefined && (SUBCOMMANDS as readonly string[]).includes(first)
       ? (first as Subcommand)
@@ -84,10 +80,6 @@ export async function main(argv: string[]): Promise<number> {
       const { packCommand } = await import("./commands/pack.ts");
       return packCommand(rest);
     }
-    case "build": {
-      const { buildCommand } = await import("./commands/build.ts");
-      return buildCommand(rest);
-    }
     case "apply": {
       const { applyCommand } = await import("./commands/apply.ts");
       return applyCommand(rest);
@@ -95,14 +87,6 @@ export async function main(argv: string[]): Promise<number> {
     case "undo": {
       const { undoCommand } = await import("./commands/undo.ts");
       return undoCommand(rest);
-    }
-    case "show": {
-      const { showCommand } = await import("./commands/show.ts");
-      return showCommand(rest);
-    }
-    case "list": {
-      const { listCommand } = await import("./commands/list.ts");
-      return listCommand(rest);
     }
     case "protocol": {
       const { protocolCommand } = await import("./commands/protocol.ts");
@@ -115,27 +99,6 @@ export async function main(argv: string[]): Promise<number> {
     case "watch": {
       const { watchCommand } = await import("./commands/watch.ts");
       return watchCommand(rest, { input: process.stdin });
-    }
-    case "commit": {
-      const { commitCommand } = await import("./commands/commit.ts");
-      return commitCommand(rest);
-    }
-    case "verify": {
-      const { verifyCommand } = await import("./commands/verify.ts");
-      return verifyCommand(rest);
-    }
-    case "docs": {
-      const { docsCommand } = await import("./commands/docs.ts");
-      return docsCommand(rest);
-    }
-    case "flow": {
-      // 0.31.0〜0.42.0 の開発の流れ (段と承認)。0.43.0 で無くした。前の版の打ち方には案内だけ出す
-      for (const line of FLOW_REMOVED_NOTE.trimEnd().split("\n")) errLine(line);
-      return 0;
-    }
-    case "migrate": {
-      const { migrateCommand } = await import("./commands/migrate.ts");
-      return migrateCommand(rest);
     }
     default:
       process.stderr.write(`${TOOL_NAME}: "${sub}" は未実装です\n`);

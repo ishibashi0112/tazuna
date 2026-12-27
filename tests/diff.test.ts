@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffLines, intralineRanges, toSideBySideRows, type DiffOp } from "../src/core/diff.ts";
+import { diffLines, type DiffOp } from "../src/core/diff.ts";
 
 /** ops を a に適用して b を再構築する (不変条件の検証用) */
 const applyOps = (a: readonly string[], b: readonly string[], ops: DiffOp[]): string[] => {
@@ -104,74 +104,5 @@ describe("diffLines (§4.3)", () => {
       const b = Array.from({ length: rand(20) }, () => pool[rand(pool.length)] as string);
       checkValid(a, b, diffLines(a, b));
     }
-  });
-});
-
-describe("toSideBySideRows (§4.3)", () => {
-  it("same 行は左右に同じテキストと 1-based 行番号を持つ", () => {
-    const a = ["only"];
-    const rows = toSideBySideRows(a, a, diffLines(a, a));
-    expect(rows).toEqual([
-      { kind: "same", left: { no: 1, text: "only" }, right: { no: 1, text: "only" } },
-    ]);
-  });
-
-  it("連続する del/ins は change としてペア化される", () => {
-    const a = ["keep", "old1", "old2", "end"];
-    const b = ["keep", "new1", "end"];
-    const rows = toSideBySideRows(a, b, diffLines(a, b));
-    expect(rows[0]?.kind).toBe("same");
-    expect(rows[1]).toEqual({
-      kind: "change",
-      left: { no: 2, text: "old1" },
-      right: { no: 2, text: "new1" },
-    });
-    // 対応する挿入がない削除は del 単独行になる
-    expect(rows[2]).toEqual({ kind: "del", left: { no: 3, text: "old2" }, right: null });
-    expect(rows[3]?.kind).toBe("same");
-  });
-
-  it("挿入のみの行は右側だけを持つ", () => {
-    const a = ["1"];
-    const b = ["1", "2"];
-    const rows = toSideBySideRows(a, b, diffLines(a, b));
-    expect(rows[1]).toEqual({ kind: "ins", left: null, right: { no: 2, text: "2" } });
-  });
-});
-
-describe("intralineRanges (§4.3)", () => {
-  it("同一テキストは両側とも空", () => {
-    expect(intralineRanges("abc", "abc")).toEqual({ left: [], right: [] });
-  });
-
-  it("1 文字置換は両側に同じ位置の範囲を返す", () => {
-    expect(intralineRanges("abcdef", "abXdef")).toEqual({
-      left: [{ start: 2, end: 3 }],
-      right: [{ start: 2, end: 3 }],
-    });
-  });
-
-  it("挿入のみは右側だけに範囲を返す", () => {
-    const r = intralineRanges("hello world", "hello brave world");
-    expect(r.left).toEqual([]);
-    expect(r.right).toEqual([{ start: 6, end: 12 }]);
-  });
-
-  it("連続する変更文字は 1 つの範囲にまとまる", () => {
-    const r = intralineRanges("aaaa", "abba");
-    expect(r.right).toEqual([{ start: 1, end: 3 }]);
-  });
-
-  it("長すぎる行は行全体の範囲にフォールバックする", () => {
-    const long = "x".repeat(1001);
-    const r = intralineRanges(long, "y");
-    expect(r.left).toEqual([{ start: 0, end: 1001 }]);
-    expect(r.right).toEqual([{ start: 0, end: 1 }]);
-  });
-
-  it("マルチバイト文字もコードポイント単位で数える", () => {
-    const r = intralineRanges("こんにちは", "こんばんは");
-    expect(r.left).toEqual([{ start: 2, end: 4 }]);
-    expect(r.right).toEqual([{ start: 2, end: 4 }]);
   });
 });

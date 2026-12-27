@@ -1,11 +1,10 @@
 /**
  * 文書の検査 (core/docs-check.ts の checkDocs。v0.35.0、0.43.0 でコードを正にする形へ)。
- * 必須の章・ひな型の残り・大きさ・仕様書の ID とテスト・対象ファイル。どれも知らせるだけ (warning)
+ * 必須の章・ひな型の残り・大きさ・仕様書の ID とテスト・対象ファイル。どれも知らせるだけ
  */
 import { describe, expect, it } from "vitest";
 import {
   checkDocs,
-  describeDocsCounts,
   describeDocsIssues,
   isLegacySpecLayout,
   LEGACY_SPEC_MESSAGE,
@@ -13,18 +12,16 @@ import {
   readSpecIds,
   type CheckedDoc,
   type DocsCheckInput,
-  type DocsIssue,
 } from "../src/core/docs-check.ts";
 import { findIdReferences } from "../src/core/id-refs.ts";
 import { DOC_TEMPLATES } from "../src/pack/assets/docTemplates.ts";
 
 const doc = (...lines: string[]): string => lines.join("\n");
 
-const DESIGN = doc(
-  "<!-- slnmix design: status=ready blocking=0 deferred=0 -->",
-  "# 受注入力 設計書 v0.2",
+const MEMO = doc(
+  "# 作業メモ — 数量の上限",
   "",
-  "### 1-4. 業務ルール",
+  "## 決めたことと理由",
   "",
   "| ID | ルール(〜のとき、〜する) |",
   "|---|---|",
@@ -132,12 +129,12 @@ const refs = findIdReferences("tests/受注入力.test.ts", TEST_FILE);
 function input(over: Partial<DocsCheckInput> & { specText?: string } = {}): DocsCheckInput {
   const { specText, ...rest } = over;
   const docs: CheckedDoc[] = [
-    { kind: "design", path: "docs/design/受注入力.md", content: DESIGN },
+    { kind: "memo", path: "docs/MEMO.md", content: MEMO },
     { kind: "spec", path: "docs/spec/受注入力.md", content: specText ?? spec() },
   ];
   return {
     docs,
-    templates: { spec: DOC_TEMPLATES.spec, handoff: DOC_TEMPLATES.handoff, rules: DOC_TEMPLATES.rules },
+    templates: { spec: DOC_TEMPLATES.spec, rules: DOC_TEMPLATES.rules },
     refs,
     exists: (p) => p === "src/order.ts",
     ...rest,
@@ -145,16 +142,15 @@ function input(over: Partial<DocsCheckInput> & { specText?: string } = {}): Docs
 }
 
 describe("必須の章・ひな型の残り", () => {
-  it("埋めた仕様書は指摘なし (設計書の章は見ない)", () => {
+  it("埋めた仕様書は指摘なし (作業メモの章は見ない)", () => {
     expect(checkDocs(input()).issues).toEqual([]);
-    const templateDesign: CheckedDoc = { kind: "design", path: "docs/design/新規.md", content: DOC_TEMPLATES.design };
-    expect(checkDocs({ ...input(), docs: [templateDesign, ...input().docs] }).issues).toEqual([]);
+    const templateMemo: CheckedDoc = { kind: "memo", path: "docs/MEMO2.md", content: DOC_TEMPLATES.memo };
+    expect(checkDocs({ ...input(), docs: [templateMemo, ...input().docs] }).issues).toEqual([]);
   });
 
   it("ひな型のままの仕様書は、空の章・記入指示・記入例・日付の記入例を知らせる (止めない)", () => {
     const result = checkDocs(input({ specText: DOC_TEMPLATES.spec }));
     const mine = result.issues.filter((i) => i.path === "docs/spec/受注入力.md");
-    expect(mine.every((i) => i.severity === "warning")).toBe(true);
     const empty = mine.filter((i) => i.code === "empty-chapter").map((i) => i.message);
     expect(empty).toHaveLength(13);
     expect(empty[0]).toBe("章「1. 概要」が空です (該当しなければ「該当なし」と書きます)");
@@ -206,7 +202,7 @@ describe("必須の章・ひな型の残り", () => {
       .split("\n")
       .filter((line) => line.startsWith("## "))
       .join("\n\n");
-    const own = checkDocs({ ...input({ specText: legacy }), templates: { spec: legacyTemplate, handoff: DOC_TEMPLATES.handoff, rules: DOC_TEMPLATES.rules } });
+    const own = checkDocs({ ...input({ specText: legacy }), templates: { spec: legacyTemplate, rules: DOC_TEMPLATES.rules } });
     expect(own.issues.filter((i) => i.path === "docs/spec/受注入力.md")).toEqual([]);
     // 前の章が 1 つだけ (今の章立てで名前を変えただけ) なら、今までどおり章ごとに知らせる
     const renamed = spec().replace("## 3. 画面構成", "## 3. 画面と操作");
@@ -229,13 +225,13 @@ describe("必須の章・ひな型の残り", () => {
   });
 
   it("大きすぎる文書は知らせる (分ける案内)。済んだ設計書 (status=done) はパックに入れないので見ない", () => {
-    const limit = DESIGN.length + 1;
+    const limit = MEMO.length + 1;
     const issues = checkDocs(input({ sizeLimit: limit })).issues;
     expect(issues.map((i) => [i.code, i.path])).toEqual([["too-large", "docs/spec/受注入力.md"]]);
     expect(issues[0]?.message).toBe(
       `${spec().length.toLocaleString("en-US")} 文字あります (目安 ${limit.toLocaleString("en-US")} 文字。AI チャットの本文に貼れる大きさの 4 分の 1)。終わった話は消し (git に残ります)、仕様書は画面・機能ごとに分けてください`,
     );
-    const big: CheckedDoc = { kind: "design", path: "docs/design/古い.md", content: "x".repeat(200), closed: true };
+    const big: CheckedDoc = { kind: "memo", path: "docs/design/古い.md", content: "x".repeat(200), closed: true };
     expect(checkDocs({ ...input(), docs: [big], refs: [], sizeLimit: 100 }).issues).toEqual([]);
     expect(checkDocs({ ...input(), docs: [{ ...big, closed: false }], refs: [], sizeLimit: 100 }).issues.map((i) => i.code)).toEqual(["too-large"]);
   });
@@ -286,13 +282,13 @@ describe("仕様書の ID とテスト", () => {
     ]);
   });
 
-  it("テストの章・テストの名前が、どこにも無い ID を指していたら知らせる。設計書で話し合い中の ID は知っている ID", () => {
+  it("テストの章・テストの名前が、どこにも無い ID を指していたら知らせる。作業メモにある ID は知っている ID", () => {
     const text = spec({ tests: ["| R-1 | x | |", "| R-2 | x | |", "| S-1 | x | |", "| R-5 | tests/x.test.ts | |", "| R-7 | tests/x.test.ts | |"] });
     const extraRefs = findIdReferences("tests/古い.test.ts", 'it("R-9 消した", () => {});\nit("R-9 もう一つ", () => {});\n');
     const issues = checkDocs(input({ specText: text, refs: [...refs, ...extraRefs] })).issues;
     expect(issues.map((i) => [i.code, i.path, i.message])).toEqual([
       ["spec-test-unknown", "docs/spec/受注入力.md", "「テスト」の章の R-7 は、業務ルール・場面の表にありません"],
-      ["unknown-ref", "tests/古い.test.ts", "R-9 消した が指す R-9 は、設計書にも仕様書にもありません"],
+      ["unknown-ref", "tests/古い.test.ts", "R-9 消した が指す R-9 は、仕様書にも作業メモにもありません"],
     ]);
   });
 });
@@ -308,7 +304,7 @@ describe("対象ファイル", () => {
 });
 
 describe("表示", () => {
-  it("文書ごとにまとめ、行番号の順に並べる。件数の 1 行", () => {
+  it("文書ごとにまとめ、行番号の順に並べる", () => {
     const text = spec({ scenarios: [], targets: ["| src/無い.ts | |"] });
     const issues = checkDocs(input({ specText: text })).issues;
     const shown = describeDocsIssues(issues).map((l) => l.replace(/\d+ 行目/, "N 行目"));
@@ -318,11 +314,7 @@ describe("表示", () => {
       "  ! N 行目: 「テスト」の章の S-1 は、業務ルール・場面の表にありません",
       "  ! N 行目: 対象ファイルの src/無い.ts がありません (名前を変えた・消したなら、この表も直します)",
       "tests/受注入力.test.ts",
-      "  ! N 行目: S-1 受注を登録する が指す S-1 は、設計書にも仕様書にもありません",
+      "  ! N 行目: S-1 受注を登録する が指す S-1 は、仕様書にも作業メモにもありません",
     ]);
-    expect(describeDocsCounts(issues)).toBe("確かめるもの 4 件");
-    expect(describeDocsCounts([])).toBe("指摘はありません");
-    const error: DocsIssue = { severity: "error", code: "missing-target", path: "a.md", line: 1, message: "x" };
-    expect(describeDocsCounts([error])).toBe("直すもの 1 件");
   });
 });

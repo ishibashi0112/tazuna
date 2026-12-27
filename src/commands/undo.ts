@@ -21,12 +21,15 @@ import {
 import { confirm } from "../infra/prompt.ts";
 import { findProjectRoot } from "../infra/root.ts";
 import { err, out } from "../infra/term.ts";
-import { shortSha } from "./commit-apply.ts";
+import { dropFollowUp } from "./follow-up.ts";
 import { noteSeenChanges } from "./spec-sync.ts";
 
 /** この適用で作ったファイルか (巻き戻しは削除)。仕様書とコードの対応の記録は、前の中身が無ければ作ったもの */
 const isCreated = (entry: ManifestFileEntry): boolean =>
   entry.op === "create" || (entry.op === "spec-lock" && entry.beforeSha256 === null);
+
+/** コミットの短い表示 (manifest は非信頼入力なので、形が違えば空) */
+const shortSha = (sha: string): string => (/^[0-9a-f]{7,64}$/.test(sha) ? sha.slice(0, 7) : "");
 
 interface UndoAction {
   entry: ManifestFileEntry;
@@ -35,6 +38,9 @@ interface UndoAction {
   /** 適用後に手修正されている (現状 ≠ after) */
   modified: boolean;
 }
+
+/** ID が見つからないときに示す直近の履歴の数 */
+const RECENT_IDS = 5;
 
 function readHistoryFile(path: string): Uint8Array | null {
   try {
@@ -78,19 +84,19 @@ export async function undoCommand(argv: string[]): Promise<number> {
   // 巻き戻し済みの履歴をもう一度戻すと、その後の手修正を before で上書きしてしまうため対象にしない
   const id = positionals[0] ?? latestNotUndone(root, ids);
   if (id === undefined) {
-    err(`${TOOL_NAME}: 巻き戻せる履歴がありません (すべて巻き戻し済みです。${TOOL_NAME} list で確認してください)`);
+    err(`${TOOL_NAME}: 巻き戻せる履歴がありません (すべて巻き戻し済みです)`);
     return 1;
   }
   const manifest = readManifest(root, id);
   if (manifest === null) {
-    err(`${TOOL_NAME}: 履歴 ${id} が見つかりません (${TOOL_NAME} list で確認してください)`);
+    err(`${TOOL_NAME}: 履歴 ${id} が見つかりません。直近の履歴: ${ids.slice(-RECENT_IDS).reverse().join(", ")}`);
     return 1;
   }
   if (manifest.undoneAt !== undefined) {
-    err(`${TOOL_NAME}: 履歴 ${id} は巻き戻し済みです (${TOOL_NAME} list で確認してください)`);
+    err(`${TOOL_NAME}: 履歴 ${id} は巻き戻し済みです`);
     return 1;
   }
-  // tazuna がコミットした適用は git で戻す (作業ツリーだけ戻すと、コミットと食い違った変更が残るため)
+  // 前の版の tazuna commit がコミットした適用は git で戻す (作業ツリーだけ戻すと、コミットと食い違った変更が残るため)
   if (manifest.committed !== undefined) {
     const sha = typeof manifest.committed?.sha === "string" ? shortSha(manifest.committed.sha) : "";
     err(
@@ -177,6 +183,7 @@ export async function undoCommand(argv: string[]): Promise<number> {
       after: a.restoreBytes,
     })),
   );
+  dropFollowUp(root, actions.map((a) => a.entry.path));
   // 巻き戻した changes.md は再適用できるよう、二重適用検出の対象から外す (§6.1)
   try {
     markUndone(root, id, new Date());
