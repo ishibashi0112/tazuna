@@ -80,6 +80,26 @@ describe("crosscheckSpecs", () => {
     expect(found[1]?.message).toContain("「数量を入力してください。」");
   });
 
+  it("数を定数から組み立てる文言は、その数がコードにあれば食い違いにしない (0.46.0)", () => {
+    const messages = ["| M-1 | 備考が長い | 備考は 200 文字以内で入力してください。 | 止める |"];
+    const api = (max: number): CodeText => ({
+      path: "web/src/form.ts",
+      text: `const MAX = ${max};\nsetMessage(\`備考は \${MAX} 文字以内で入力してください。\`);\n`,
+    });
+    const unknown = (max: number) => check(spec({ messages }), [FORM, DESIGNER, REPOSITORY, api(max)]).filter((i) => i.code === "message-unknown");
+    expect(unknown(200)).toEqual([]);
+    // 上限を変えたら挙げる
+    expect(unknown(100)).toHaveLength(1);
+  });
+
+  it("差し込みの所を {名前} や n と書いた文言は、残りの部分で照らす (0.46.0)", () => {
+    const save: CodeText = { path: "SalesApp/FrmOrder.vb", text: 'MessageBox.Show("受注番号 " & orderNo.ToString() & " で登録しました。", "登録完了")\r\n' };
+    const unknown = (wording: string) =>
+      check(spec({ messages: [`| M-1 | 登録できた | ${wording} | 空にする |`] }), [FORM, DESIGNER, REPOSITORY, save]).filter((i) => i.code === "message-unknown");
+    for (const wording of ["受注番号 {受注番号} で登録しました。", "「受注番号 n で登録しました。」", "受注番号 N で登録しました。"]) expect(unknown(wording)).toEqual([]);
+    expect(unknown("受注番号 {受注番号} を登録しました。")).toHaveLength(1);
+  });
+
   it("名前を変えたコントロール・列・処理、増えた部品、変えたしきい値を挙げる", () => {
     const code = [
       { ...FORM, text: FORM.text.replaceAll("txtQty", "txtSuryo").replace("999999D", "499999D") },

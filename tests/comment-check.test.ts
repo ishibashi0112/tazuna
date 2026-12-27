@@ -230,8 +230,8 @@ describe("業務ルールのコメントは ID だけ (手順文 v22)", () => {
     for (const text of ["R-9: 数量が 0 以下の受注は登録しない", "R-9 数量", "R-9：締め", "R-10・R-11: 得意先と商品"]) {
       expect([text, ruleTextReason(text)]).toEqual([text, expect.stringContaining("業務ルールの中身")]);
     }
-    // ID で始まらない・別の番号 (版数・長い番号・区切りの無いもの) は挙げない
-    for (const text of ["数量のチェック (R-9)", "S-1.5 版", "R-9-1 x", "R-12345 x", "R-3abc"]) {
+    // ID で始まらない・別の番号 (版数・長い番号・区切りの無いもの)・文の中で ID を指すものは挙げない
+    for (const text of ["数量のチェック (R-9)", "S-1.5 版", "R-9-1 x", "R-12345 x", "R-3abc", "R-2 のときを除き、確認は出さない (毎回押すのが手間との要望)"]) {
       expect([text, ruleTextReason(text)]).toEqual([text, null]);
     }
   });

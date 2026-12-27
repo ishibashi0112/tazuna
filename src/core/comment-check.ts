@@ -382,13 +382,15 @@ export function isIdOnlyComment(text: string): boolean {
 
 /**
  * 業務ルール・場面の ID に続けて中身を書いたコメントか (「R-9: 数量が…」「R-9 数量が…」)。ID だけ・ID で始まらないものは null。
- * ID の後に区切り (空白か「:」) が無いもの (「R-3abc」) は別の書き方とみなす
+ * ID の後に区切り (空白か「:」) が無いもの (「R-3abc」) と、助詞が続いて文の中で ID を指しているもの
+ * (「R-2 のときを除き、確認は出さない (…の要望)」。なぜのコメントのことが多い) は数えない
  */
 export function ruleTextReason(text: string): string | null {
   const m = LEADING_IDS.exec(text);
   if (m === null) return null;
   const rest = text.slice(m[0].length);
   if (rest.trim() === "" || !/^(?:\s*[:：]|\s)/.test(rest)) return null;
+  if (/^\s+(?:の|を|は|が|に|で|と|も|へ|以外|から|まで|より)/.test(rest)) return null;
   return "ID に続けて業務ルールの中身を書いている";
 }
 

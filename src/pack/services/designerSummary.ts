@@ -24,6 +24,8 @@ export interface DesignerControl {
   typeName: string;
   /** Text プロパティの文字列リテラル(リテラル以外は取得しない) */
   text?: string | undefined;
+  /** 一覧の列の見出し(HeaderText の文字列リテラル) */
+  headerText?: string | undefined;
   /** Designer で結び付けたイベント(C# の +=)。出現順 */
   events?: DesignerEvent[] | undefined;
   children: DesignerControl[];
@@ -52,9 +54,9 @@ export interface DesignerSummary {
 const DECLARATION =
   /^\s*(?:Friend|Public|Private|Protected)(?:\s+Friend)?\s+(?:Shadows\s+)?(?:WithEvents\s+)?([A-Za-z_]\w*)\s+As\s+([A-Za-z_][\w.]*)\s*(?:'.*)?$/;
 
-/** コントロールの Text 代入: Me.btnSave.Text = "保存" */
+/** コントロールの Text・一覧の列の HeaderText の代入: Me.btnSave.Text = "保存" / Me.colQty.HeaderText = "数量" */
 const CONTROL_TEXT =
-  /^\s*Me\.([A-Za-z_]\w*)\.Text\s*=\s*"((?:[^"]|"")*)"/;
+  /^\s*Me\.([A-Za-z_]\w*)\.(Text|HeaderText)\s*=\s*"((?:[^"]|"")*)"/;
 
 /** フォーム自身の Text 代入: Me.Text = "受注入力" */
 const FORM_TEXT = /^\s*Me\.Text\s*=\s*"((?:[^"]|"")*)"/;
@@ -65,10 +67,10 @@ const CONTROLS_ADD =
 
 /**
  * 一括追加: Me.mnuMain.Items.AddRange(New ... {Me.mnuFile, Me.mnuEdit})
- * Controls(VS2003 世代) / Items / DropDownItems(メニュー・ツールバー)を対象
+ * Controls(VS2003 世代) / Items / DropDownItems(メニュー・ツールバー)/ Columns(一覧の列)を対象
  */
 const ADD_RANGE =
-  /\bMe(?:\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?\.(?:Controls|Items|DropDownItems)\.AddRange\([^{]*\{([^}]*)\}/;
+  /\bMe(?:\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))?\.(?:Controls|Items|DropDownItems|Columns)\.AddRange\([^{]*\{([^}]*)\}/;
 
 /** Partial Class OrderForm(属性行・コメント行は対象外) */
 const CLASS_NAME = /\bClass\s+([A-Za-z_]\w*)/;
@@ -100,9 +102,7 @@ export function parseDesignerVb(source: string): DesignerSummary {
 
   let className: string | undefined;
   let formText: string | undefined;
-  const declared = new Map<string, { typeName: string; text?: string }>();
-  /** 子コントロール名 → 親コントロール名(undefined = フォーム直下と判明) */
-  const parentOf = new Map<string, string | undefined>();
+  const found = emptyFindings();
 
   for (const line of lines) {
     const trimmed = line.trimStart();
@@ -120,16 +120,13 @@ export function parseDesignerVb(source: string): DesignerSummary {
       const name = declaration[1] ?? "";
       const typeName = declaration[2] ?? "";
       if (name !== "components" && !isInfrastructureType(typeName)) {
-        declared.set(name, { typeName: shortenTypeName(typeName) });
+        found.declared.set(name, shortenTypeName(typeName));
       }
       continue;
     }
     const controlText = CONTROL_TEXT.exec(line);
     if (controlText !== null) {
-      const entry = declared.get(controlText[1] ?? "");
-      if (entry !== undefined && entry.text === undefined) {
-        entry.text = unescapeVbString(controlText[2] ?? "");
-      }
+      recordText(found, controlText[1] ?? "", controlText[2] ?? "", unescapeVbString(controlText[3] ?? ""));
       continue;
     }
     const formTextMatch = FORM_TEXT.exec(line);
@@ -139,7 +136,7 @@ export function parseDesignerVb(source: string): DesignerSummary {
     }
     const add = CONTROLS_ADD.exec(line);
     if (add !== null) {
-      recordParent(parentOf, declared, add[1] ?? "", [add[2] ?? ""]);
+      recordParent(found.parentOf, add[1], [add[2] ?? ""]);
       continue;
     }
     const addRange = ADD_RANGE.exec(line);
@@ -147,23 +144,91 @@ export function parseDesignerVb(source: string): DesignerSummary {
       const children = [...(addRange[2] ?? "").matchAll(/Me\.([A-Za-z_]\w*)/g)].map(
         (m) => m[1] ?? "",
       );
-      recordParent(parentOf, declared, addRange[1] ?? "", children);
+      recordParent(found.parentOf, addRange[1], children);
     }
   }
 
-  // 宣言順にノードを作り、親が特定できたものだけ入れ子にする
+  return buildSummary(found, className, formText);
+}
+
+/**
+ * 1 つの Designer から読み取ったもの。コントロールの宣言はファイルの末尾(InitializeComponent の後)に
+ * あるのが普通なので、Text・親子・イベントは名前のまま控え、最後に宣言と突き合わせる
+ */
+interface DesignerFindings {
+  /** コントロール名 → 表示用の型名。宣言順 */
+  declared: Map<string, string>;
+  texts: Map<string, string>;
+  headerTexts: Map<string, string>;
+  /** 子の名前 → 親のチェーン(例: "pnlHeader" / "SplitContainer1.Panel1" / undefined = フォーム直下) */
+  parentOf: Map<string, string | undefined>;
+  events: { control: string | undefined; event: DesignerEvent }[];
+}
+
+const emptyFindings = (): DesignerFindings => ({
+  declared: new Map(),
+  texts: new Map(),
+  headerTexts: new Map(),
+  parentOf: new Map(),
+  events: [],
+});
+
+/** Text / HeaderText を控える。同じものへの 2 回目以降の代入は見ない */
+function recordText(found: DesignerFindings, name: string, property: string, value: string): void {
+  const texts = property === "HeaderText" ? found.headerTexts : found.texts;
+  if (!texts.has(name)) {
+    texts.set(name, value);
+  }
+}
+
+/** 親の候補を控える。既に親が付いた子は上書きしない */
+function recordParent(
+  parentOf: Map<string, string | undefined>,
+  parentChain: string | undefined,
+  children: readonly string[],
+): void {
+  for (const child of children) {
+    if (!parentOf.has(child)) {
+      parentOf.set(child, parentChain);
+    }
+  }
+}
+
+/** 控えたものを宣言と突き合わせ、宣言順のノードを、親が特定できたものだけ入れ子にする */
+function buildSummary(
+  found: DesignerFindings,
+  className: string | undefined,
+  formText: string | undefined,
+): DesignerSummary {
   const nodes = new Map<string, DesignerControl>();
-  for (const [name, entry] of declared) {
-    const node: DesignerControl = { name, typeName: entry.typeName, children: [] };
-    if (entry.text !== undefined) {
-      node.text = entry.text;
+  for (const [name, typeName] of found.declared) {
+    const node: DesignerControl = { name, typeName, children: [] };
+    const text = found.texts.get(name);
+    if (text !== undefined) {
+      node.text = text;
+    }
+    const headerText = found.headerTexts.get(name);
+    if (headerText !== undefined) {
+      node.headerText = headerText;
     }
     nodes.set(name, node);
   }
+  const formEvents: DesignerEvent[] = [];
+  for (const { control, event } of found.events) {
+    if (control === undefined) {
+      formEvents.push(event);
+      continue;
+    }
+    const node = nodes.get(control);
+    if (node !== undefined) {
+      (node.events ??= []).push(event);
+    }
+  }
   const rootControls: DesignerControl[] = [];
   for (const [name, node] of nodes) {
-    const parentName = parentOf.get(name);
-    const parent = parentName === undefined ? undefined : nodes.get(parentName);
+    const chain = found.parentOf.get(name);
+    // SplitContainer1.Panel1 のような内部パネルは先頭の要素へ寄せる
+    const parent = chain === undefined ? undefined : (nodes.get(chain) ?? nodes.get(chain.split(".")[0] ?? ""));
     if (parent !== undefined && parent !== node) {
       parent.children.push(node);
     } else {
@@ -171,44 +236,17 @@ export function parseDesignerVb(source: string): DesignerSummary {
     }
   }
 
-  const summary: DesignerSummary = {
-    rootControls,
-    controlCount: declared.size,
-  };
+  const summary: DesignerSummary = { rootControls, controlCount: nodes.size };
   if (className !== undefined) {
     summary.className = className;
   }
   if (formText !== undefined) {
     summary.formText = formText;
   }
+  if (formEvents.length > 0) {
+    summary.formEvents = formEvents;
+  }
   return summary;
-}
-
-/**
- * 親チェーン(例: "pnlHeader" / "SplitContainer1.Panel1" / undefined=フォーム直下)
- * を宣言済みコントロール名へ解決して記録する。既に親が付いた子は上書きしない
- */
-function recordParent(
-  parentOf: Map<string, string | undefined>,
-  declared: Map<string, { typeName: string }>,
-  parentChain: string | undefined,
-  children: string[],
-): void {
-  let parentName: string | undefined;
-  if (parentChain !== undefined) {
-    if (declared.has(parentChain)) {
-      parentName = parentChain;
-    } else {
-      // SplitContainer1.Panel1 のような内部パネルは先頭要素へ寄せる
-      const firstSegment = parentChain.split(".")[0] ?? "";
-      parentName = declared.has(firstSegment) ? firstSegment : undefined;
-    }
-  }
-  for (const child of children) {
-    if (!parentOf.has(child) && child !== parentName) {
-      parentOf.set(child, parentName);
-    }
-  }
 }
 
 /** サマリーを「- name: Type — Text "..."」のインデント付き行にする */
@@ -218,7 +256,9 @@ export function renderDesignerControlLines(
   lines: string[] = [],
 ): string[] {
   for (const control of controls) {
-    const textPart = control.text === undefined ? "" : ` — Text "${control.text}"`;
+    const textPart =
+      (control.text === undefined ? "" : ` — Text "${control.text}"`) +
+      (control.headerText === undefined ? "" : ` — HeaderText "${control.headerText}"`);
     const eventsPart =
       control.events === undefined || control.events.length === 0 ? "" : ` — イベント ${formatDesignerEvents(control.events)}`;
     lines.push(`${"  ".repeat(depth)}- ${control.name}: ${control.typeName}${textPart}${eventsPart}`);
@@ -243,8 +283,8 @@ const CS_DECLARATION =
 /** C# の文字列リテラル("..." のエスケープ付き、または @"..." の逐語的文字列) */
 const CS_STRING = String.raw`(?:"((?:[^"\\]|\\.)*)"|@"((?:[^"]|"")*)")`;
 
-/** コントロールの Text 代入: this.btnSave.Text = "保存"; / btnSave.Text = "保存"; */
-const CS_CONTROL_TEXT = new RegExp(String.raw`^\s*(?:this\.)?([A-Za-z_]\w*)\.Text\s*=\s*${CS_STRING}\s*;`);
+/** コントロールの Text・一覧の列の HeaderText の代入: this.btnSave.Text = "保存"; / btnSave.Text = "保存"; */
+const CS_CONTROL_TEXT = new RegExp(String.raw`^\s*(?:this\.)?([A-Za-z_]\w*)\.(Text|HeaderText)\s*=\s*${CS_STRING}\s*;`);
 
 /** フォーム自身の Text 代入: this.Text = "受注入力"; / Text = "受注入力"; */
 const CS_FORM_TEXT = new RegExp(String.raw`^\s*(?:this\.)?Text\s*=\s*${CS_STRING}\s*;`);
@@ -255,7 +295,7 @@ const CS_CONTROLS_ADD =
 
 /** 一括追加: this.mnuMain.Items.AddRange(new ToolStripItem[] { this.mnuFile, this.mnuEdit }); */
 const CS_ADD_RANGE =
-  /^\s*(?:this\.)?(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*?)\.)?(?:Controls|Items|DropDownItems)\.AddRange\([^{]*\{([^}]*)\}/;
+  /^\s*(?:this\.)?(?:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*?)\.)?(?:Controls|Items|DropDownItems|Columns)\.AddRange\([^{]*\{([^}]*)\}/;
 
 /**
  * イベントの結び付け: this.btnSave.Click += new System.EventHandler(this.btnSave_Click);
@@ -366,12 +406,7 @@ function joinCsStatements(source: string): string[] {
 export function parseDesignerCs(source: string): DesignerSummary {
   let className: string | undefined;
   let formText: string | undefined;
-  const declared = new Map<string, { typeName: string; text?: string; events: DesignerEvent[] }>();
-  const parentOf = new Map<string, string | undefined>();
-  const formEvents: DesignerEvent[] = [];
-  /** 宣言より前に出てくる Text・イベント(C# はフィールド宣言がファイルの末尾にある) */
-  const texts = new Map<string, string>();
-  const events: { control: string | undefined; event: DesignerEvent }[] = [];
+  const found = emptyFindings();
 
   for (const line of joinCsStatements(source)) {
     const trimmed = line.trimStart();
@@ -389,7 +424,7 @@ export function parseDesignerCs(source: string): DesignerSummary {
       const typeName = declaration[1] ?? "";
       const name = declaration[2] ?? "";
       if (name !== "components" && !isInfrastructureType(typeName)) {
-        declared.set(name, { typeName: shortenTypeName(typeName), events: [] });
+        found.declared.set(name, shortenTypeName(typeName));
       }
       continue;
     }
@@ -404,15 +439,15 @@ export function parseDesignerCs(source: string): DesignerSummary {
     const controlText = CS_CONTROL_TEXT.exec(line);
     if (controlText !== null) {
       const name = controlText[1] ?? "";
-      if (name !== "this" && !texts.has(name)) {
-        texts.set(name, unescapeCsString(controlText[2], controlText[3]));
+      if (name !== "this") {
+        recordText(found, name, controlText[2] ?? "", unescapeCsString(controlText[3], controlText[4]));
       }
       continue;
     }
     const add = CS_CONTROLS_ADD.exec(line);
     if (add !== null) {
       const parent = add[1] === "this" ? undefined : add[1];
-      recordParentLater(parentOf, parent, [add[2] ?? ""]);
+      recordParent(found.parentOf, parent, [add[2] ?? ""]);
       continue;
     }
     const addRange = CS_ADD_RANGE.exec(line);
@@ -422,92 +457,17 @@ export function parseDesignerCs(source: string): DesignerSummary {
         .split(",")
         .map((part) => part.trim().replace(/^this\./, ""))
         .filter((part) => /^[A-Za-z_]\w*$/.test(part));
-      recordParentLater(parentOf, parent, children);
+      recordParent(found.parentOf, parent, children);
       continue;
     }
     const event = CS_EVENT.exec(line);
     if (event !== null) {
-      events.push({
+      found.events.push({
         control: event[1] === "this" ? undefined : event[1],
         event: { event: event[2] ?? "", handler: event[3] ?? "" },
       });
     }
   }
 
-  for (const [name, text] of texts) {
-    const entry = declared.get(name);
-    if (entry !== undefined && entry.text === undefined) {
-      entry.text = text;
-    }
-  }
-  for (const { control, event } of events) {
-    if (control === undefined) {
-      formEvents.push(event);
-      continue;
-    }
-    declared.get(control)?.events.push(event);
-  }
-  // 親の名前を宣言済みのコントロールへ解決する(SplitContainer1.Panel1 は先頭の要素へ寄せる)
-  const resolvedParentOf = new Map<string, string | undefined>();
-  for (const [child, chain] of parentOf) {
-    let parentName: string | undefined;
-    if (chain !== undefined) {
-      if (declared.has(chain)) {
-        parentName = chain;
-      } else {
-        const firstSegment = chain.split(".")[0] ?? "";
-        parentName = declared.has(firstSegment) ? firstSegment : undefined;
-      }
-    }
-    if (child !== parentName) {
-      resolvedParentOf.set(child, parentName);
-    }
-  }
-
-  const nodes = new Map<string, DesignerControl>();
-  for (const [name, entry] of declared) {
-    const node: DesignerControl = { name, typeName: entry.typeName, children: [] };
-    if (entry.text !== undefined) {
-      node.text = entry.text;
-    }
-    if (entry.events.length > 0) {
-      node.events = entry.events;
-    }
-    nodes.set(name, node);
-  }
-  const rootControls: DesignerControl[] = [];
-  for (const [name, node] of nodes) {
-    const parentName = resolvedParentOf.get(name);
-    const parent = parentName === undefined ? undefined : nodes.get(parentName);
-    if (parent !== undefined && parent !== node) {
-      parent.children.push(node);
-    } else {
-      rootControls.push(node);
-    }
-  }
-
-  const summary: DesignerSummary = { rootControls, controlCount: declared.size };
-  if (className !== undefined) {
-    summary.className = className;
-  }
-  if (formText !== undefined) {
-    summary.formText = formText;
-  }
-  if (formEvents.length > 0) {
-    summary.formEvents = formEvents;
-  }
-  return summary;
-}
-
-/** 親の候補を記録する(C# は宣言が後ろにあるため、名前の解決は最後に行う)。既に親が付いた子は上書きしない */
-function recordParentLater(
-  parentOf: Map<string, string | undefined>,
-  parentChain: string | undefined,
-  children: string[],
-): void {
-  for (const child of children) {
-    if (!parentOf.has(child)) {
-      parentOf.set(child, parentChain);
-    }
-  }
+  return buildSummary(found, className, formText);
 }

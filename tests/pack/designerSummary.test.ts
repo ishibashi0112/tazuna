@@ -241,3 +241,61 @@ suite("designerSummary: C# のエッジケース", () => {
     assert.strictEqual(parseDesignerCs("this.Controls.Add(\n<<<>>>\n((((").controlCount, 0);
   });
 });
+
+suite("designerSummary: 宣言が InitializeComponent の後にある Designer.vb(Visual Studio が書く普通の形)", () => {
+  const source = [
+    "Partial Class FrmOrder",
+    "    Inherits System.Windows.Forms.Form",
+    "    Private Sub InitializeComponent()",
+    "        Me.pnlHeader = New System.Windows.Forms.Panel()",
+    "        Me.pnlHeader.Controls.Add(Me.Label1)",
+    '        Me.Label1.Text = "得意先コード"',
+    "        Me.dgvLines.Columns.AddRange(New System.Windows.Forms.DataGridViewColumn() {Me.colItem, Me.colQty})",
+    '        Me.colItem.HeaderText = "商品コード"',
+    '        Me.colQty.HeaderText = "数量"',
+    "        Me.Controls.Add(Me.dgvLines)",
+    "        Me.Controls.Add(Me.pnlHeader)",
+    '        Me.Text = "受注入力"',
+    "    End Sub",
+    "    Friend WithEvents pnlHeader As System.Windows.Forms.Panel",
+    "    Friend WithEvents Label1 As System.Windows.Forms.Label",
+    "    Friend WithEvents dgvLines As System.Windows.Forms.DataGridView",
+    "    Friend WithEvents colItem As System.Windows.Forms.DataGridViewTextBoxColumn",
+    "    Friend WithEvents colQty As System.Windows.Forms.DataGridViewTextBoxColumn",
+    "End Class",
+  ];
+
+  test("ラベルの文字・入れ子・一覧の列の見出しを拾う", () => {
+    const summary = parseDesignerVb(source.join("\r\n"));
+    assert.strictEqual(summary.formText, "受注入力");
+    assert.deepStrictEqual(renderDesignerControlLines(summary.rootControls), [
+      "- pnlHeader: Panel",
+      '  - Label1: Label — Text "得意先コード"',
+      "- dgvLines: DataGridView",
+      '  - colItem: DataGridViewTextBoxColumn — HeaderText "商品コード"',
+      '  - colQty: DataGridViewTextBoxColumn — HeaderText "数量"',
+    ]);
+  });
+
+  test("C# でも一覧の列を入れ子にして見出しを拾う", () => {
+    const summary = parseDesignerCs(
+      [
+        "partial class FrmOrder",
+        "{",
+        "    private void InitializeComponent()",
+        "    {",
+        "        this.dgvLines.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] {",
+        "            this.colItem});",
+        '        this.colItem.HeaderText = "商品コード";',
+        "    }",
+        "    private System.Windows.Forms.DataGridView dgvLines;",
+        "    private System.Windows.Forms.DataGridViewTextBoxColumn colItem;",
+        "}",
+      ].join("\n"),
+    );
+    assert.deepStrictEqual(renderDesignerControlLines(summary.rootControls), [
+      "- dgvLines: DataGridView",
+      '  - colItem: DataGridViewTextBoxColumn — HeaderText "商品コード"',
+    ]);
+  });
+});
