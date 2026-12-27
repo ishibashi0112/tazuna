@@ -70,6 +70,12 @@ describe("案内の文面", () => {
     expect(describeWatchInput({ kind: "command", command: "pack" })).toBeNull();
   });
 
+  it("前の版にあったキーは、無くなったことと代わりのやり方を書く", () => {
+    expect(describeWatchInput({ kind: "unknown", text: "b" })).toContain("b は tazuna 0.46.0 で無くなりました。Visual Studio でビルドし");
+    expect(describeWatchInput({ kind: "unknown", text: "V" })).toContain("v は tazuna 0.46.0 で無くなりました");
+    expect(describeWatchInput({ kind: "unknown", text: "s" })).toContain("仕様書を今のコードに合わせて");
+  });
+
   it("適用の後の案内は、差分の見方と戻し方 (--root 付きで始めた watch はそのルート)", () => {
     const applied = { kind: "applied" as const, files: 1, reportCopied: false };
     expect(describeWatchResult(applied, { path: "c.md", tidy: null, rootOption: null }).details).toEqual([

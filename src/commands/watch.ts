@@ -250,12 +250,23 @@ export function describeWatchGuide(options: { keys: boolean }): string {
   return "引き続き待っています ― 打って Enter: p パックを作る / c 貼るものをもう一度コピー / h 一覧 (Ctrl+C で終了)";
 }
 
+/** 0.46.0 で無くしたキーと、代わりのやり方 (前の版の打ち方のままでも迷わないように) */
+const REMOVED_KEYS: Readonly<Record<string, string>> = {
+  b: "Visual Studio でビルドし、エラーの一覧をチャットに貼ってください",
+  v: "ビルドやテストは、使っているツールでそのまま走らせてください",
+  s: "仕様書のずれは次のパックに自動で書き添えます。すぐに合わせるときは、チャットで「仕様書を今のコードに合わせて」と頼んでください",
+};
+
 /** 打ったものがコマンドでなかったとき・貼り付けとみなしたときの行 (それ以外は null)。純粋関数 */
 export function describeWatchInput(input: WatchInput): string | null {
   if (input.kind === "pasted") {
     return `${input.lines} 行がまとめて入力されたため、貼り付けとみなして何もしていません (コマンドは 1 文字を打って Enter)`;
   }
   if (input.kind === "unknown") {
+    const key = input.text.toLowerCase();
+    if (Object.hasOwn(REMOVED_KEYS, key)) {
+      return `${key} は ${TOOL_NAME} 0.46.0 で無くなりました。${REMOVED_KEYS[key] ?? ""}`;
+    }
     return `「${input.text.length > 20 ? `${input.text.slice(0, 20)}…` : input.text}」はコマンドではありません`;
   }
   return null;
