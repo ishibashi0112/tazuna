@@ -1,10 +1,10 @@
 ---
-title: AI チャットで開発し、仕様書で判断する
-description: tazuna は、許可されたチャット AI だけで開発を進めるための CLI です。AI は PC に触れず、仕様書は AI が今のコードから書くので、コードを読まずに仕様書で判断できます。
+title: パックを貼って、やりたいことを書くだけ
+description: tazuna は、許可されたチャット AI だけで開発を進めるための CLI です。プロジェクトの全体像を 1 つのパックにまとめて渡し、返ってきた変更をコードに当てます。仕様書はコードと一緒に直ります。
 template: splash
 hero:
-  title: AI チャットで開発し、仕様書で判断する。
-  tagline: 設計も追加の仕様も、今までどおり AI チャットと相談して決めます。動作確認が取れたら、AI が仕様書を今のコードから書き直すので、あなたはコードを読まずに、仕様書の差分で意図どおりかを判断できます。コードを渡すのも、確かめて当てるのも、あなたの PC の tazuna です。
+  title: パックを貼って、やりたいことを書くだけ。
+  tagline: プロジェクトの全体像を 1 つのパックにまとめて AI チャットに渡し、返ってきた変更をあなたの PC でコードに当てます。仕様書は頼まなくてもコードと一緒に直り、コメントは増えません。
   actions:
     - text: はじめる
       link: /getting-started/
@@ -26,21 +26,20 @@ import Boundary from "../../components/Boundary.astro";
 ## AI に手綱を渡さずに、AI と開発する
 
 AI は PC に一切触れません。行き来するのは、あなたが貼るパックと、あなたが保存する changes.md の 2 つだけです。
-コード・テスト・Git・適用の履歴は、すべてあなたの PC に残ります。
+コード・Git・適用の履歴は、すべてあなたの PC に残ります。
 
 <Boundary />
 
 tazuna は通信もしません。AI エージェントを使えない会社でも、許可されたチャット AI (M365 Copilot Chat など) だけで
-進められます。docs/ の設計書・仕様書を使わないプロジェクトでは、コードを渡して変更を安全に当てる道具として使え、
-あとから[画面ごとに仕様書を作る](/flow/adopt/)こともできます。
+進められます。
 
 ## 読むところ
 
 <CardGrid>
   <LinkCard title="tazuna とは" description="何をする道具か、AI エージェントとどう違うか" href="/about/" />
-  <LinkCard title="3 者の役割" description="決めて判断するのはあなた、書くのは AI、確かめて当てるのは tazuna" href="/roles/" />
-  <LinkCard title="全体の流れ" description="設計 → 実装 → 仕様書をコードから書き直す、の 1 回分" href="/flow/overview/" />
+  <LinkCard title="はじめる" description="インストール、初回のセットアップ、最初の 1 往復" href="/getting-started/" />
+  <LinkCard title="全体の流れ" description="頼む → 当てる → 仕様書の差分で確かめる" href="/flow/overview/" />
   <LinkCard title="仕様書で判断する" description="仕様書の章立てと、差分の読み方" href="/flow/spec/" />
-  <LinkCard title="デモで見る" description="既存の画面に 1 つの変更を入れるまでを、場面ごとに再生する" href="/flow/demo/" />
+  <LinkCard title="大きい作業と作業メモ" description="1 回で終わらない作業を、日をまたいで続ける" href="/flow/memo/" />
   <LinkCard title="導入審査の方へ" description="通信・依存・外部コマンド・残るファイル" href="/security/" />
 </CardGrid>

@@ -1,8 +1,8 @@
 ---
 /**
  * 全体の流れのスイムレーン図。3 本のレーン (あなた・AI チャット・tazuna) に段ごとの作業を置き、
- * あなたが読んで判断する所をひし形、意図と違うときの差し戻しを破線の矢印で描く (0.43.0。承認の手続きは無い)。
- * 段は設計書を使わないふだんの変更 (0.44.0: 相談 → 実装 → 仕様書)。
+ * あなたが読んで判断する所をひし形、意図と違うときの差し戻しを破線の矢印で描く (承認の手続きは無い)。
+ * 段は相談 → 変更 → 確認 (0.46.0。仕様書はコードと同じ changes.md で直る)。
  * 箱は HTML (文字が折り返す)、矢印は箱の位置から SVG に描く (幅が変わったら描き直す)。
  */
 
@@ -24,8 +24,8 @@ interface Step {
 
 const STEPS: Step[] = [
   { stage: "相談", you: "やりたいこと|を伝える", youSub: "パックを貼って", ai: "曖昧な所を|聞く", aiSub: "推奨の答え|つき", tz: "待つ", tzSub: "質問だけなら|何も当てない", gate: "答える", look: "推奨どおりでも可" },
-  { stage: "実装", you: "changes.md|を保存", youSub: "同じチャットで", ai: "コードを書く", aiSub: "決めたことを|「決定:」に", tz: "当てる", tzSub: "コメントを|知らせる", gate: "確かめる", look: "ビルドと画面" },
-  { stage: "仕様書", you: "「動作確認|OK」と|伝える", youSub: "同じチャットで", ai: "仕様書を|書き直す", aiSub: "今のコード|から", tz: "文書を検査", tzSub: "docs check", gate: "読む", look: "仕様書の差分" },
+  { stage: "変更", you: "changes.md|を保存", youSub: "同じチャットで", ai: "コードと|仕様書を|書く", aiSub: "1 つの|changes.md で", tz: "当てる", tzSub: "合わなければ|何も書かない", gate: "読む", look: "仕様書の差分" },
+  { stage: "確認", you: "ビルドして|動かす", youSub: "エラーは|貼るだけ", ai: "違う所を|直す", aiSub: "仕様書も|一緒に", tz: "当てる", tzSub: "undo で|戻せる", gate: "確かめる", look: "画面の動き" },
 ];
 
 /** 最後の行 (完了) */
@@ -64,7 +64,7 @@ const parts = (text: string) => text.split("|");
             </div>
             <div class="node t" style={`grid-column: 4; grid-row: ${task}`} data-n={`t${i}`}>
               <b>{parts(s.tz).map((x) => <span>{x}</span>)}</b>
-              <small class={s.tzSub === "docs check" ? "mono" : undefined}>{parts(s.tzSub).map((x) => <span>{x}</span>)}</small>
+              <small>{parts(s.tzSub).map((x) => <span>{x}</span>)}</small>
             </div>
             <div class="gate" style={`grid-column: 2; grid-row: ${gate}`} data-n={`g${i}`}>
               <b>{s.gate}</b>
@@ -80,7 +80,7 @@ const parts = (text: string) => text.split("|");
       <span aria-hidden="true"><i>完</i><i>了</i></span>
     </div>
     <div class="node h end" style={`grid-column: 2; grid-row: ${END_ROW}`} data-n="end">
-      <b>次の変更へ</b>
+      <b>次の依頼へ</b>
       <small><span>同じチャットで</span><span>続けてよい</span></small>
     </div>
   </div>

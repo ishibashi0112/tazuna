@@ -44,6 +44,14 @@ Usage:
   ${T} protocol       AI への規約文を標準出力に出す (パックには内蔵の規約文が自動で入る。
                         repomix など別の道具で使うとき用)
 
+changes.md を当てるときのオプション:
+  --clip                クリップボードの changes.md を当てる
+  --dry-run             検証と差分の表示だけ (書き込まない)
+  --force               適用済みの changes.md をもう一度当てる
+  --partial             当てられた所だけを書く (既定は、1 つでも合わなければ何も書かない)
+  --root <dir>          プロジェクトのルートを指定する
+  -y, --yes             確認を省く
+
 Options:
   -h, --help            ヘルプを表示
   -v, --version         バージョンを表示
