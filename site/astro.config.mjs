@@ -59,6 +59,7 @@ export default defineConfig({
           label: "毎日の使い方",
           items: [
             { label: "1 回の往復", slug: "daily/loop" },
+            { label: "VS Code で使う", slug: "daily/vscode" },
             { label: "パック", slug: "pack" },
             { label: "うまくいかないとき", slug: "daily/trouble" },
           ],

@@ -33,6 +33,7 @@ git の履歴、経緯は設計書 §17 にある。**外部コマンドはク�
   `site/dist/` に静的な HTML。Vercel は Root Directory を `site` にして取り込む。docs/ の文書の要点をページに分けたもので、
   正本は docs/ のまま。利用者に見える挙動 (コマンド・キー・章立て・手順文) を変えたら、該当のページも直す。
   外部のフォント・解析・通信は入れない (導入審査の説明と同じ線引き)。依存の版は固定し、`minimumReleaseAge` を守る
+- VS Code の拡張機能は `vscode/` (下記「VS Code の拡張機能」)。使い方は `vscode/README.md`・WORKFLOW.md の 8 章・サイトの daily/vscode
 - 導入審査向けの説明 (通信・依存・外部コマンド・残るファイル) は `docs/SECURITY-REVIEW.md`。依存・起動する外部
   コマンド・通信・書き込むファイル・パックに入るもの・伏せ方を変えたら同書の表と対象バージョンを更新する
 - ツール名は `src/brand.ts` の定数 1 か所 (tazuna。2026-11-01 に petari から改名。設計書 §25.8-1)。案内・出力の
@@ -242,6 +243,23 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
 - **コメントの検査** core/comment-check.ts (純粋): changes.md が足した・変えた行だけを見て、経緯 (historyReason)・コメントアウト
   (commentedCodeReason)・ID に続けて書いた業務ルールの中身 (ruleTextReason。docs/ 連携があるときだけ)・Designer の手書きを知らせる。
   文の中の「変更する」「追加料金」「変更前の」は数えない (説明のコメントと見分けられないため)。言語は source-lexer の言語 + VB + SQL
+
+### VS Code の拡張機能 (`vscode/`。2026-12-29)
+
+利用者の「`npx tazuna watch` を打つことすら面倒」から。コマンドと同じ往復をパネルのボタンで回す。決めた理由は設計書 §17 の 2026-12-29。
+
+- `vscode/` は独立した pnpm のプロジェクト (`site/` と同じ扱い)。npm の tazuna には入らない。版は tazuna と別 (`vscode/package.json`)。
+  `cd vscode && pnpm install && pnpm typecheck && pnpm run package` で `tazuna.vsix`。テストはルートの vitest (`tests/vscode-*.test.ts`)
+- **tazuna を子プロセスで起動せず、`src/` を VS Code の中で動かす**。端末への出力・クリップボード・確認だけを `src/infra/host.ts` で
+  差し替える。`src/` に端末・クリップボード・標準入力を足すときは必ず term.ts / clipboard.ts / prompt.ts を通す (直接書くと拡張で消える)。
+  `src/` の戻り値 (runApply の historyId・failedFiles・report、targetResolver の candidates) を拡張が使う
+- `src/session.ts` (状態の移り変わり)・`src/view.ts` (状態 → 画面の中身の純粋関数) は vscode を import しない。vscode に触れるのは
+  extension.ts / panel.ts / diff.ts だけ。画面の文字は `textContent` でだけ入れる (changes.md 由来の文字があるため)。CSP で外部を読ませない
+- 待ち受けは watch と同じ印 (watch-lock.ts) を使い、動いているものからは奪わない。印を取るのは、いちばん後にパックを作った
+  プロジェクトの窓だけ。使ったことのあるほかのプロジェクトのフォルダーは見に行かない (切れたネットワークドライブで VS Code が止まるため)
+- 依存ゼロ・通信なし・待ち受けなしは tazuna と同じ。開発依存は `@types/node`・`@types/vscode`・`typescript` だけで、`@vscode/vsce` は
+  版を固定して `pnpm dlx` で使う。`@types/vscode` の版は `engines.vscode` (1.100) にそろえる
+- Windows の実機では未確認。発行者の名前 (`publisher`) は仮
 
 ### 改名 (petari → tazuna、2026-11-01、v0.15.0)
 

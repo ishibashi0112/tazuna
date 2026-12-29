@@ -166,6 +166,12 @@ export interface ApplyResult {
   files: number;
   /** 失敗レポートをクリップボードへコピーしたか */
   reportCopied: boolean;
+  /** applied のとき、その履歴の ID */
+  historyId?: string;
+  /** failed のとき、合わなかった所 (ルート相対のパスと件数)。形式の誤りで読めなかったときは空 */
+  failedFiles?: { path: string; count: number }[];
+  /** failed のとき、AI チャットに貼る失敗レポート */
+  report?: string;
 }
 
 export async function applyCommand(argv: string[], detected?: DetectedChanges): Promise<number> {
@@ -175,12 +181,18 @@ export async function applyCommand(argv: string[], detected?: DetectedChanges): 
 /** 適用の本体。applyCommand と tazuna watch が使う */
 export async function runApply(argv: string[], detected?: DetectedChanges): Promise<ApplyResult> {
   let reportCopied = false;
+  let lastReport = "";
   const done = (kind: ApplyOutcomeKind, code: number, files = 0): ApplyResult => ({
     code,
     kind,
     files,
     reportCopied,
   });
+  const failed = (failures: readonly { path: string }[]): ApplyResult => {
+    const counts = new Map<string, number>();
+    for (const f of failures) counts.set(f.path, (counts.get(f.path) ?? 0) + 1);
+    return { ...done("failed", 1), failedFiles: [...counts].map(([path, count]) => ({ path, count })), report: lastReport };
+  };
   const { values, positionals } = parseArgs({
     args: argv,
     options: {
@@ -209,6 +221,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   // レポートを標準出力へ出し、クリップボードにもコピーする (§7)。
   // 既定 (clipReportOnFailure: true) で自動コピーし、config で無効化できる。--clip-report は常に有効
   const emitReport = async (report: string): Promise<void> => {
+    lastReport = report;
     out(report);
     if (values["clip-report"] || config.clipReportOnFailure) {
       try {
@@ -302,7 +315,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
   if (issues.length > 0) {
     err(`${TOOL_NAME}: changes.md の構文エラーです。何も書き込んでいません。\n`);
     await emitReport(buildParseErrorReport(issues));
-    return done("failed", 1);
+    return failed([]);
   }
   if (repairs.length > 0) {
     out(`規約からの軽微な逸脱 ${repairs.length} 件を自動補正して解釈しました:`);
@@ -410,7 +423,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     await emitReport(
       buildFailureReport(plan.failures, { outcomes: plan.outcomes, nothingWritten: true }),
     );
-    return done("failed", 1);
+    return failed(plan.failures);
   }
   const applicable = plan.outcomes.filter(isApplicable);
   // create した .vb / .cs の旧スタイル .vbproj / .csproj への登録計画 (設計書 §11.1)。失敗しても create は成功扱い
@@ -448,7 +461,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
     await emitReport(
       buildFailureReport(plan.failures, { outcomes: plan.outcomes, nothingWritten: true }),
     );
-    return done("failed", 1);
+    return failed(plan.failures);
   }
   // コメントの検査 (足した・変えた行の変更の経緯・コメントアウトしたコード・Designer の手書き。v0.37.0。docs/ 連携が
   // あれば業務ルールの中身を写したコメントも。0.43.0)。知らせるだけ
@@ -687,7 +700,7 @@ export async function runApply(argv: string[], detected?: DetectedChanges): Prom
 
   out("");
   out(`差分は VS Code のソース管理 (git diff) で確かめられます。戻すときは \`${TOOL_NAME} undo\` です。`);
-  return done("applied", 0, applicable.length);
+  return { ...done("applied", 0, applicable.length), historyId: id };
 }
 
 /** 中身が今のものと同じだったファイル (仕様書なら「変わる所がない」と確かめたもの) */

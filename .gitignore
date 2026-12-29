@@ -4,3 +4,5 @@ dist/
 .petari/
 # v0.12.0 までの Monaco 同梱先。手元に残っていれば削除してよい
 vendor/
+# VS Code 拡張のパッケージ (vscode/ で pnpm run package)
+*.vsix

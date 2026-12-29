@@ -1,0 +1,109 @@
+{
+  "name": "tazuna",
+  "displayName": "tazuna",
+  "description": "AI チャットで開発する人のためのパネル。コードを 1 つにまとめてコピーし、返ってきた changes.md を確かめてから当てます。外部への通信はありません。",
+  "version": "0.1.0",
+  "publisher": "ishibashi0112",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ishibashi0112/tazuna.git",
+    "directory": "vscode"
+  },
+  "homepage": "https://github.com/ishibashi0112/tazuna#readme",
+  "bugs": {
+    "url": "https://github.com/ishibashi0112/tazuna/issues"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "chat",
+    "copilot",
+    "vb.net",
+    "visual studio"
+  ],
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "type": "module",
+  "main": "./dist/vscode/src/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:tazuna.window"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "プロジェクトのファイルを書き換えるため、信頼したフォルダーだけで動きます。"
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "tazuna",
+          "title": "tazuna",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "tazuna": [
+        {
+          "id": "tazuna.panel",
+          "name": "tazuna",
+          "type": "webview",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "tazuna.show", "title": "パネルを表示", "category": "tazuna" },
+      { "command": "tazuna.pack", "title": "パックを作ってコピー", "category": "tazuna" },
+      { "command": "tazuna.copy", "title": "チャットに貼るものをもう一度コピー", "category": "tazuna" },
+      { "command": "tazuna.undo", "title": "当てた変更を元に戻す", "category": "tazuna" },
+      { "command": "tazuna.applyFile", "title": "ファイルを選んで当てる…", "category": "tazuna" },
+      { "command": "tazuna.setup", "title": "このプロジェクトの設定を作る", "category": "tazuna" },
+      { "command": "tazuna.switchProject", "title": "プロジェクトを切り替える…", "category": "tazuna" },
+      { "command": "tazuna.openWindow", "title": "手前に固定した小さい窓で開く", "category": "tazuna", "icon": "$(multiple-windows)" },
+      { "command": "tazuna.showLog", "title": "記録を開く", "category": "tazuna" }
+    ],
+    "keybindings": [
+      { "command": "tazuna.pack", "key": "ctrl+alt+p" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "tazuna.openWindow", "when": "view == tazuna.panel", "group": "navigation" },
+        { "command": "tazuna.applyFile", "when": "view == tazuna.panel", "group": "1_tazuna@1" },
+        { "command": "tazuna.setup", "when": "view == tazuna.panel", "group": "1_tazuna@2" },
+        { "command": "tazuna.showLog", "when": "view == tazuna.panel", "group": "1_tazuna@3" }
+      ]
+    },
+    "configuration": {
+      "title": "tazuna",
+      "properties": {
+        "tazuna.applyAutomatically": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "changes.md をダウンロードしたら、確認なしで当てます。オフにすると、パネルのボタンを押したときに当てます。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "package": "pnpm build && pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies --out tazuna.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "24.3.0",
+    "@types/vscode": "1.100.0",
+    "typescript": "5.9.2"
+  }
+}

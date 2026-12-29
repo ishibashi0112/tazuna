@@ -51,6 +51,8 @@ npx tazuna watch   # 開発の間、動かしておく
 当てられなかったときはレポートがクリップボードに入るので、そのまま AI に貼り返します。watch を使わないときは
 `npx tazuna pack` → `npx tazuna` です。
 
+コマンドを打たずに使いたいときは、同じことをボタンでする VS Code の拡張機能があります ([vscode/](vscode/README.md)。試用版)。
+
 くわしい流れは [docs/WORKFLOW.md](docs/WORKFLOW.md)、パックに入るもの・設定は [docs/PACK.md](docs/PACK.md) にあります。
 
 ### コマンド

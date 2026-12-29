@@ -4,6 +4,8 @@
  * ANSI エスケープ等を仕込めるため、\n \t 以外の C0/C1 制御文字を除去してから出力する。
  * クリップボードへコピーするレポート本文は原文のまま (これは端末を通らない)。
  */
+import { currentHost } from "./host.ts";
+
 // C0/C1 制御文字 (\n \t 以外) に加え、表示順序を偽装できる双方向制御文字
 // (Trojan Source 対策: LRM/RLM/ALM・LRE〜PDF・LRI〜PDI) も除去する
 const CONTROL_CHARS = new RegExp(
@@ -15,8 +17,14 @@ export function sanitizeForTerminal(s: string): string {
   return s.replace(CONTROL_CHARS, "");
 }
 
-export const out = (s: string): void => void process.stdout.write(sanitizeForTerminal(s) + "\n");
-export const err = (s: string): void => void process.stderr.write(sanitizeForTerminal(s) + "\n");
+function write(stream: "stdout" | "stderr", text: string): void {
+  const host = currentHost();
+  if (host !== null) host.write(stream, text);
+  else process[stream].write(text);
+}
+
+export const out = (s: string): void => write("stdout", sanitizeForTerminal(s) + "\n");
+export const err = (s: string): void => write("stderr", sanitizeForTerminal(s) + "\n");
 
 const RESET = "\u001B[0m";
 const BOLD_YELLOW = "\u001B[1;33m";
@@ -30,9 +38,9 @@ const BOLD_REVERSE_YELLOW = "\u001B[1;7;33m";
 export const outEmphasis = (s: string, reverse = false): void => {
   const clean = sanitizeForTerminal(s);
   const decorate =
-    process.stdout.isTTY === true && process.env["NO_COLOR"] === undefined;
+    currentHost() === null && process.stdout.isTTY === true && process.env["NO_COLOR"] === undefined;
   const colored = decorate ? `${reverse ? BOLD_REVERSE_YELLOW : BOLD_YELLOW}${clean}${RESET}` : clean;
-  process.stdout.write(colored + "\n");
+  write("stdout", colored + "\n");
 };
 
 // ターミナルのタイトルの保存と復元 (xterm の XTWINOPS 22 / 23。対応しない端末は無視する)
