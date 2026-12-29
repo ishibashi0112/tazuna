@@ -255,8 +255,8 @@ slnmix 0.22.2 の `src/` を `src/pack/`、テストを `tests/pack/`、test-fix
   `src/` の戻り値 (runApply の historyId・failedFiles・report、targetResolver の candidates) を拡張が使う
 - `src/session.ts` (状態の移り変わり)・`src/view.ts` (状態 → 画面の中身の純粋関数) は vscode を import しない。vscode に触れるのは
   extension.ts / panel.ts / diff.ts だけ。画面の文字は `textContent` でだけ入れる (changes.md 由来の文字があるため)。CSP で外部を読ませない
-- 待ち受けは watch と同じ印 (watch-lock.ts) を使い、動いているものからは奪わない。印を取るのは、いちばん後にパックを作った
-  プロジェクトの窓だけ。使ったことのあるほかのプロジェクトのフォルダーは見に行かない (切れたネットワークドライブで VS Code が止まるため)
+- 待ち受けは watch と同じ印 (watch-lock.ts) を使う。動いているものから奪うのは、パネルでパックを作ったときだけ (返ってくる
+  changes.md はそのパックへの返事のため)。それ以外で印を取るのは、いちばん後にパックを作ったプロジェクトの窓だけ。使ったことのあるほかのプロジェクトのフォルダーは見に行かない (切れたネットワークドライブで VS Code が止まるため)
 - 依存ゼロ・通信なし・待ち受けなしは tazuna と同じ。開発依存は `@types/node`・`@types/vscode`・`typescript` だけで、`@vscode/vsce` は
   版を固定して `pnpm dlx` で使う。`@types/vscode` の版は `engines.vscode` (1.100) にそろえる
 - Windows の実機では未確認。発行者の名前 (`publisher`) は仮
