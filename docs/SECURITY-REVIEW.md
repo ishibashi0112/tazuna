@@ -4,7 +4,7 @@
 コマンドラインツール tazuna の導入審査用の資料です。
 どのデータがどこへ出るか、ツールが何をして何をしないかを、コードで確かめられる形でまとめます。
 
-- 対象: tazuna 0.46.0(2026-12-27 時点)
+- 対象: tazuna 0.46.0(2026-12-27 時点)と、VS Code の拡張機能 0.1.0(任意。2026-12-29 時点。§12)
 - ソース: <https://github.com/ishibashi0112/tazuna>
 - ライセンス: MIT
 - 以前の slnmix(パックを作る側)と petari(変更を当てる側)は、0.15.0 で 1 つのパッケージにまとめ、tazuna に
@@ -47,7 +47,7 @@ tazuna は通信しません(§3)。AI が PC 上で何かを実行する経路�
 確かめ方(ソースを取得して実行):
 
 ```sh
-grep -rnE "from ['\"](node:)?(https?|net|tls|dgram|dns)['\"]|require\(['\"](https?|net|tls|dgram|dns)['\"]\)|fetch\(" tazuna/src
+grep -rnE "from ['\"](node:)?(https?|net|tls|dgram|dns)['\"]|require\(['\"](https?|net|tls|dgram|dns)['\"]\)|fetch\(" tazuna/src tazuna/vscode/src tazuna/vscode/media
 ```
 
 該当なしです。
@@ -398,3 +398,24 @@ slnmix のパッケージ(0.23.0 から)と petari のパッケージ(0.15.0 か
 
 実際の動作を確かめているのは Microsoft 365 Copilot Chat です(添付ファイル内の指示が
 無視される・空行が落ちるなどの癖に合わせた調整は、そのサービスでの実測に基づきます)。
+
+## 12. VS Code の拡張機能(任意)
+
+コマンドを打つ代わりに、VS Code のパネルのボタンで同じことをする拡張機能です(`vscode/`。試用版)。使わないなら入れる必要はなく、
+npm の tazuna のパッケージにも入っていません。§1〜§11 はそのまま当てはまり、違いは次のとおりです。
+
+| 観点 | 拡張機能 |
+|---|---|
+| 中身 | tazuna と同じソース(`src/`)と、画面の分(`vscode/src/`・`vscode/media/`)だけ。依存パッケージも他者のコードの同梱もない。`.vsix` は zip 形式なので、開いて中を確かめられる |
+| 動く場所 | VS Code の拡張機能として、VS Code の中で動く。別のプロセスで tazuna を起動せず、ポートも待ち受けない |
+| いつ動くか | VS Code の起動時から終了まで。「信頼していない」フォルダー(制限モード)では動かない |
+| 通信 | しない。利用状況の送信もない。画面は拡張機能の中のファイルだけで作り、外部の読み込みを CSP(`default-src 'none'`)で止めている |
+| ダウンロードフォルダー | 1 秒ごとに一覧を見て、`changes*.md` という名前のものだけを開く。いちばん後にパックを作ったプロジェクトの窓だけが当てる |
+| 当てるときの確認 | 既定では `tazuna watch` と同じく、届いたら確認なしで当てる(§5 の検証はすべて同じ)。設定 `tazuna.applyAutomatically` をオフにすると、パネルのボタンを押したときだけ当てる |
+| クリップボード | VS Code の機能で書き込む(PowerShell は使わない)。読み取りはしない |
+| 起動する外部コマンド | git(読み取りだけ)と `reg query`(§6 と同じ)。大きいパックの「添付するファイルを表示」で、VS Code の機能がエクスプローラーを開く |
+| 残るファイル | §7 に加えて、使ったプロジェクトの一覧(フォルダーのパス・選んだソリューション・最後にパックを作った時刻。12 件まで)を、VS Code の拡張機能ごとの保存場所(`globalStorage/<発行者>.tazuna/projects.json`)に書く |
+
+導入は `.vsix` のファイルを配る形にできます(VS Code の「VSIX からのインストール」か `code --install-extension tazuna.vsix`)。
+ソースから作るときは、`vscode/` で `pnpm install --frozen-lockfile` と `pnpm run package` を実行します(パッケージを作る道具の
+`@vscode/vsce` は版を固定して一時的に取得し、中身には入りません)。

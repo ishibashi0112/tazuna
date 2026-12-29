@@ -157,7 +157,8 @@ export async function undoCommand(argv: string[]): Promise<number> {
     for (const a of modified) out(`  ${a.entry.path}`);
   }
   if (!values.yes) {
-    if (!(await confirm(modified.length > 0 ? "手修正が失われますが戻しますか?" : "巻き戻しますか?"))) {
+    const question = modified.length > 0 ? "手修正が失われますが戻しますか?" : "巻き戻しますか?";
+    if (!(await confirm(question, modified.map((a) => a.entry.path)))) {
       out("中止しました。");
       return 1;
     }

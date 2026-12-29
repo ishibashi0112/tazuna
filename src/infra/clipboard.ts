@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { TOOL_NAME } from "../brand.ts";
+import { currentHost } from "./host.ts";
 
 const execFileP = promisify(execFile);
 
@@ -36,6 +37,8 @@ function describeRun(result: ReturnType<typeof spawnSync>, command: string): Cli
 
 /** クリップボードへ書く (失敗しても例外にせず理由を返す) */
 export function writeClipboardSync(text: string): ClipboardResult {
+  const host = currentHost();
+  if (host !== null) return host.writeClipboard(text);
   if (process.platform === "win32") {
     // パスは PowerShell の単一引用符で渡す (' は '' にエスケープ。展開・注入が起きない)
     const dir = mkdtempSync(join(tmpdir(), `${TOOL_NAME}-clip-`));

@@ -47,7 +47,8 @@ export type TargetResolution =
   | { kind: "projects"; directory: string; paths: string[] }
   /** ソリューションを使わない構成(設定ファイルの kind: "generic")。rootDir は設定の場所 */
   | { kind: "generic"; rootDir: string }
-  | { kind: "error"; message: string };
+  /** candidates: ソリューションが複数あって決められないとき、その絶対パス */
+  | { kind: "error"; message: string; candidates?: string[] };
 
 /**
  * @param input CLI の位置引数(省略時 undefined)
@@ -119,6 +120,7 @@ function detectInDirectory(
         `${displayName} にソリューションが複数あります。対象を指定してください(${CONFIG_FILE_NAME} の "target" に書いておけます):`,
         ...solutions.map((name) => `  - ${name}`),
       ].join("\n"),
+      candidates: solutions.map(toAbsolute),
     };
   }
   // 同じ名前のものが深いフォルダにもあれば、控えのコピーとみなして浅い方だけにする

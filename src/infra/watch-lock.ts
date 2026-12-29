@@ -116,6 +116,12 @@ function processExists(pid: number): boolean {
   }
 }
 
+/** 印の持ち主 (合言葉は渡さない) と、まだ動いていそうか */
+function describeHolder(lock: ReadResult & { kind: "ok" }, now: number): PreviousWatch {
+  const { token: _token, ...holder } = lock.info;
+  return { ...holder, alive: processExists(holder.pid) && now - lock.mtimeMs < STALE_MS };
+}
+
 /** 短く待つ (印の置き換えで、相手がちょうど読んでいて rename できなかったときの再試行用) */
 function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -152,15 +158,7 @@ export function acquireWatchLock(
   now: number = Date.now(),
 ): { lock: WatchLock; previous: PreviousWatch | null } {
   const before = readLock(path);
-  const previous: PreviousWatch | null =
-    before.kind === "ok"
-      ? {
-          pid: before.info.pid,
-          root: before.info.root,
-          startedAt: before.info.startedAt,
-          alive: processExists(before.info.pid) && now - before.mtimeMs < STALE_MS,
-        }
-      : null;
+  const previous = before.kind === "ok" ? describeHolder(before, now) : null;
   const token = randomBytes(16).toString("hex");
   replaceLock(path, { ...me, token });
   return { lock: { path, token }, previous };
@@ -198,6 +196,12 @@ export function checkWatchLock(lock: WatchLock, me: Omit<WatchLockInfo, "token">
     }
   }
   return { state: "mine" };
+}
+
+/** いまの印を見るだけ (書き換えない)。無い・読めなければ null。VS Code 拡張が、ほかで動いているかを確かめるのに使う */
+export function peekWatchLock(path: string, now: number = Date.now()): PreviousWatch | null {
+  const current = readLock(path);
+  return current.kind === "ok" ? describeHolder(current, now) : null;
 }
 
 /** 終了時に印を消す (自分の印のときだけ。切り替わった後は、新しい watch の印を残す) */
